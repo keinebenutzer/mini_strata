@@ -46,7 +46,8 @@ namespace {
 constexpr const char* kUsage =
     "usage: strata --native MODEL.gguf [--max-context N] [--prefill N] [--kv fp16|fp32]\n"
     "               [--expert-vram GiB | --expert-slots N] [--cpu-threads N] [--no-place] [--list-tensors]\n"
-    "               [--tokens IDS... | --tokens-file PATH] [--decode N]   (N <= 4)\n"
+    "               [--tokens IDS... | --tokens-file PATH] [--decode N]   (N <= 4, outside --serve)\n"
+    "               [--serve] [--max-new N]   (serve: requests on stdin, answers with the q36 protocol lines)\n"
     "               [--cpu-forward] [--gpu LIST]   (CUDA builds decode on the card unless --cpu-forward)\n"
     "  (phase 1 reads, checks and places the model; --tokens then runs the forward and prints the\n"
     "   argmax token plus the top-5 with logit/logprob per position)\n";
@@ -64,6 +65,9 @@ struct Options {
     std::vector<int64_t> tokens;   // --tokens / --tokens-file: the prompt ids; non-empty = run the phase-2 forward
     int64_t decode = 0;            // --decode: greedy continuations after the prompt (capped at 4)
     bool cpu_forward = false;      // --cpu-forward: keep the CPU reference forward even in a CUDA build
+    bool serve = false;            // --serve: persistent request loop (Stufe 1b), q36 protocol lines on stdout
+    int64_t max_new = 0;           // --max-new: default steps per request; a request's own count wins
+    int batch = 1;                 // PP window per request (used from 1b on)
 };
 
 bool parse_args(int argc, char** argv, Options& o, std::string& err) {
@@ -142,7 +146,7 @@ bool parse_args(int argc, char** argv, Options& o, std::string& err) {
             std::string v;
             if (!need_value(a, v)) return false;
             o.decode = std::strtoll(v.c_str(), nullptr, 10);
-            if (o.decode < 0 || o.decode > 4) {
+            if (!o.serve && (o.decode < 0 || o.decode > 4)) {   // the cap is one-shot only; serve takes the count from the request
                 err = "--decode is capped at 4";
                 return false;
             }
@@ -158,9 +162,22 @@ bool parse_args(int argc, char** argv, Options& o, std::string& err) {
             o.no_place = true;
         } else if (!std::strcmp(a, "--list-tensors")) {
             o.list_tensors = true;
+        } else if (!std::strcmp(a, "--serve")) {
+            o.serve = true;
+        } else if (!std::strcmp(a, "--max-new")) {
+            std::string v;
+            if (!need_value(a, v)) return false;
+            o.max_new = std::strtoll(v.c_str(), nullptr, 10);
         } else if (!std::strcmp(a, "--help") || !std::strcmp(a, "-h")) {
             std::printf("%s", kUsage);
             return false;
+        } else if (o.serve && !std::strncmp(a, "--", 2)) {
+            // serve passes the config's args plus a few of its own: one this engine does not have is said
+            // and skipped (with its value), not fatal  (form: q36_engine.cu:5405-5411)
+            const bool val = i + 1 < argc && std::strncmp(argv[i + 1], "--", 2) != 0;
+            std::fprintf(stderr, "strata-gemma4: ignoring %s%s%s (not an option of this engine)\n", a,
+                         val ? " " : "", val ? argv[i + 1] : "");
+            if (val) ++i;
         } else {
             err = std::string("unknown argument ") + a;
             return false;
@@ -176,7 +193,7 @@ bool parse_args(int argc, char** argv, Options& o, std::string& err) {
         err = "--kv is fp16 or fp32";
         return false;
     }
-    if (o.decode > 0 && o.tokens.empty()) {
+    if (!o.serve && o.decode > 0 && o.tokens.empty()) {   // serve requests bring their own tokens (generate.cpp:5008)
         err = "--decode needs --tokens";
         return false;
     }
@@ -227,6 +244,30 @@ KvBudget kv_budget(const strata::core::Gemma4Geometry& g, int64_t ctx, size_t ce
         k.windowed += per_token * (size_t) span;
     }
     return k;
+}
+
+/// Serve protocol output (Stufe 1a: only the helpers and the READY line, the request loop comes in 1b).
+/// In serve mode the per-position human line is replaced by these q36 protocol lines, the forms kept one
+/// to one from q36_engine.cu: READY :5284, T :5227, PP :5137-5138, DONE :5266-5267.  Outside serve mode
+/// none of them is called and every human line stays exactly as it is today.  Gemma has no MTP, so the
+/// DONE line's accepted/offered fields are the literal 0 the q36 line already prints for them.
+void say_ready(int64_t ctx) {   // q36_engine.cu:5284
+    std::printf("READY %lld stop\n", (long long) ctx);
+    std::fflush(stdout);
+}
+[[maybe_unused]] void say_token(int64_t id) {   // q36_engine.cu:5227
+    std::printf("T %lld\n", (long long) id);
+    std::fflush(stdout);
+}
+[[maybe_unused]] void say_pp(int64_t done, int64_t fresh, double ms, double tps) {   // q36_engine.cu:5137-5138
+    std::printf("PP %lld %lld %.0f %.1f\n", (long long) done, (long long) fresh, ms, tps);
+    std::fflush(stdout);
+}
+[[maybe_unused]] void say_done(int64_t produced, size_t prompt_len, double prompt_ms, double decode_ms,
+                               const char* finish, size_t reuse, int64_t fresh) {   // q36_engine.cu:5266-5267
+    std::printf("DONE %lld %zu %.1f %.1f %s 0 0 %zu 0 0 0 0 0.0 %lld 0\n",
+                (long long) produced, prompt_len, prompt_ms, decode_ms, finish, reuse, (long long) fresh);
+    std::fflush(stdout);
 }
 
 }  // namespace
@@ -677,6 +718,12 @@ int load_phase1(int argc, char** argv) {
     for (void* b : blobs)
         if (b) cudaFree(b);
 #endif
+
+    // serve: READY before the first read line, in the q36 form (q36_engine.cu:5284 reports E.ctx; the
+    // number here is the context bound kv_budget was called with, :505).  Load, checks and placement are
+    // done by now and the model is resident - exactly the spot where the 1b request loop will branch off
+    // (plan point 16).  Non-serve paths print nothing here and stay byte-identical.
+    if (o.serve) say_ready(o.max_context);
 
     // ---- phase 2: --tokens runs the forward over the weights this file loaded and the experts it placed.
     // Welle 4c: a CUDA build takes the GPU path (run_gpu_forward above) unless --cpu-forward / GEMMA4_CPU=1
