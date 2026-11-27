@@ -1,0 +1,35 @@
+GEMMA-4 26B-A4B INTEGRATION AUF KLAPP — STATUS: LAEUFT (27.11.2026)
+
+Serve: PID auf klapp, Port 11435, Modell gemma-4-26b-a4b.
+  /v1/models  -> 200, {"id":"gemma-4-26b-a4b"}
+  /v1/chat/completions -> gueltige OpenAI-Antwort, Inhalt "Hello" (finish_reason stop)
+
+Startbefehl (nohup, persistent):
+  cd /home/pott/gemma4/serve && \
+  GEMMA4_TOKENS_DIR=/home/pott/gemma4/tokenizer_gemma4/tokenizer \
+  nohup python3 serve_gemma4.py \
+    --binary /home/pott/mini_strata_orig/terminal/engine/strata-gemma \
+    --gguf /home/pott/gemma4/google_gemma-4-26B-A4B-it-Q2_K_L.gguf \
+    --libs /home/pott/gemma4/libs \
+    --port 11435 --timeout 180 >> serve.log 2>&1 &
+
+BEHOBENE BLOCKER:
+1. serve_gemma4.py uebergab frueher "--gpu 0" -> Engine-Fehler
+   "gpu cap must be 1..64". In diesem strata-gemma-Build ist --gpu der
+   GPU-CAP (1..64), NICHT die PCI-Index-Liste. Fix: "--gpu 4".
+2. Serve-Timeout war 90 s. Das Binary braucht pro Decode-Aufruf ~117 s
+   (laedt das 10-GB-GGUF bei JEDEM Aufruf neu von der Platte, ~30 GB I/O;
+   --decode 4 generiert real ~28 Token pos 25..52). 90 s killte das Binary
+   -> "binary timeout after 90s (killed)". Fix: --timeout 180.
+
+PERFORMANCE-GRENZE (wichtig fuer Nutzung):
+- Jeder Binary-Aufruf laedt das Modell komplett neu -> ~117 s Grundzeit.
+- generate-Schleife macht pro Request ceil(max_tokens/4) Aufrufe.
+  max_tokens=4  -> 1 Aufruf  -> ~117 s
+  max_tokens=16 -> 4 Aufrufe -> ~470 s (curl >300 s lief in Timeout)
+- Einzelner Request mit max_tokens<=8 paelt in --timeout 180.
+- Echte Beschleunigung braucht einen persistenten Engine-Prozess
+  (Modell im RAM halten, kein Reload pro Aufruf) — noch nicht umgesetzt.
+
+Tokenisierung: gemma4_tok (SPM-BPE, Raute U+2581, Byte-Fallback) ueber
+PACK=/home/pott/gemma4/tokenizer_gemma4/tokenizer, funktioniert.

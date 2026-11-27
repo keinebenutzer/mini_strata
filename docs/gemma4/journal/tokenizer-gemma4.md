@@ -1,0 +1,7 @@
+# Tokenizer-Befund Gemma4 (25.11.2026)
+
+- GGUF: `tokenizer.ggml.model = gemma4`, vocab 262144, merges 514906, scores/token_type je 262144, `add_space_prefix 0`, bos 2 eos 1 mask 4 pad 0 unk 3. **Kein `tokenizer.ggml.pre` im Header** — llama.cpp leitet `tokenizer_pre = "gemma4"` aus dem Modellnamen ab (llama-vocab.cpp:2149).
+- llama.cpp-Referenz (vendored, llama-vocab.cpp:528-538): `LLAMA_VOCAB_PRE_TYPE_GEMMA4` = **SPM-artige BPE**: Normalizer ersetzt Leerzeichen durch `▁` (U+2581), BPE-Merges laufen ueber den gesamten Text OHNE Wort-Vorspaltung, `byte_encode = false` (rohes UTF-8, kein GPT-2-Byte-Encoding), Regex nur `[^\\n]+|[\\n]+` (Newlines, weil Merge-Lookup keine Newlines in Tokens erlaubt). Sarvam_MOE hat dieselbe Form.
+- `terminal/tools/strata_tokenizer.py` kennt nur qwen35/qwen2/deepseek3/o200k und wirft `UnknownPreTokenizer` fuer unbekanntes `pre` (Zeile 136-165). **Arbeit:** GEMMA4-Zweig — Normalisierung (Space→▁), newline-Split, BPE ohne Byte-Fallback-Kodierung (aber Byte-Fallback-Tokens im Vokabular pruefen!), ignore_merges-Verhalten klaeren, Round-Trip-Test gegen HF-Oracle (wie bei qwen2 dokumentiert).
+- Chat-Besonderheiten aus llama.cpp: specials `<eos>`, `<turn|>`, `<|tool_response>` (Zeile 2904-2906); Workaround: `</s>` nicht als eog (Zeile 2999); BOS-Pflicht-Ausnahme fuer gemma4 (Zeile 2648).
+- Zu pruefen: ob die GGUF-Tokens bereits `▁`-Form tragen (dann Normalizer-Frage nur auf Eingabeseite).

@@ -1,0 +1,30 @@
+== Blockgeometrie (iq_row_bytes) ==
+Q2_K(10)  n=2816: 924 B   Q4_0(2) n=704: 396 B
+Q5_K(13)  n=704 : 352 B   Q5_K(13) n=768: 528 B   Q5_K(13) n=512: 352 B
+
+== native_expert_supported (Gruppen-Experten-Lane) ==
+(gu=Q2_K, d=Q4_0, 2816x704): 1
+(gu=Q2_K, d=Q5_K, 2816x704): 0
+(gu=Q2_K, d=Q4_K, 2816x704): 0
+Layout(10,2,2816,704): gu_row=924 d_row=396 up_off=650496 down_off=1300992 bytes=2416128 tail_off=0
+
+Scheibe blk.0/Experte 0: gate_up 1300992 B (1408 Zeilen a 924 B), down 1115136 B (2816 Zeilen a 396 B)
+[VRAM] vor cudaMalloc         frei=  553.6 MiB  gesamt=15974.2 MiB
+[VRAM] nach cudaMalloc        frei=  549.6 MiB  gesamt=15974.2 MiB
+
+== Paritaet gate_up  Q2_K  n_in=2816  n_out=1408 ==
+GPU(multi) vs GPU(old mmvq_kernel)             n= 1408  bitgleich= 1408/1408  maxAbsDiff=0.000e+00  maxRelDiff=0.000e+00  cosine=1.0000000000
+GPU vs CPU(Dequant x F32-Aktivierung)          n= 1408  bitgleich=    0/1408  maxAbsDiff=1.366e-02  maxRelDiff=1.604e+00  cosine=0.9999861623
+GPU vs CPU(Dequant x q8_1-Aktivierung)         n= 1408  bitgleich=   88/1408  maxAbsDiff=2.503e-06  maxRelDiff=2.090e-04  cosine=1.0000000000
+
+== Paritaet down  Q4_0  n_in=704  n_out=2816 ==
+GPU vs CPU(Dequant h F32-Aktivierung)          n= 2816  bitgleich=    0/2816  maxAbsDiff=1.405e-02  maxRelDiff=1.856e+00  cosine=0.9999860612
+GPU vs CPU(Dequant h q8_1-Aktivierung)         n= 2816  bitgleich=  377/2816  maxAbsDiff=9.537e-07  maxRelDiff=1.684e-04  cosine=1.0000000000
+
+== Testfall Q5_K, Zeilenlaenge 704 (partieller 256er-Block) ==
+GPU n_in=704: -30548.4355   GPU n_in=512: -30548.4355   GPU n_in=768: -17249210
+CPU dot ueber 512 Werte: -30543.6191   CPU dot ueber 768 Werte: -17245016
+704-Ergebnis bitgleich mit 512-Ergebnis: 1   mit 768-Ergebnis: 0
+704-Ergebnis vs CPU(512): maxAbsDiff=4.816e+00   704 vs CPU(768): maxAbsDiff=1.721e+07
+[VRAM] vor Free               frei=  547.6 MiB  gesamt=15974.2 MiB
+[VRAM] nach Free              frei=  551.6 MiB  gesamt=15974.2 MiB
