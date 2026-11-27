@@ -407,6 +407,11 @@ if(STRATA_BUILD_TESTS)
   add_executable(model_family_test tests/core/model_family_test.cpp)
   target_link_libraries(model_family_test PRIVATE strata_artifact)
   add_test(NAME model_family_test COMMAND model_family_test)
+  # Gemma 4 (gemma4): its guard (no ssm.* key), the per-layer arrays, the two head widths and the layout table with
+  # the full-attention layer's optional attn_v (synthetic, no model, no GPU)
+  add_executable(gemma4_layout_test tests/core/gemma4_layout_test.cpp)
+  target_link_libraries(gemma4_layout_test PRIVATE strata_artifact)
+  add_test(NAME gemma4_layout_test COMMAND gemma4_layout_test)
   # how --batch cuts a prompt read into pieces (a layer split with no slot decoding must still reach a BYIELD)
   add_executable(batch_read_test tests/program/batch_read_test.cpp)
   target_include_directories(batch_read_test PRIVATE include)
@@ -735,6 +740,16 @@ if(STRATA_NATIVE_EXPERTS)
   endif()
   strata_cpu_native_experts()
   strata_quant_layer()
+  # Gemma 4 phase 3: the CPU reference forward - the correctness oracle the CUDA kernels are measured against,
+  # deliberately slow.  Every matvec dequantizes one row with strata_quant's scalar reference dequantizer and
+  # dots in F32; experts are dequantized on the fly, only the eight a token routes to.  CPU only, no CUDA.
+  add_executable(strata-gemma4ref src/gemma4/gemma4_ref.cpp)
+  target_include_directories(strata-gemma4ref PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(strata-gemma4ref PRIVATE strata_artifact strata_quant)
+  find_package(OpenMP QUIET)
+  if(OpenMP_CXX_FOUND)
+    target_link_libraries(strata-gemma4ref PRIVATE OpenMP::OpenMP_CXX)
+  endif()
   if(STRATA_ENABLE_CUDA)
     strata_cuda_pf_own()   # Strata's own prompt kernels
   elseif(STRATA_ENABLE_HIP)

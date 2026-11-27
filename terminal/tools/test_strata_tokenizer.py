@@ -15,6 +15,7 @@ import json
 import os
 import random
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -460,3 +461,210 @@ class PreTokenizerType(unittest.TestCase):
         seq = [ST.regex.compile(x) for x in ST.DEEPSEEK3_PATTERNS]
         self.assertEqual(d._split(text), ST._sequence_findall(seq, text))
         self.assertEqual(ST.Tokenizer(toks, [], None, "deepseek-v3")._split(text), d._split(text))
+
+
+def gemma4_gguf() -> Path | None:
+    """The Gemma 4 GGUF the expected ids were taken from ($STRATA_GEMMA4_GGUF); without it these tests skip."""
+    c = os.environ.get("STRATA_GEMMA4_GGUF")
+    return Path(c) if c and Path(c).is_file() else None
+
+
+def _rle(*pairs) -> list[int]:
+    """`_rle((130987, 625))` instead of 625 literals."""
+    return [i for i, n in pairs for _ in range(n)]
+
+
+# Every id below is an answer llama.cpp itself gave: `llama-server -m google_gemma-4-26B-A4B-it-Q2_K_L.gguf -ngl 0`
+# answering POST /tokenize, 2026-11-25.  The gemma4 branch of strata_tokenizer.py reproduces all of them.
+GEMMA4_TEXTS = {
+    "empty":               '',
+    "german":              'Grüße, Straße — Größe 12, weiß nicht.',
+    "english":             'The quick brown fox jumps over the lazy dog.',
+    "code":                'def f(x):\n    if x > 0:\n        return [x, (x+1)]\n',
+    "newlines":            'a\n\n\nb\n',
+    "emoji":               '😀🚀🇺🇸',
+    "digits":              '1234567890 42 3.14159',
+    "mixed":               'Café 2026 — naïve über 50 Länder, 日本 and Россия',
+    "chat_specials":       '<|turn>user\nhi<turn|>\n<|tool_response>response:name{value:ok}<tool_response|>',
+    "spaces_edge":         '  leading and trailing  ',
+    "tab":                 'a\tb\t\tc',
+    "long_line":           'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx',
+    "crlf":                'a\r\nb\r\n\r\nc',
+    "nbsp":                '\xa0non-breaking\xa0space',
+    "combining":           'é́ combining',
+    "control":             '\x00\x01\x7f control',
+    "cjk":                 '你好，世界',
+    "arabic":              'مرحبا',
+    "special_in_text":     'literal <|tool> and <|tool_call> markers',
+    "five_newlines":       '\n\n\n\n\n',
+    "many_newlines":       '\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n',
+    "cr_alone":            '\r',
+    "ls_ps":               '\u2028\u2029',
+    "vt_ff_esc":           '\x0b\x0c\x1b',
+    "nel":                 '\x85',
+    "ligatures":           'ﬁ ﬀ ﬃ',
+    "combining3":          'á̂̃',
+    "zwj_family":          '👨\u200d👩\u200d👧',
+    "tag_flag":            '🏴🇦🇧🇿',
+    "tool_response_pipe":  '<|tool_response|>',
+    "turn_pipe":           '<|turn>|<turn|>',
+    "one_space":           ' ',
+    "two_spaces":          '  ',
+    "three_spaces":        'Hello   world',
+    "tabs3":               '\t\t\t',
+    "space_newline_mix":   '  \n  \n  ',
+    "nuls":                '\x00\x00\x00',
+    "unassigned":          'a\u0378b\ufdd0c',
+    "private_use":         '\ue000\uf8ff',
+    "ideo_space":          '\u3000中文\u3000',
+    "rtl_mix":             'abcمرحباdef',
+    "long_cjk":            '中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中',
+    "emoji_run":           '😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀',
+    "code_block":          'def f(x):\n    if x > 0:\n        return [i for i in range(x)]  # ok\n\n\n',
+    "tool_markup":         '<|tool|>name<tool|><|tool_call|>arg<tool_call|>body<|tool_response|>',
+    "think_tag":           '<|think|>hidden<|channel|>channel<channel|>',
+}
+
+GEMMA4_IDS = {                       # parse_special=True, add_special=False
+    "empty":               [],
+    "german":              [9322, 236959, 16756, 236764, 80176, 2192, 112880, 236743, 236770, 236778, 236764, 48885, 5732, 236761],
+    "english":             [818, 3823, 8864, 37423, 38167, 1024, 506, 31770, 4799, 236761],
+    "code":                _rle((2063, 1), (517, 1), (236769, 1), (236781, 1), (1473, 1), (107, 1), (140, 1), (584, 1), (1123, 1), (1890, 1), (236743, 1), (236771, 1), (236787, 1), (107, 1), (144, 1), (2060, 1), (870, 1), (236781, 1), (236764, 1), (568, 1), (236781, 1), (236862, 1), (236770, 1), (7066, 1), (107, 1)),
+    "newlines":            [236746, 109, 236763, 107],
+    "emoji":               [242398, 242015, 243721, 243912],
+    "digits":              _rle((236770, 1), (236778, 1), (236800, 1), (236812, 1), (236810, 1), (236825, 1), (236832, 1), (236828, 1), (236819, 1), (236771, 1), (236743, 1), (236812, 1), (236778, 1), (236743, 1), (236800, 1), (236761, 1), (236770, 1), (236812, 1), (236770, 1), (236810, 1), (236819, 1)),
+    "mixed":               _rle((160319, 1), (236859, 1), (236743, 1), (236778, 1), (236771, 1), (236778, 1), (236825, 1), (2192, 1), (120362, 1), (8046, 1), (236743, 1), (236810, 1), (236771, 1), (160463, 1), (236764, 1), (33375, 1), (532, 1), (61346, 1)),
+    "chat_specials":       _rle((105, 1), (2364, 1), (107, 1), (2202, 1), (106, 1), (107, 1), (50, 1), (6275, 1), (236787, 1), (1201, 1), (236782, 1), (2394, 1), (236787, 1), (680, 1), (236783, 1), (51, 1)),
+    "spaces_edge":         [138, 26016, 532, 45330, 138],
+    "tab":                 [236746, 255968, 236763, 255969, 236755],
+    "long_line":           _rle((130987, 625)),
+    "crlf":                [236746, 251, 107, 236763, 251, 107, 251, 107, 236755],
+    "nbsp":                [432, 398, 9181, 236772, 28384, 432, 398, 5780],
+    "combining":           [236744, 238288, 238288, 26614],
+    "control":             [238, 249732, 251541, 2256],
+    "cjk":                 [144626, 236900, 12811],
+    "arabic":              [236873, 150345],
+    "special_in_text":     [82951, 236743, 46, 532, 236743, 48, 26401],
+    "five_newlines":       [111],
+    "many_newlines":       [137, 115],
+    "cr_alone":            [251],
+    "ls_ps":               [464, 366, 406, 464, 366, 407],
+    "vt_ff_esc":           [249, 250, 239473],
+    "nel":                 [432, 371],
+    "ligatures":           [240811, 236743, 244485, 236743, 247291],
+    "combining3":          [236746, 238288, 242238, 240810],
+    "zwj_family":          [243874, 237243, 243767, 237243, 244814],
+    "tag_flag":            [247292, 243744, 243694, 246679],
+    "tool_response_pipe":  [236820, 236909, 13205, 236779, 6275, 111038],
+    "turn_pipe":           [105, 236909, 106],
+    "one_space":           [236743],
+    "two_spaces":          [138],
+    "three_spaces":        [9259, 139, 12392],
+    "tabs3":               [255970],
+    "space_newline_mix":   [138, 107, 138, 107, 138],
+    "nuls":                [238, 238, 238],
+    "unassigned":          [236746, 443, 422, 236763, 477, 421, 382, 236755],
+    "private_use":         [245863, 247245],
+    "ideo_space":          [465, 366, 366, 55041, 465, 366, 366],
+    "rtl_mix":             [28180, 236873, 150345, 2063],
+    "long_cjk":            _rle((237103, 3000)),
+    "emoji_run":           _rle((242398, 50)),
+    "code_block":          _rle((2063, 1), (517, 1), (236769, 1), (236781, 1), (1473, 1), (107, 1), (140, 1), (584, 1), (1123, 1), (1890, 1), (236743, 1), (236771, 1), (236787, 1), (107, 1), (144, 1), (2060, 1), (870, 1), (236747, 1), (573, 1), (858, 1), (528, 1), (2644, 1), (236769, 1), (236781, 1), (7066, 1), (138, 1), (236865, 1), (7546, 1), (109, 1)),
+    "tool_markup":         _rle((236820, 1), (236909, 1), (13205, 1), (111038, 1), (1201, 1), (47, 1), (236820, 1), (236909, 1), (13205, 1), (236779, 1), (6639, 1), (111038, 1), (1187, 1), (49, 1), (3063, 1), (236820, 1), (236909, 1), (13205, 1), (236779, 1), (6275, 1), (111038, 1)),
+    "think_tag":           [98, 13333, 236820, 236909, 12027, 111038, 12027, 101],
+}
+
+GEMMA4_IDS_PLAIN = {                 # parse_special=False: what is left between the specials
+    "chat_specials":       _rle((236820, 1), (236909, 1), (887, 1), (236813, 1), (2364, 1), (107, 1), (2202, 1), (236820, 1), (887, 1), (111038, 1), (107, 1), (236820, 1), (236909, 1), (13205, 1), (236779, 1), (6275, 1), (236813, 1), (6275, 1), (236787, 1), (1201, 1), (236782, 1), (2394, 1), (236787, 1), (680, 1), (236783, 1), (51, 1)),
+    "special_in_text":     [82951, 655, 236909, 13205, 236813, 532, 236743, 48, 26401],
+    "tool_markup":         _rle((236820, 1), (236909, 1), (13205, 1), (111038, 1), (1201, 1), (236820, 1), (13205, 1), (236909, 1), (1798, 1), (236909, 1), (13205, 1), (236779, 1), (6639, 1), (111038, 1), (1187, 1), (49, 1), (3063, 1), (236820, 1), (236909, 1), (13205, 1), (236779, 1), (6275, 1), (111038, 1)),
+    "think_tag":           [236820, 236909, 36345, 111038, 13333, 236820, 236909, 12027, 111038, 12027, 101],
+    "tool_response_pipe":  [236820, 236909, 13205, 236779, 6275, 111038],
+    "turn_pipe":           [236820, 236909, 887, 236813, 71303, 887, 111038],
+    "five_newlines":       [111],
+    "cr_alone":            [251],
+    "tabs3":               [255970],
+}
+
+
+class Gemma4(unittest.TestCase):
+    """The `gemma4` pre-tokenizer: SPM-style BPE over raw UTF-8, no byte-level alphabet.
+
+    The expected ids are llama.cpp's own answers (the vendored engine serving the Gemma GGUF, POST /tokenize);
+    this file matches all 46 of them, and the round-trip `decode(encode(s)) == s` holds for every text here.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.path = gemma4_gguf()
+        if cls.path is None:
+            raise unittest.SkipTest("no Gemma 4 GGUF ($STRATA_GEMMA4_GGUF)")
+        cls.tk = ST.Tokenizer.from_gguf(cls.path)
+
+    def test_the_pre_tokenizer_is_derived_from_the_model_name(self):
+        # the GGUF carries no `tokenizer.ggml.pre` at all (llama-vocab.cpp L2149 names it after the model)
+        self.assertEqual(self.tk.pre, "gemma4")
+        self.assertTrue(self.tk.spm_bpe)
+        self.assertTrue(self.tk.add_bos)                        # forced for Gemma4 (llama-vocab.cpp L2648-2652)
+        self.assertEqual(len(self.tk.byte_fallback_ids), 256)   # <0x00> .. <0xFF>
+        self.assertEqual(self.tk.ids["\u2581"], 236743)
+        self.assertNotIn(" ", self.tk.ids)                      # no token holds a real space - the normalizer does
+
+    def test_the_oracle_vectors_parse_special(self):
+        for name, text in GEMMA4_TEXTS.items():
+            self.assertEqual(self.tk.encode(text, parse_special=True), GEMMA4_IDS[name], name)
+
+    def test_the_oracle_vectors_without_parse_special(self):
+        for name, ids in GEMMA4_IDS_PLAIN.items():
+            self.assertEqual(self.tk.encode(GEMMA4_TEXTS[name], parse_special=False), ids, name)
+
+    def test_tool_response_is_a_stop_token_even_without_parse_special(self):
+        # `<|tool>`, `<tool|>`, `<|think|>`, `<|turn>` and `<turn|>` are CONTROL (type 3) in this GGUF and are left
+        # as text when parse_special is off.  `<|tool_response>` is USER_DEFINED (type 4) - but llama.cpp's
+        # end-of-generation list (llama-vocab.cpp L2904-2906) ORs CONTROL into it (L2917, with the load warning
+        # "control-looking token: 50 ... will be overridden"), so it behaves like them.  `<|tool_call>` and
+        # `<tool_response|>` are not on that list and keep their own behaviour.
+        self.assertEqual(self.tk.encode("<|tool_response>", parse_special=True), [50])
+        self.assertEqual(self.tk.encode("<|tool_response>", parse_special=False),
+                         [236820, 236909, 13205, 236779, 6275, 236813])
+        self.assertEqual(self.tk.encode("<|tool_call>", parse_special=False), [48])
+        self.assertEqual(self.tk.encode("<tool_response|>", parse_special=False), [51])
+
+    def test_only_newlines_split_the_text(self):
+        self.assertEqual(self.tk._split("a\n\nb, c (d)"), ["a", "\n\n", "b, c (d)"])
+        self.assertEqual(self.tk.encode("\n" * 5), [111])           # one token, not five merges
+        self.assertEqual(self.tk.encode("\n" * 40), [137, 115])     # 31 + 9: the vocabulary's runs stop at 31
+
+    def test_a_missing_character_costs_its_utf8_bytes(self):
+        self.assertEqual(self.tk.encode("\r"), [251])               # <0x0D>: '\r' is no token of this vocabulary
+        self.assertEqual(self.tk.encode("\x00"), [238])             # <0x00>
+        self.assertEqual(self.tk.tokens[251], "<0x0D>")
+        self.assertEqual(self.tk.decode([251]), "\r")
+
+    def test_spaces_are_escaped_and_two_of_them_are_one_token(self):
+        self.assertEqual(self.tk.encode(" "), [236743])              # '\u2581'
+        self.assertEqual(self.tk.encode("  "), [138])               # '\u2581\u2581'
+        self.assertEqual(self.tk.encode("a \u2581 b"), self.tk.encode("a   b"))   # llama.cpp is lossy here too
+
+    def test_round_trip(self):
+        for name, text in GEMMA4_TEXTS.items():
+            self.assertEqual(self.tk.decode(self.tk.encode(text, parse_special=True)), text, name)
+
+    def test_extract_writes_and_reads_back_the_newline_merges(self):
+        # 465 merge rules of this model name a run of newlines: merges.txt can only hold them escaped
+        with tempfile.TemporaryDirectory() as d:
+            cfg = ST.extract(self.path, d)
+            self.assertEqual(cfg["pre"], "gemma4")
+            self.assertTrue(cfg["merges_escaped"])
+            t = Path(d) / "tokenizer"
+            lines = (t / "merges.txt").read_text(encoding="utf-8").split("\n")
+            self.assertEqual(len(lines), cfg["n_merges"])
+            vocab = json.loads((t / "vocab.json").read_text(encoding="utf-8"))
+            tokens = [None] * len(vocab)
+            for s, i in vocab.items():
+                tokens[i] = s
+            back = ST.Tokenizer(tokens, lines, json.loads((t / "token_type.json").read_text()), "gemma4",
+                                merges_escaped=True)
+            self.assertEqual(back.ranks, self.tk.ranks)
+            for name, text in GEMMA4_TEXTS.items():
+                self.assertEqual(back.encode(text, parse_special=True), GEMMA4_IDS[name], name)

@@ -1,0 +1,728 @@
+// src/gemma4/gemma4_main.cpp - the Gemma 4 engine path (GGUF architecture "gemma4"): phase 1, the load side.
+//
+// What runs here: the file's metadata through strata's own GGUF reader (strata::check_architecture_gemma4), the
+// per-layer geometry (core::Gemma4Geometry: head_dim 512 on the full-attention layers and 256 on the
+// sliding-window ones, the per-layer KV-head count, the RoPE base and rotated width of each kind), the tensor
+// directory checked against the gemma4 layout table (core::check_gemma4_layout - the fused gate_up experts, the
+// per-expert .scale companions, the extra norms, the optional attn_v of the full layers), the routed experts
+// placed across the two tiers the way the qwen35 path places them (a host-RAM arena plus the VRAM slots the card
+// has room for), and a geometry/memory summary.  Exit 0 when all of that worked.
+//
+// The forward pass runs here since phase 2 as the reference bridge (src/gemma4/gemma4_fwd.hpp, the arithmetic
+// copied from gemma4_ref.cpp): --tokens IDS... [--decode N] walks the layers over the weights this file loaded
+// and the experts it placed and prints the argmax token plus the top-5 per position.  Since Welle 4c a CUDA
+// build runs the same decode on the card (src/gemma4/kernels/gemma4_gpu.cu, the 4b parity kernels): the dense
+// side and token_embd sit on the device, the experts stay in the host arena and the 8 per layer the router
+// picks are uploaded slice by slice.  --cpu-forward (or GEMMA4_CPU=1) keeps the CPU reference path.
+//
+// The qwen35 path (src/qwen35) is not touched by this file: the placement below is its own reading of the same
+// idea (budget from the card, whole experts per layer in VRAM, the rest on the host), not a shared helper.
+#include "strata/gemma4/engine.hpp"
+
+#include "gemma4_fwd.hpp"   // the phase-2 bridge: the reference forward over this file's weights and placement
+
+#include "strata/artifact/gguf_reader.hpp"
+#include "strata/core/family_layout.hpp"
+#include "strata/quant/dequant.hpp"
+#include "strata/quant/types.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#if defined(STRATA_GEMMA4_CUDA)
+#include <cuda_runtime.h>
+#include <chrono>
+#include "kernels/gemma4_gpu.hpp"   // Welle 4c: the GPU decode side (implemented in kernels/gemma4_gpu.cu)
+#endif
+
+namespace strata::gemma4 {
+namespace {
+
+constexpr const char* kUsage =
+    "usage: strata --native MODEL.gguf [--max-context N] [--prefill N] [--kv fp16|fp32]\n"
+    "               [--expert-vram GiB | --expert-slots N] [--cpu-threads N] [--no-place] [--list-tensors]\n"
+    "               [--tokens IDS... | --tokens-file PATH] [--decode N]   (N <= 4)\n"
+    "               [--cpu-forward] [--gpu LIST]   (CUDA builds decode on the card unless --cpu-forward)\n"
+    "  (phase 1 reads, checks and places the model; --tokens then runs the forward and prints the\n"
+    "   argmax token plus the top-5 with logit/logprob per position)\n";
+
+struct Options {
+    std::string model;
+    int64_t max_context = 8192;
+    int64_t prefill = 512;
+    std::string kv = "fp16";   // the KV cell's element: fp16 (2 B) or fp32 (4 B)
+    double expert_vram = -1;   // GiB the routed experts may take; -1 = what the card has left after the reserve
+    int64_t expert_slots = 0;  // experts per layer in VRAM; 0 = derived from the budget
+    int cpu_threads = 0;
+    bool no_place = false;
+    bool list_tensors = false;
+    std::vector<int64_t> tokens;   // --tokens / --tokens-file: the prompt ids; non-empty = run the phase-2 forward
+    int64_t decode = 0;            // --decode: greedy continuations after the prompt (capped at 4)
+    bool cpu_forward = false;      // --cpu-forward: keep the CPU reference forward even in a CUDA build
+};
+
+bool parse_args(int argc, char** argv, Options& o, std::string& err) {
+    for (int i = 1; i < argc; ++i) {
+        const char* a = argv[i];
+        auto need_value = [&](const char* name, std::string& dst) {
+            if (i + 1 >= argc) {
+                err = std::string(name) + " needs a value";
+                return false;
+            }
+            dst = argv[++i];
+            return true;
+        };
+        if (!std::strcmp(a, "--native") || !std::strcmp(a, "--model")) {
+            if (!need_value(a, o.model)) return false;
+        } else if (!std::strcmp(a, "--max-context")) {
+            std::string v;
+            if (!need_value(a, v)) return false;
+            o.max_context = std::strtoll(v.c_str(), nullptr, 10);
+        } else if (!std::strcmp(a, "--prefill") || !std::strcmp(a, "--chunk")) {
+            std::string v;
+            if (!need_value(a, v)) return false;
+            o.prefill = std::strtoll(v.c_str(), nullptr, 10);
+        } else if (!std::strcmp(a, "--kv")) {
+            if (!need_value(a, o.kv)) return false;
+        } else if (!std::strcmp(a, "--expert-vram")) {
+            std::string v;
+            if (!need_value(a, v)) return false;
+            o.expert_vram = std::strtod(v.c_str(), nullptr);
+        } else if (!std::strcmp(a, "--expert-slots")) {
+            std::string v;
+            if (!need_value(a, v)) return false;
+            o.expert_slots = std::strtoll(v.c_str(), nullptr, 10);
+        } else if (!std::strcmp(a, "--cpu-threads")) {
+            std::string v;
+            if (!need_value(a, v)) return false;
+            o.cpu_threads = (int) std::strtol(v.c_str(), nullptr, 10);
+        } else if (!std::strcmp(a, "--tokens")) {
+            // consume every following plain integer as a prompt token id (e.g. --tokens 2 45890 30335)
+            while (i + 1 < argc) {
+                const char* v = argv[i + 1];
+                char* end = nullptr;
+                long t = std::strtol(v, &end, 10);
+                if (end == v || *end != '\0') break;   // not a plain integer: the list ends here
+                o.tokens.push_back((int64_t) t);
+                ++i;
+            }
+            if (o.tokens.empty()) {
+                err = "--tokens needs at least one token id";
+                return false;
+            }
+        } else if (!std::strcmp(a, "--tokens-file")) {
+            // pretokenized prompt ids from a file, commas or whitespace between them (same contract as
+            // generate.cpp's --tokens-file, which the family switch never reaches for gemma4)
+            std::string path;
+            if (!need_value(a, path)) return false;
+            FILE* f = std::fopen(path.c_str(), "rb");
+            if (!f) { err = "cannot open --tokens-file " + path; return false; }
+            std::string all;
+            char buf[4096];
+            size_t got;
+            while ((got = std::fread(buf, 1, sizeof buf, f)) > 0) all.append(buf, got);
+            std::fclose(f);
+            const char* p = all.c_str();
+            while (*p) {
+                while (*p == ' ' || *p == ',' || *p == '\n' || *p == '\r' || *p == '\t') ++p;
+                if (!*p) break;
+                char* end = nullptr;
+                long t = std::strtol(p, &end, 10);
+                if (end == p) { err = "--tokens-file: not a number near '" + std::string(p, 24) + "'"; return false; }
+                o.tokens.push_back((int64_t) t);
+                p = end;
+            }
+            if (o.tokens.empty()) { err = "--tokens-file has no token ids"; return false; }
+        } else if (!std::strcmp(a, "--decode")) {
+            std::string v;
+            if (!need_value(a, v)) return false;
+            o.decode = std::strtoll(v.c_str(), nullptr, 10);
+            if (o.decode < 0 || o.decode > 4) {
+                err = "--decode is capped at 4";
+                return false;
+            }
+        } else if (!std::strcmp(a, "--cpu-forward")) {
+            o.cpu_forward = true;
+        } else if (!std::strcmp(a, "--gpu")) {
+            // generate.cpp exports CUDA_VISIBLE_DEVICES before the first CUDA call and switches to this
+            // main() with the full argv; for a direct strata-gemma4 call do the same here
+            std::string v;
+            if (!need_value(a, v)) return false;
+            if (!std::getenv("CUDA_VISIBLE_DEVICES")) setenv("CUDA_VISIBLE_DEVICES", v.c_str(), 1);
+        } else if (!std::strcmp(a, "--no-place")) {
+            o.no_place = true;
+        } else if (!std::strcmp(a, "--list-tensors")) {
+            o.list_tensors = true;
+        } else if (!std::strcmp(a, "--help") || !std::strcmp(a, "-h")) {
+            std::printf("%s", kUsage);
+            return false;
+        } else {
+            err = std::string("unknown argument ") + a;
+            return false;
+        }
+    }
+    if (o.model.empty()) {
+        err = "no model given (--native MODEL.gguf)";
+        return false;
+    }
+    if (o.max_context <= 0) o.max_context = 8192;
+    if (o.prefill <= 0) o.prefill = 512;
+    if (o.kv != "fp16" && o.kv != "fp32") {
+        err = "--kv is fp16 or fp32";
+        return false;
+    }
+    if (o.decode > 0 && o.tokens.empty()) {
+        err = "--decode needs --tokens";
+        return false;
+    }
+    return true;
+}
+
+double gib(size_t bytes) { return (double) bytes / (double) (1ull << 30); }
+
+/// One expert's slice inside a 3D tensor [ne0, ne1, ne2] (dim 0 contiguous): ggml lays a quantized tensor out in
+/// whole blocks, so the slice is ne1 rows of (ne0 / elems_per_block) blocks.  Both of gemma4's expert tensors
+/// divide exactly (2816 = 11 * 256, 704 = 22 * 32), so the slice is the tensor's payload / ne2.
+size_t expert_slice_bytes(const strata::TensorInfo& t, int64_t ne0, int64_t ne1) {
+    int elems = 0, bytes = 0;
+    if (!strata::block_geometry(t.type, elems, bytes)) return 0;
+    if (ne0 <= 0 || ne1 <= 0 || ne0 % elems) return 0;
+    return (size_t) (ne0 / elems) * (size_t) bytes * (size_t) ne1;
+}
+
+/// One layer of the load plan: its attention shape (from the SWA/full pattern), the bytes of its dense tensors,
+/// and the routed experts' blob geometry (the fused gate_up slice, the down slice, their sum = one expert).
+struct LayerPlan {
+    bool swa = false;
+    int64_t head_dim = 0, head_kv = 0, n_rot = 0;
+    double rope_base = 0;
+    size_t dense_bytes = 0;   // everything of the layer except the two routed expert tensors
+    size_t gu_slice = 0, dn_slice = 0, stride = 0;
+    const strata::TensorInfo* gu = nullptr;
+    const strata::TensorInfo* dn = nullptr;
+    size_t gu_shard = 0, dn_shard = 0;
+    int64_t slots = 0;        // experts of this layer placed in VRAM
+    size_t host_off = 0;      // where its host-tier experts begin in the arena
+    bool unplaced = false;    // the card refused this layer: its experts stay where the file has them
+};
+
+/// The bytes a KV cache needs for `ctx` tokens: K and V of every layer's KV heads.  The sliding-window layers
+/// keep only `sliding_window` positions, so `windowed` says what a running model actually holds.
+struct KvBudget {
+    size_t flat = 0;      // every layer keeps the whole context
+    size_t windowed = 0;  // the SWA layers keep their window
+};
+
+KvBudget kv_budget(const strata::core::Gemma4Geometry& g, int64_t ctx, size_t cell_bytes) {
+    KvBudget k;
+    for (int64_t l = 0; l < g.n_layers; ++l) {
+        const size_t per_token = (size_t) g.n_head_kv(l) * (size_t) g.head_dim(l) * 2 /*K,V*/ * cell_bytes;
+        k.flat += per_token * (size_t) ctx;
+        const int64_t span = g.is_swa_layer(l) ? std::min<int64_t>(ctx, g.sliding_window) : ctx;
+        k.windowed += per_token * (size_t) span;
+    }
+    return k;
+}
+
+}  // namespace
+
+#if defined(STRATA_GEMMA4_CUDA)
+/// Welle 4c: the GPU decode over the same weights and the same placement.  The dense side, rope_freqs and
+/// token_embd go to the card once (the upload is timed); the experts stay in the host arena (slots were
+/// forced to 0) and forward_layer uploads the 8 slices the router picked per layer into persistent buffers.
+/// The output lines are fwd::generate_tokens' format one to one, so a CPU and a GPU run diff directly.
+int run_gpu_forward(strata::GgufModel& model, const strata::core::Gemma4Geometry& g,
+                    const std::vector<LayerPlan>& plans, const std::vector<uint8_t>& arena,
+                    const Options& o) {
+    std::string err;
+    const int64_t NE = g.n_embd, NL = g.n_layers;
+    const int64_t cap = (int64_t) o.tokens.size() + o.decode + 16;   // the KV room this run needs
+    gpu::State* S = gpu::create(g, (int) cap, err);
+    if (!S) { std::fprintf(stderr, "strata-gemma4: %s\n", err.c_str()); return 3; }
+
+    size_t sh = 0;
+    const strata::TensorInfo* t_embd = model.find("token_embd.weight", &sh);
+    const strata::TensorInfo* t_rope = model.find("rope_freqs.weight", &sh);
+    const strata::TensorInfo* t_outn = model.find("output_norm.weight", &sh);
+    if (!t_embd || !t_rope || !t_outn) {
+        std::fprintf(stderr, "strata-gemma4: token_embd / rope_freqs / output_norm missing\n");
+        gpu::destroy(S);
+        return 3;
+    }
+    const uint8_t* embd_data = model.shard(sh).tensor_data(*t_embd);
+    const float* outn_data = (const float*) model.shard(sh).tensor_data(*t_outn);
+
+    const auto t_load0 = std::chrono::steady_clock::now();
+    if (!gpu::load_rope_freqs(S, (const float*) model.shard(sh).tensor_data(*t_rope), (int) t_rope->shape[0], err) ||
+        !gpu::load_token_embd(S, embd_data, (size_t) strata::tensor_payload_bytes(*t_embd), err)) {
+        std::fprintf(stderr, "strata-gemma4: %s\n", err.c_str());
+        gpu::destroy(S);
+        return 3;
+    }
+    std::vector<gpu::ExpertHost> ex((size_t) NL);
+    for (int64_t l = 0; l < NL; ++l) {
+        const LayerPlan& p = plans[(size_t) l];
+        const std::string pre = "blk." + std::to_string(l) + ".";
+        gpu::DenseHost th;
+        size_t s2 = 0;
+        auto pick = [&](const char* name, const uint8_t** dst, int* typevar = nullptr) {
+            const strata::TensorInfo* t = model.find(pre + name, &s2);
+            if (!t) { err = pre + name + ": missing"; return false; }
+            *dst = model.shard(s2).tensor_data(*t);
+            if (typevar) *typevar = (int) t->type;
+            return true;
+        };
+        if (!pick("attn_norm.weight", &th.attn_norm) ||
+            !pick("attn_q.weight", &th.attn_q, &th.attn_q_type) ||
+            !pick("attn_q_norm.weight", &th.attn_q_norm) ||
+            !pick("attn_k.weight", &th.attn_k) ||
+            !pick("attn_k_norm.weight", &th.attn_k_norm) ||
+            !pick("attn_output.weight", &th.attn_output, &th.attn_output_type) ||
+            !pick("ffn_norm.weight", &th.ffn_norm) ||
+            !pick("ffn_gate.weight", &th.ffn_gate) ||
+            !pick("ffn_up.weight", &th.ffn_up) ||
+            !pick("ffn_down.weight", &th.ffn_down) ||
+            !pick("post_attention_norm.weight", &th.post_attention_norm) ||
+            !pick("post_ffw_norm.weight", &th.post_ffw_norm) ||
+            !pick("post_ffw_norm_1.weight", &th.post_ffw_norm_1) ||
+            !pick("post_ffw_norm_2.weight", &th.post_ffw_norm_2) ||
+            !pick("pre_ffw_norm_2.weight", &th.pre_ffw_norm_2) ||
+            !pick("layer_output_scale.weight", &th.out_scale) ||
+            !pick("ffn_gate_inp.weight", &th.gate_inp) ||
+            !pick("ffn_gate_inp.scale", &th.gate_inp_scale) ||
+            !pick("ffn_down_exps.scale", &th.dn_scale)) {
+            std::fprintf(stderr, "strata-gemma4: %s\n", err.c_str());
+            gpu::destroy(S);
+            return 3;
+        }
+        const strata::TensorInfo* tv = model.find(pre + "attn_v.weight", &s2);
+        th.attn_v = tv ? model.shard(s2).tensor_data(*tv) : nullptr;   // full layers: V = the raw K projection
+        if (!gpu::load_layer_dense(S, (int) l, th, err)) {
+            std::fprintf(stderr, "strata-gemma4: layer %lld: %s\n", (long long) l, err.c_str());
+            gpu::destroy(S);
+            return 3;
+        }
+        // the expert view follows the placement: slots == 0 means the arena holds all 128 experts of the
+        // layer back to back ([gate_up|down]); --no-place or a refused layer keeps the file's own layout
+        if (!o.no_place && !p.unplaced && !arena.empty()) {
+            ex[(size_t) l].gu = arena.data() + p.host_off;
+            ex[(size_t) l].dn = ex[(size_t) l].gu + p.gu_slice;
+            ex[(size_t) l].gu_stride = p.stride;
+            ex[(size_t) l].dn_stride = p.stride;
+        } else {
+            ex[(size_t) l].gu = model.shard(p.gu_shard).tensor_data(*p.gu);
+            ex[(size_t) l].dn = model.shard(p.dn_shard).tensor_data(*p.dn);
+            ex[(size_t) l].gu_stride = p.gu_slice;
+            ex[(size_t) l].dn_stride = p.dn_slice;
+        }
+    }
+    // Welle 4d M2: die Host-Arena pinnen (ohne Pin ist cudaMemcpyAsync faktisch synchron) und den
+    // Experten-Cache in VRAM einrichten.  Beides darf fehlschlagen - dann laeuft der 4c-Pfad weiter.
+    std::string perr;
+    const bool pinned = gpu::pin_host_arena(arena.data(), arena.size(), perr);
+    std::printf("  arena pin    : %s (%zu B)%s\n", pinned ? "cudaHostRegister ok" : "nicht gepinnt",
+                arena.size(), pinned ? "" : (" - " + perr).c_str());
+    perr.clear();
+    if (std::getenv("GEMMA4_DBG")) std::fprintf(stderr, "[main] vor enable_expert_cache NL=%lld\n", (long long) NL), std::fflush(stderr);
+    if (!gpu::enable_expert_cache(S, ex.data(), NL, -1, perr) && !perr.empty())
+        std::printf("  expert cache : AUS (%s)\n", perr.c_str());
+    const double load_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_load0).count();
+    std::printf("  gpu load   : rope + token_embd + dense side onto the card in %.2f s\n", load_s);
+    std::printf("  gpu experts: host arena, %lld slices uploaded per layer step (top-%lld)\n",
+                (long long) g.n_expert_used, (long long) g.n_expert_used);
+
+    // decode: the reference driver's loop (greedy, top-5, logprob), the arithmetic on the card
+    std::vector<int64_t> seq = o.tokens;
+    const int64_t n_prompt = (int64_t) o.tokens.size();   // seq grows while decoding - the bound must not follow it
+    std::vector<float> logits((size_t) g.n_vocab), row((size_t) NE);
+    std::vector<int> top_ids((size_t) g.n_expert_used);
+    std::vector<float> top_wts((size_t) g.n_expert_used);
+    const int embd_type = (int) t_embd->type;
+    const size_t rb = (size_t) strata::tensor_payload_bytes(*t_embd) / (size_t) g.n_vocab;
+    const float escale = sqrtf((float) NE);
+    const auto t_dec0 = std::chrono::steady_clock::now();
+    int64_t pos = 0;
+    int rc = 0;
+    for (int64_t step = 0; step < n_prompt + o.decode; ++step) {
+        const auto te0 = std::chrono::steady_clock::now();
+        const int64_t tok = step < n_prompt ? seq[(size_t) step] : seq.back();
+        const uint8_t* r = embd_data + (size_t) tok * rb;
+        if (embd_type == (int) strata::quant::Type::F32) {
+            std::memcpy(row.data(), r, sizeof(float) * (size_t) NE);
+        } else if (!strata::quant::dequant_row((strata::quant::Type) embd_type, r, row.data(), NE)) {
+            std::fprintf(stderr, "strata-gemma4: no reference dequantizer for token_embd type %d\n", embd_type);
+            rc = 3;
+            break;
+        }
+        for (int64_t i = 0; i < NE; ++i) row[i] *= escale;   // embedding scaled by sqrt(n_embd) (gemma4.cpp:1141)
+        if (!gpu::set_embedding(S, row.data(), err)) { std::fprintf(stderr, "strata-gemma4: %s\n", err.c_str()); rc = 3; break; }
+        if (gpu::prof_on())
+            gpu::prof_host("embedding (dequant+upload)",
+                           std::chrono::duration<double>(std::chrono::steady_clock::now() - te0).count() * 1e3);
+        const auto tv0 = std::chrono::steady_clock::now();
+        for (int64_t l = 0; l < NL; ++l) {
+            if (!gpu::forward_layer(S, (int) l, (int) pos, ex[(size_t) l], top_ids.data(), top_wts.data(), err)) {
+                std::fprintf(stderr, "strata-gemma4: layer %lld pos %lld: %s\n", (long long) l, (long long) pos, err.c_str());
+                rc = 3;
+                break;
+            }
+        }
+        if (rc) break;
+        if (!gpu::head_logits(S, outn_data, logits.data(), err)) { std::fprintf(stderr, "strata-gemma4: %s\n", err.c_str()); rc = 3; break; }
+        if (gpu::prof_on())
+            gpu::prof_host("30 Schichten (wall)",
+                           std::chrono::duration<double>(std::chrono::steady_clock::now() - tv0).count() * 1e3);
+
+        // top-k of this position (the reference driver's min-heap), argmax, log_softmax
+        const auto ts0 = std::chrono::steady_clock::now();
+        auto less_val = [](const std::pair<float, int64_t>& a, const std::pair<float, int64_t>& b) { return a.first < b.first; };
+        std::vector<std::pair<float, int64_t>> top;
+        top.reserve(6);
+        float max_logit = -INFINITY, max_abs = 0.0f;
+        int64_t max_id = -1;
+        for (int64_t i = 0; i < g.n_vocab; ++i) {
+            const float v = logits[(size_t) i];
+            if (!(v == v)) { std::fprintf(stderr, "strata-gemma4: NaN in logits at pos %lld vocab %lld\n", (long long) pos, (long long) i); rc = 3; break; }
+            if (fabsf(v) > max_abs) max_abs = fabsf(v);
+            if ((int) top.size() < 5) { top.push_back({ v, i }); std::push_heap(top.begin(), top.end(), less_val); }
+            else if (v > top[0].first) { std::pop_heap(top.begin(), top.end(), less_val); top.back() = { v, i }; std::push_heap(top.begin(), top.end(), less_val); }
+            if (v > max_logit) { max_logit = v; max_id = i; }
+        }
+        if (rc) break;
+        std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        double lse = 0.0;
+        for (int64_t i = 0; i < g.n_vocab; ++i) lse += exp((double) logits[(size_t) i] - (double) max_logit);
+        const double log_lse = log(lse) + (double) max_logit;
+        std::printf("pos %lld tok %lld logit %.6f logprob %.6f maxabs %.4f | top5:",
+                    (long long) pos, (long long) max_id, max_logit, max_logit - log_lse, max_abs);
+        for (auto& t : top) std::printf(" %lld:%.4f(%.4f)", (long long) t.second, t.first, t.first - log_lse);
+        std::printf("\n");
+        fflush(stdout);
+        if (gpu::prof_on())
+            gpu::prof_host("vokabel-scan+lse (host)",
+                           std::chrono::duration<double>(std::chrono::steady_clock::now() - ts0).count() * 1e3);
+
+        if (step + 1 >= n_prompt + o.decode) break;
+        seq.push_back(max_id);   // greedy
+        ++pos;
+    }
+    const double dec_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_dec0).count();
+    if (!rc)
+        std::printf("  gpu decode   : %lld positions in %.2f s = %.1f tokens/s\n",
+                    (long long) (n_prompt + o.decode), dec_s, (double) (n_prompt + o.decode) / dec_s);
+    if (S->cache_k > 0)
+        std::printf("  cache        : K=%d je Schicht, %ld Uploads, %ld Hits (%.1f%% Wiederverwendung)\n",
+                    S->cache_k, S->cache_uploads, S->cache_hits,
+                    100.0 * (double) S->cache_hits / (double) (S->cache_hits + S->cache_uploads + 1));
+    gpu::prof_report();
+    gpu::destroy(S);
+    return rc;
+}
+#endif
+
+int load_phase1(int argc, char** argv) {
+    Options o;
+    std::string err;
+    if (!parse_args(argc, argv, o, err)) {
+        if (!err.empty()) std::fprintf(stderr, "strata-gemma4: %s\n", err.c_str());
+        return err.empty() ? 0 : 2;
+    }
+
+    // ---- open the file (mmap: the metadata and the tensor directory, no weight copy yet).  A missing shard or a
+    // directory that does not add up throws; the wrapper at the bottom of this file reports it as exit 3.
+    strata::GgufModel model = strata::GgufModel::open(o.model);
+
+    // ---- the architecture guard, then the geometry ----
+    err = strata::check_architecture(model.meta());
+    if (!err.empty()) {
+        std::fprintf(stderr, "strata-gemma4: %s: %s\n", model.meta().path().c_str(), err.c_str());
+        return 3;
+    }
+    strata::core::Gemma4Geometry g;
+    if (!strata::core::read_gemma4_geometry(model.meta(), g, err)) {
+        std::fprintf(stderr, "strata-gemma4: %s\n", err.c_str());
+        return 3;
+    }
+
+    // ---- the tensor directory against the gemma4 layout table ----
+    size_t checked = 0;
+    if (!strata::core::check_gemma4_layout(model, g, err, &checked)) {
+        std::fprintf(stderr, "strata-gemma4: %s\n", err.c_str());
+        return 3;
+    }
+
+    // ---- per-layer geometry and bytes ----
+    std::vector<LayerPlan> plans((size_t) g.n_layers);
+    size_t dense_total = 0, expert_total = 0;
+    int64_t n_swa = 0, n_full = 0, swa_kv = 0, full_kv = 0;
+    for (int64_t l = 0; l < g.n_layers; ++l) {
+        LayerPlan& p = plans[(size_t) l];
+        p.swa = g.is_swa_layer(l);
+        p.head_dim = g.head_dim(l);
+        p.head_kv = g.n_head_kv(l);
+        p.n_rot = g.n_rot(l);
+        p.rope_base = g.rope_base(l);
+        if (p.swa) { ++n_swa; if (!swa_kv) swa_kv = p.head_kv; }
+        else { ++n_full; if (!full_kv) full_kv = p.head_kv; }
+        const std::string pre = "blk." + std::to_string(l) + ".";
+        p.gu = model.find(pre + "ffn_gate_up_exps.weight", &p.gu_shard);
+        p.dn = model.find(pre + "ffn_down_exps.weight", &p.dn_shard);
+        if (!p.gu || !p.dn) {
+            std::fprintf(stderr, "strata-gemma4: %s is missing its routed expert tensors\n", pre.c_str());
+            return 3;
+        }
+        p.gu_slice = expert_slice_bytes(*p.gu, g.n_embd, 2 * g.n_ff_expert);
+        p.dn_slice = expert_slice_bytes(*p.dn, g.n_ff_expert, g.n_embd);
+        if (p.gu_slice == 0 || p.dn_slice == 0) {
+            std::fprintf(stderr, "strata-gemma4: %sffn_gate_up_exps.weight / ffn_down_exps.weight: no block "
+                                 "geometry for %s / %s\n", pre.c_str(), p.gu->type_name(), p.dn->type_name());
+            return 3;
+        }
+        if (p.gu_slice * (size_t) g.n_expert != strata::tensor_payload_bytes(*p.gu) ||
+            p.dn_slice * (size_t) g.n_expert != strata::tensor_payload_bytes(*p.dn)) {
+            std::fprintf(stderr, "strata-gemma4: %s: the expert slices do not add up to the tensors' sizes\n",
+                         pre.c_str());
+            return 3;
+        }
+        p.stride = p.gu_slice + p.dn_slice;
+        for (const strata::core::TensorWant& w : strata::core::gemma4_layer_tensors(g, l)) {
+            if (w.name == "ffn_gate_up_exps.weight" || w.name == "ffn_down_exps.weight") continue;
+            size_t s = 0;
+            const strata::TensorInfo* t = model.find(pre + w.name, &s);
+            if (t) p.dense_bytes += (size_t) strata::tensor_payload_bytes(*t);
+        }
+        dense_total += p.dense_bytes;
+        expert_total += p.stride * (size_t) g.n_expert;
+    }
+
+    // ---- the KV budget at the requested context ----
+    const size_t cell = o.kv == "fp32" ? 4u : 2u;
+    const KvBudget kv = kv_budget(g, o.max_context, cell);
+
+    // ---- the two tiers (the qwen35 path's idea, read for gemma4): whole experts in VRAM, the rest on the host.
+    // The reserve is what a forward pass needs beside the routed experts: the dense weights, the KV cache and
+    // strata's own working room.  --expert-vram overrides it, --expert-slots sets the count directly.
+    size_t vram_free = 0, vram_total = 0;
+    bool have_gpu = false;
+#if defined(STRATA_GEMMA4_CUDA)
+    have_gpu = cudaMemGetInfo(&vram_free, &vram_total) == cudaSuccess;
+#endif
+    // Welle 4c: a CUDA build decodes on the card unless --cpu-forward / GEMMA4_CPU=1 asks for the reference.
+    const bool cpu_forward = o.cpu_forward || (std::getenv("GEMMA4_CPU") && !std::strcmp(std::getenv("GEMMA4_CPU"), "1"));
+    bool gpu_forward = false;
+#if defined(STRATA_GEMMA4_CUDA)
+    gpu_forward = !cpu_forward && !o.tokens.empty() && have_gpu;
+#endif
+    const size_t reserve = ((size_t) 768 << 20) + dense_total + kv.windowed;
+    const size_t budget = o.expert_vram >= 0 ? (size_t) (o.expert_vram * (double) (1ull << 30))
+                                             : (vram_free > reserve ? vram_free - reserve : 0);
+    size_t max_stride = 0;
+    for (const LayerPlan& p : plans) max_stride = std::max(max_stride, p.stride);
+    int64_t slots = 0;
+    if (o.expert_slots > 0) {
+        slots = o.expert_slots;
+    } else if (expert_total <= budget && max_stride > 0) {
+        slots = g.n_expert;
+    } else if (max_stride > 0) {
+        slots = (int64_t) (budget / ((size_t) g.n_layers * max_stride));
+    }
+    slots = std::max<int64_t>(0, std::min<int64_t>(slots, g.n_expert));
+    if (!have_gpu) slots = 0;   // no card in this build (or none reachable): everything goes to the host tier
+    if (gpu_forward) slots = 0; // Welle 4c: the GPU forward keeps every expert in the host arena and uploads
+                                // the 8 the router picks, per layer - VRAM slots would sit unused on the card
+    size_t vram_bytes = 0, host_bytes = 0, host_off = 0;
+    for (LayerPlan& p : plans) {
+        p.slots = slots;
+        p.host_off = host_off;
+        host_off += (size_t) (g.n_expert - p.slots) * p.stride;
+        vram_bytes += (size_t) p.slots * p.stride;
+        host_bytes += (size_t) (g.n_expert - p.slots) * p.stride;
+    }
+
+    // ---- the summary ----
+    std::printf("strata-gemma4: %s\n", model.meta().path().c_str());
+    std::printf("  model      : %s (%s), %lld layers - %lld sliding-window + %lld full attention%s\n",
+                strata::model_family_title(strata::ModelFamily::Gemma4), "gemma4", (long long) g.n_layers,
+                (long long) n_swa, (long long) n_full,
+                g.full_interval ? "" : " (not evenly spaced)");
+    if (g.full_interval)
+        std::printf("  pattern    : full attention every %lldth layer (layer %lld, %lld, ...)\n",
+                    (long long) g.full_interval, (long long) (g.full_interval - 1),
+                    (long long) (2 * g.full_interval - 1));
+    std::printf("  embedding  : %lld wide, %lld vocabulary entries, the lm head is tied to token_embd\n",
+                (long long) g.n_embd, (long long) g.n_vocab);
+    std::printf("  attention  : %lld Q heads; head_dim %lld (SWA, %lld KV heads) / %lld (full, %lld KV heads);\n",
+                (long long) g.n_head, (long long) g.head_dim_swa, (long long) swa_kv,
+                (long long) g.head_dim_full, (long long) full_kv);
+    std::printf("               sliding window %lld, shared_kv_layers %lld, RoPE base %g (n_rot %lld) full / "
+                "%g (n_rot %lld) SWA\n",
+                (long long) g.sliding_window, (long long) g.shared_kv_layers, g.rope_base_full,
+                (long long) g.n_rot_full, g.rope_base_swa, (long long) g.n_rot_swa);
+    std::printf("  MoE        : %lld experts, top-%lld; expert FFN %lld (fused gate_up %lld wide); dense branch "
+                "%lld\n",
+                (long long) g.n_expert, (long long) g.n_expert_used, (long long) g.n_ff_expert,
+                (long long) (2 * g.n_ff_expert), (long long) g.n_ff_shared);
+    std::printf("  norms      : rms_eps %g, per-layer residual scale (layer_output_scale), final logit softcap %g\n",
+                g.rms_eps, g.softcap);
+    std::printf("  PLE        : %s (embedding_length_per_layer_input = %lld)\n",
+                g.ple_width ? "present" : "off", (long long) g.ple_width);
+    std::printf("  layout     : %zu tensors checked against the gemma4 table (%lld layers x %zu + %zu global)\n",
+                checked, (long long) g.n_layers, strata::core::gemma4_layer_tensors(g, 0).size(),
+                strata::core::gemma4_global_tensors(g).size());
+    std::printf("  weights    : %.2f GiB routed experts, %.2f GiB dense side, %.2f GiB file\n",
+                gib(expert_total), gib(dense_total), gib((size_t) model.meta().file_size()));
+    std::printf("  KV at %lld tokens (%s): %.2f GiB with the sliding-window caches, %.2f GiB if every layer kept "
+                "the whole context\n",
+                (long long) o.max_context, o.kv.c_str(), gib(kv.windowed), gib(kv.flat));
+    std::printf("  tiers      : %lld experts per layer in VRAM (%.2f GiB), %lld on the host (%.2f GiB)\n",
+                (long long) slots, gib(vram_bytes), (long long) (g.n_expert - slots), gib(host_bytes));
+    if (have_gpu)
+        std::printf("               (card: %.2f GiB free of %.2f GiB; the reserve for the dense side, the KV cache "
+                    "and strata's working room is %.2f GiB)\n",
+                    gib(vram_free), gib(vram_total), gib(reserve));
+    else
+        std::printf("               (no CUDA device in this build: the plan is arithmetic, nothing was uploaded)\n");
+
+    if (o.list_tensors) {
+        for (int64_t l = 0; l < g.n_layers; ++l) {
+            const std::string pre = "blk." + std::to_string(l) + ".";
+            for (const strata::core::TensorWant& w : strata::core::gemma4_layer_tensors(g, l)) {
+                size_t s = 0;
+                const strata::TensorInfo* t = model.find(pre + w.name, &s);
+                std::string want;
+                for (int64_t d : w.shape) want += (want.empty() ? "" : ", ") + std::to_string(d);
+                std::printf("    %-34s %-20s [%s]\n", (pre + w.name).c_str(),
+                           t ? t->type_name() : (w.optional ? "absent by design" : "MISSING"), want.c_str());
+            }
+        }
+    }
+
+    // ---- the placement: the host arena, then the card (--no-place keeps every expert in the file) ----
+    std::vector<uint8_t> arena;
+    std::vector<void*> blobs((size_t) g.n_layers, nullptr);
+    if (o.no_place) {
+        std::printf("  placement  : --no-place, the experts stay in the file\n");
+    } else {
+        try {
+            if (host_bytes) arena.resize(host_bytes);
+        } catch (const std::exception&) {
+            std::fprintf(stderr, "strata-gemma4: the host tier needs %.2f GiB and the arena could not be allocated\n",
+                         gib(host_bytes));
+            return 3;
+        }
+        size_t placed_host = 0, placed_vram = 0, stayed_file = 0;
+        for (int64_t l = 0; l < g.n_layers; ++l) {
+            LayerPlan& p = plans[(size_t) l];
+            const GgufFile& fg = model.shard(p.gu_shard);
+            const GgufFile& fd = model.shard(p.dn_shard);
+            const uint8_t* gu = fg.tensor_data(*p.gu);
+            const uint8_t* dn = fd.tensor_data(*p.dn);
+            // the VRAM tier: one blob per layer holding its `slots` experts back to back (gate_up slice + down slice)
+#if defined(STRATA_GEMMA4_CUDA)
+            if (p.slots > 0) {
+                if (cudaMalloc(&blobs[(size_t) l], (size_t) p.slots * p.stride) != cudaSuccess) {
+                    blobs[(size_t) l] = nullptr;
+                    p.slots = 0;      // the card said no
+                    p.unplaced = true;   // the arena was sized for the plan, so this layer's experts stay in the file
+                }
+            }
+#endif
+            for (int64_t e = 0; e < g.n_expert; ++e) {
+                const bool in_vram = p.slots > 0 && e < p.slots;
+                if (p.unplaced) {   // neither tier holds this layer: the file keeps it
+                    ++stayed_file;
+                    continue;
+                }
+                const uint8_t* src_gu = gu + (size_t) e * p.gu_slice;
+                const uint8_t* src_dn = dn + (size_t) e * p.dn_slice;
+                if (in_vram) {
+                    // a device pointer: only cudaMemcpy may write it, a host memcpy would fault on the first byte
+#if defined(STRATA_GEMMA4_CUDA)
+                    uint8_t* dst = static_cast<uint8_t*>(blobs[(size_t) l]) + (size_t) e * p.stride;
+                    if (cudaMemcpy(dst, src_gu, p.gu_slice, cudaMemcpyHostToDevice) != cudaSuccess ||
+                        cudaMemcpy(dst + p.gu_slice, src_dn, p.dn_slice, cudaMemcpyHostToDevice) != cudaSuccess) {
+                        std::fprintf(stderr, "strata-gemma4: layer %lld: the card refused expert %lld\n",
+                                     (long long) l, (long long) e);
+                        for (void* b : blobs)
+                            if (b) cudaFree(b);
+                        return 3;
+                    }
+                    ++placed_vram;
+#endif
+                } else {
+                    uint8_t* dst = arena.data() + p.host_off + (size_t) (e - p.slots) * p.stride;
+                    std::memcpy(dst, src_gu, p.gu_slice);
+                    std::memcpy(dst + p.gu_slice, src_dn, p.dn_slice);
+                    ++placed_host;
+                }
+            }
+        }
+        if (placed_vram) {
+            std::printf("  placed     : %zu experts in VRAM (%.2f GiB), %zu in the host arena (%.2f GiB)\n",
+                        placed_vram, gib((size_t) placed_vram * max_stride), placed_host,
+                        gib((size_t) placed_host * max_stride));
+        } else {
+            std::printf("  placed     : %zu experts in the host arena (%.2f GiB)\n", placed_host,
+                        gib((size_t) placed_host * max_stride));
+        }
+        if (stayed_file)
+            std::printf("               %zu experts stayed in the file: the card refused their layer's blob\n", stayed_file);
+    }
+#if defined(STRATA_GEMMA4_CUDA)
+    for (void* b : blobs)
+        if (b) cudaFree(b);
+#endif
+
+    // ---- phase 2: --tokens runs the forward over the weights this file loaded and the experts it placed.
+    // Welle 4c: a CUDA build takes the GPU path (run_gpu_forward above) unless --cpu-forward / GEMMA4_CPU=1
+    // asks for the reference.  The expert views follow the placement either way: the host arena's blobs for
+    // the placed experts, the file's own layout for everything else (--no-place, a layer the card refused,
+    // and - for the CPU forward - the VRAM slots it cannot read).  One line per position: argmax plus top-5.
+#if defined(STRATA_GEMMA4_CUDA)
+    if (gpu_forward) return run_gpu_forward(model, g, plans, arena, o);
+#endif
+    if (!o.tokens.empty()) {
+        std::vector<fwd::ExpertPlacement> ep((size_t) g.n_layers);
+        for (int64_t l = 0; l < g.n_layers; ++l) {
+            const LayerPlan& p = plans[(size_t) l];
+            fwd::ExpertPlacement& x = ep[(size_t) l];
+            x.gu_file = model.shard(p.gu_shard).tensor_data(*p.gu);
+            x.dn_file = model.shard(p.dn_shard).tensor_data(*p.dn);
+            x.gu_type = (int) p.gu->type;
+            x.dn_type = (int) p.dn->type;
+            x.gu_slice = p.gu_slice;
+            x.dn_slice = p.dn_slice;
+            x.stride = p.stride;
+            if (!o.no_place && !p.unplaced && p.slots < g.n_expert && !arena.empty()) {
+                x.host = arena.data() + p.host_off;   // the arena holds this layer's experts [slots, n_expert)
+                x.host_first = p.slots;
+            }
+        }
+        fwd::Model M;
+        const int64_t cap = (int64_t) o.tokens.size() + o.decode + 16;   // the KV room this run needs
+        if (!fwd::build_model(model, g, ep, M, cap, err)) {
+            std::fprintf(stderr, "strata-gemma4: %s\n", err.c_str());
+            return 3;
+        }
+        return fwd::generate_tokens(M, o.tokens, o.decode, 5);
+    }
+    return 0;
+}
+
+/// The entry point `strata` switches to (and strata-gemma4 calls): the load phase, with the reader's exceptions
+/// turned into the exit code 3 the family's contract promises.
+int run(int argc, char** argv) {
+    try {
+        return load_phase1(argc, argv);
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "strata-gemma4: %s\n", e.what());
+        return 3;
+    }
+}
+
+}  // namespace strata::gemma4
