@@ -1106,13 +1106,13 @@ int load_phase1(int argc, char** argv) {
 #if defined(STRATA_GEMMA4_CUDA)
     // ---- Stufe 1b: the card's side is created here, before the serve branch, and it lives as long as
     // the process does (plan 3.1 points 7, 8 and 16: create before the branch, destroy only at the loop's
-    // end).  The kernels cap the KV at CAPMAX = 512 positions (kernels/gemma4_gpu.cu:38, the shared-memory
-    // table sm[CAPMAX*2] at :116) and this wave changes no kernel, so --max-context is clamped to that and
-    // READY reports what the card actually got.  KV at 512 is about 480 MiB (30 layers x 8 KV-head slots x
-    // 512 x head_dim_full 512 x 4 B x K+V), inside the reserve kv_budget already counted at this context.
+    // Stufe 1c: the kernels cap the KV at CAPMAX positions (kernels/gemma4_gpu.cu:42, the shared-memory
+    // table sm[CAPMAX*2] at :120 - 32 KiB at 4096), and --max-context is clamped to that, so READY
+    // reports what the card actually got.  KV at 4096 is about 1.9 GiB (30 layers x 8 KV-head slots x
+    // 4096 x head_dim x 4 B x K+V), inside the reserve kv_budget already counted at this context.
     Runtime R;
     if (gpu_forward) {
-        constexpr int64_t kGpuCapMax = 512;   // CAPMAX, kernels/gemma4_gpu.cu:38 - no kernel change in this wave
+        constexpr int64_t kGpuCapMax = 4096;   // CAPMAX, kernels/gemma4_gpu.cu:42
         const int64_t cap = o.serve ? std::min<int64_t>(o.max_context, kGpuCapMax)
                                     : (int64_t) o.tokens.size() + o.decode + 16;   // the KV room this run needs
         if (!R.load(model, g, plans, arena, o, (int) cap)) {

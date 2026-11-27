@@ -35,7 +35,11 @@ namespace strata::gemma4::gpu {
 namespace {
 
 constexpr int KV_HEADS_MAX = 8;   // every layer's KV layout uses 8 slots (full layers use 2 of them)
-constexpr int CAPMAX = 512;       // shared-memory room for one attention row (np <= cap <= CAPMAX)
+// Stufe 1c: 512 -> 4096.  The row table holds only the np scores and their softmax weights (two floats
+// per position, NOT the K/V vectors), so 4096 costs 32 KiB static shared memory - inside the 48 KiB a
+// sm_86 block may take without cudaFuncSetAttribute.  This is what lets --serve run a real conversation:
+// the five full-attention layers grow with the context, the 25 sliding-window layers stay at 1024.
+constexpr int CAPMAX = 4096;      // shared-memory room for one attention row (np <= cap <= CAPMAX)
 
 void ck(cudaError_t e, const char* what, std::string& err) {
     if (e != cudaSuccess) {
@@ -118,8 +122,12 @@ __global__ void attn_decode_k(const float* __restrict__ q, const float* __restri
     const int hkv = h / (n_head / n_head_kv);
     const float* qh = q + h * hd;
     const int np = pos - lo + 1;
-    if (threadIdx.x < np) {
-        const float* kp = kk + ((hkv * cap + lo + threadIdx.x) * hd);
+    // Stufe 1c: walk the row in blockDim-strides.  The old form was "if (threadIdx.x < np)" against a
+    // 256-thread launch, so every position from 256 on never got a score and the softmax read untouched
+    // shared memory - the cap was really 256, not 512.  Each position still gets its own dot product in
+    // the same order, so rows up to 256 positions are bit-identical to before.
+    for (int p = threadIdx.x; p < np; p += blockDim.x) {
+        const float* kp = kk + ((hkv * cap + lo + p) * hd);
         float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
         int i = 0;
         for (; i + 4 <= hd; i += 4) {
@@ -127,7 +135,7 @@ __global__ void attn_decode_k(const float* __restrict__ q, const float* __restri
             s2 += qh[i + 2] * kp[i + 2]; s3 += qh[i + 3] * kp[i + 3];
         }
         for (; i < hd; ++i) s0 += qh[i] * kp[i];
-        sm[threadIdx.x] = (s0 + s1) + (s2 + s3);
+        sm[p] = (s0 + s1) + (s2 + s3);
     }
     __syncthreads();
     if (threadIdx.x == 0) {
