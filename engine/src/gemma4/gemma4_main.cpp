@@ -43,6 +43,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <map>      // Stufe 3: apply_penalties counts the window in a std::map, as q36 does (sampling.hpp:26)
 #include <mutex>
 #include <random>   // Stufe 2: std::mt19937_64 + uniform_real_distribution for the serve sampler
 #include <thread>
@@ -558,28 +559,78 @@ std::vector<int64_t> parse_ids(const char* s) {
     return v;
 }
 
-/// Stufe 2: one request's sampler settings - the four keys the frontend sends (q36_engine.cu:5037-5045),
-/// with q36's defaults (engine/include/strata/qwen35/sampling.hpp:16-22): temperature 0 = greedy, top_p 1
+/// Stufe 2: one request's sampler settings - the keys the frontend sends (q36_engine.cu:5037-5045),
+/// with q36's defaults (engine/include/strata/qwen35/sampling.hpp:14-16): temperature 0 = greedy, top_p 1
 /// = no cut, top_k 0 = no cut (a sampled request then uses q36's 64, q36_engine.cu:4577), seed 0 = the
 /// documented stable default (q36 seeds its rng with smp.seed at :5169 and its own default is 0).
-/// Penalties (q36's repeat/freq/present) have no key here, so needs_logits() reduces to the temperature.
+/// Stufe 3 adds q36's min_p and its three penalties (sampling.hpp:14-15): min_p 0 = no cut, repeat 1 /
+/// freq 0 / present 0 = no penalty.  last_n is q36's window width (sampling.hpp:15: 0 switches the
+/// penalties off, < 0 counts the whole history); q36's own default is 0, this engine defaults to 64
+/// because that is what the frontend sends whenever a penalty is set (serve/server.py sampling_keys
+/// :1336-1372), so a penalty without penalty_last_n still works.
+/// active() stays the temperature test ALONE (hard rule of this wave): a request without temperature - or
+/// with temperature 0 - runs the untouched argmax path, not even the penalty pass.  q36 would penalise a
+/// temperature-0 request too (apply_penalties sits before its argmax, q36_engine.cu:4575-4576); the Gemma
+/// line deliberately does not, so a penalty-only request stays greedy.
 struct GemmaSampling {
     float temperature = 0.f;
     float top_p = 1.f;
+    float min_p = 0.f;                                  // sampling.hpp:14: 0 = no min_p cut
+    float repeat = 1.f, freq = 0.f, present = 0.f;     // sampling.hpp:14: 1 / 0 / 0 = no penalty
     int top_k = 0;
+    int last_n = 64;                                    // sampling.hpp:15, here the frontend's 64
     unsigned long long seed = 0;
     bool active() const { return temperature > 0.f; }   // absent or 0: the argmax path, untouched
+    bool penalties() const { return repeat != 1.f || freq != 0.f || present != 0.f; }   // sampling.hpp:17 shape
 };
+
+/// Stufe 3: q36's penalty pass on the host row - the same math as
+/// engine/include/strata/qwen35/sampling.hpp:24-35, copied because this file may not include that header:
+/// the last `last_n` history tokens are counted (all of them when last_n < 0, none when last_n == 0), a
+/// repeat > 1 divides a positive logit and multiplies a negative one, freq scales the count, present is
+/// flat.  A history token outside the row takes no penalty (sampling.hpp:29).  No GPU work and no new
+/// allocation: `lg` is R.logits, the host vector gpu::head_logits downloads whole every step
+/// (kernels/gemma4_gpu.cu:702, cudaMemcpy of n_vocab floats), so the next step overwrites every change.
+void apply_penalties(std::vector<float>& lg, const GemmaSampling& s, const std::vector<int32_t>& hist) {
+    if (s.last_n != 0 && s.penalties()) {                    // sampling.hpp:25
+        std::map<int, int> cnt;                              // sampling.hpp:26
+        const size_t from = s.last_n < 0 || (size_t) s.last_n >= hist.size()
+                                ? 0 : hist.size() - (size_t) s.last_n;   // sampling.hpp:27
+        for (size_t i = from; i < hist.size(); ++i) ++cnt[hist[i]];      // sampling.hpp:28
+        for (const auto& [id, c] : cnt) {                    // sampling.hpp:29-33
+            if (id < 0 || (size_t) id >= lg.size()) continue;
+            float& v = lg[(size_t) id];
+            if (s.repeat != 1.f) v = v > 0 ? v / s.repeat : v * s.repeat;
+            v -= (float) c * s.freq + s.present;
+        }
+    }
+}
+
+/// Stufe 3: the history the penalties count - q36's #4590 rule (sampling.hpp:38-45): only the reply's own
+/// tokens, seeded with the last prompt token (the one the first decode step feeds back), so the prompt's
+/// numbers and a quoted earlier answer are not penalised.  Grows with every emitted token, as q36 grows
+/// it inside emit (q36_engine.cu:5173 seeds, :5229 pushes).  The STRATA_PENALTY_PROMPT toggle
+/// (sampling.hpp:43, via strata::kernels::penalty_counts_prompt) is NOT wired here - open point.
+std::vector<int32_t> penalty_hist_start(const std::vector<int64_t>& ids) {
+    if (ids.empty()) return {};
+    return std::vector<int32_t>(1, (int32_t) ids.back());
+}
 
 /// One token out of the logits row `lg` - the row step() left in R.logits, which is ALREADY softcapped:
 /// kernels/gemma4_gpu.cu:696 runs softcap_k (cap * tanh(x / cap), cap = g.softcap = 30) before the copy
 /// to the host, so the softcap sits in front of everything below, as it does in the reference forward
 /// (gemma4_ref.cpp:354 "logits [n_vocab], softcapped").  The order is q36's sample() (q36_engine.cu:4574-
-/// 4600) minus the penalties and minus min_p (this engine has no keys for them): top_k cut, the
-/// temperature's softmax over the survivors, the top_p cut over that distribution, one uniform draw.
-/// Same row and same rng state -> the same token; no GPU allocation, the row is the host vector step()
-/// filled (gpu::head_logits writes logits_host, kernels/gemma4_gpu.hpp:138).
-int sample_row(const std::vector<float>& lg, const GemmaSampling& s, std::mt19937_64& rng) {
+/// 4600) in full: the penalties on the row (apply_penalties, :4575), the top_k cut (:4577-4581), the
+/// temperature's softmax over the survivors (:4582-4585), then min_p and top_p over that distribution in
+/// q36's single scan (:4586-4591: a candidate below min_p of the best one's probability ends the run there,
+/// the top_p cut keeps one more), one uniform draw over the survivors (:4593-4600).  `lg` is taken by
+/// reference and the penalties rewrite it in place, exactly as q36 rewrites its host row; the next step's
+/// head_logits downloads the whole row again (kernels/gemma4_gpu.cu:702), so nothing stale survives.
+/// Same row, same history and same rng state -> the same token; no GPU allocation, the row is the host
+/// vector step() filled (gpu::head_logits writes logits_host, kernels/gemma4_gpu.hpp:138).
+int sample_row(std::vector<float>& lg, const GemmaSampling& s, const std::vector<int32_t>& hist,
+               std::mt19937_64& rng) {
+    apply_penalties(lg, s, hist);                          // :4575: penalties first, before any ranking
     const int kk = std::max(1, std::min(s.top_k > 0 ? s.top_k : 64, (int) lg.size()));   // :4577
     std::vector<int> idx(lg.size());                       // :4578-4580
     for (size_t i = 0; i < idx.size(); ++i) idx[i] = (int) i;
@@ -589,9 +640,10 @@ int sample_row(const std::vector<float>& lg, const GemmaSampling& s, std::mt1993
     const double mx = lg[(size_t) idx[0]];
     double sum = 0;                                        // :4582-4585
     for (size_t i = 0; i < idx.size(); ++i) sum += (p[i] = std::exp((lg[(size_t) idx[i]] - mx) / s.temperature));
-    size_t keep = idx.size();                              // :4586-4591, top_p over the normalised row
+    size_t keep = idx.size();                              // :4586-4591, min_p and top_p over the normalised row
     double cum = 0;
     for (size_t i = 0; i < idx.size(); ++i) {
+        if (p[i] / sum < s.min_p * (p[0] / sum)) { keep = i; break; }   // :4589: below min_p of the best -> cut here
         cum += p[i] / sum;
         if (cum >= s.top_p) { keep = i + 1; break; }
     }
@@ -726,9 +778,10 @@ struct Serve {
         char* p = const_cast<char*>(line.c_str()) + 4;
         long long max_new = (long long) std::strtoll(p, &p, 10);   // the count comes from the line (:5025)
         if (max_new < 1) max_new = (long long) o.max_new;          // else --max-new, else the error below
-        // the key=value block (:5028-5058, the same scan and the same four keys as q36): temperature, top_p,
-        // top_k and seed are APPLIED from Stufe 2 on; every other key is said once on stderr per request
-        // and dropped - nothing here ends a request
+        // the key=value block (:5028-5058, the same scan and the same keys as q36): temperature, top_p,
+        // top_k and seed are APPLIED from Stufe 2 on, min_p and the four penalty keys from Stufe 3 on
+        // (:5040-5044); every other key is said once on stderr per request and dropped - nothing here ends
+        // a request
         GemmaSampling smp;
         std::vector<std::string> told;
         for (;;) {
@@ -743,6 +796,11 @@ struct Serve {
             if (key == "temperature") smp.temperature = std::strtof(v, nullptr);          // q36 :5037
             else if (key == "top_p") smp.top_p = std::strtof(v, nullptr);                // q36 :5038
             else if (key == "top_k") smp.top_k = std::atoi(v);                            // q36 :5039
+            else if (key == "min_p") smp.min_p = std::strtof(v, nullptr);                // q36 :5040
+            else if (key == "penalty_last_n") smp.last_n = std::atoi(v);                 // q36 :5041
+            else if (key == "penalty_repeat") smp.repeat = std::strtof(v, nullptr);      // q36 :5042
+            else if (key == "penalty_freq") smp.freq = std::strtof(v, nullptr);          // q36 :5043
+            else if (key == "penalty_present") smp.present = std::strtof(v, nullptr);    // q36 :5044
             else if (key == "seed") smp.seed = std::strtoull(v, nullptr, 10);            // q36 :5045
             else if (std::find(told.begin(), told.end(), key) == told.end()) {
                 told.push_back(key);
@@ -809,13 +867,19 @@ struct Serve {
         // same prompt give the same answer, and without a key the seed is 0 - q36's own default.  A greedy
         // request never touches the rng and never calls sample_row, so `nx` stays the argmax step() wrote.
         std::mt19937_64 rng(smp.seed);
-        if (smp.active()) nx = sample_row(R.logits, smp, rng);   // the first candidate: the last prompt row
+        // Stufe 3: the tokens the penalties count - q36's #4590 window (sampling.hpp:38-45, seeded at
+        // q36_engine.cu:5173): the reply's own tokens plus the last prompt token, the one whose row is
+        // sampled first.  Built ONLY for a sampled request: a greedy one never fills it and never reads it.
+        std::vector<int32_t> hist;
+        if (smp.active()) hist = penalty_hist_start(ids);
+        if (smp.active()) nx = sample_row(R.logits, smp, hist, rng);   // the first candidate: the last prompt row
         const auto d0 = std::chrono::steady_clock::now();
         int64_t produced = 0;
         const char* finish = "length";   // :5176
         auto emit = [&](int64_t t) {   // false: the answer ends here  (:5226-5235)
             say_token(t);
             ++produced;
+            if (smp.active()) hist.push_back((int32_t) t);   // :5229: the emitted token joins the penalty window
             if (t == 1) { finish = "stop"; return false; }   // Gemma's EOS is 1 (tokenizer-gemma4.md:3)
             if (produced >= max_new) return false;
             if (stop.load()) { finish = "cancel"; return false; }   // :5233
@@ -827,7 +891,7 @@ struct Serve {
             if (ss.pos + 1 > R.ctx) break;      // :5257: the next cell is past the cache, finish stays "length"
             const int64_t feed = nx;
             if (!R.step(ss.pos, feed, max_logit, log_lse, max_abs, nx, top, false)) break;
-            if (smp.active()) nx = sample_row(R.logits, smp, rng);   // Stufe 2: the row step() just wrote
+            if (smp.active()) nx = sample_row(R.logits, smp, hist, rng);   // Stufe 2/3: the row step() just wrote
             ss.live.push_back((int32_t) feed);
             ++ss.pos;
         }
