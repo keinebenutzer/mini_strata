@@ -753,6 +753,125 @@ inline std::string check_architecture_qwen35moe(const GgufFile& g) {
     return {};
 }
 
+// gemma4's per-layer arrays: attention.head_count_kv (i32) and attention.sliding_window_pattern (bool) carry one
+// value per layer (llama.cpp's n_head_kv_arr / is_swa_impl).  A scalar is accepted as "the same value everywhere".
+inline bool read_gemma4_layer_array(const GgufFile& g, const char* key, int64_t block_count,
+                                    std::vector<int64_t>& out, std::string& err) {
+    const MetaValue* v = g.get(key);
+    if (!v) {
+        err = std::string("missing ") + key;
+        return false;
+    }
+    if (v->type != MetaType::ARRAY) {
+        if (!v->is_num()) {
+            err = std::string(key) + " must be a number or one value per layer";
+            return false;
+        }
+        out.assign((size_t) block_count, (int64_t) v->u);
+        return true;
+    }
+    if (v->count != (uint64_t) block_count) {
+        err = std::string(key) + " holds " + std::to_string(v->count) + " values, the model has " +
+              std::to_string(block_count) + " layers";
+        return false;
+    }
+    switch (v->elem) {
+    case MetaType::BOOL:
+    case MetaType::I8:
+    case MetaType::U8:
+    case MetaType::I16:
+    case MetaType::U16:
+    case MetaType::I32:
+    case MetaType::U32:
+    case MetaType::I64:
+    case MetaType::U64:
+        break;
+    default:
+        err = std::string(key) + " is an array of a type that is not a number";
+        return false;
+    }
+    out.clear();
+    out.reserve((size_t) block_count);
+    for (const MetaValue& e : v->items) out.push_back((int64_t) e.u);
+    if ((int64_t) out.size() != block_count) {   // read_value keeps arrays up to 1024 entries; block_count is far below
+        err = std::string(key) + ": the per-layer values were not readable";
+        return false;
+    }
+    return true;
+}
+
+// The gemma4 guard (Gemma 4 26B-A4B and its siblings).  Like check_architecture_qwen35moe every key the geometry
+// needs is required - but NO ssm.* key: gemma4 has no GDN/linear-attention layer, its layers are sliding-window
+// attention and full attention, told apart by attention.sliding_window_pattern.
+inline std::string check_architecture_gemma4(const GgufFile& g) {
+    static constexpr const char* kRequired[] = {
+        "gemma4.block_count",
+        "gemma4.embedding_length",
+        "gemma4.attention.head_count",
+        "gemma4.attention.key_length",
+        "gemma4.attention.value_length",
+        "gemma4.attention.key_length_swa",
+        "gemma4.attention.value_length_swa",
+        "gemma4.expert_count",
+        "gemma4.expert_used_count",
+        "gemma4.expert_feed_forward_length",
+        "gemma4.feed_forward_length",
+        "gemma4.attention.sliding_window",
+        "gemma4.rope.dimension_count",
+        "gemma4.rope.dimension_count_swa",
+        "gemma4.rope.freq_base",
+        "gemma4.rope.freq_base_swa",
+        "gemma4.final_logit_softcapping",
+        "gemma4.attention.shared_kv_layers",
+        "gemma4.attention.layer_norm_rms_epsilon",
+        "gemma4.embedding_length_per_layer_input",
+    };
+    for (const char* key : kRequired) {
+        const MetaValue* v = g.get(key);
+        if (!v) return std::string("missing ") + key;
+        if (!v->is_num()) return std::string(key) + " must be a number";
+    }
+    const int64_t block_count = (int64_t) g.get("gemma4.block_count")->u;
+    if (block_count <= 0) return "gemma4.block_count must be positive";
+    std::vector<int64_t> head_kv, swa;
+    std::string err;
+    if (!read_gemma4_layer_array(g, "gemma4.attention.head_count_kv", block_count, head_kv, err)) return err;
+    if (!read_gemma4_layer_array(g, "gemma4.attention.sliding_window_pattern", block_count, swa, err)) return err;
+    const int64_t n_head = (int64_t) g.get("gemma4.attention.head_count")->u;
+    const int64_t key_full = (int64_t) g.get("gemma4.attention.key_length")->u;
+    const int64_t val_full = (int64_t) g.get("gemma4.attention.value_length")->u;
+    const int64_t key_swa = (int64_t) g.get("gemma4.attention.key_length_swa")->u;
+    const int64_t val_swa = (int64_t) g.get("gemma4.attention.value_length_swa")->u;
+    const int64_t n_expert = (int64_t) g.get("gemma4.expert_count")->u;
+    const int64_t top_k = (int64_t) g.get("gemma4.expert_used_count")->u;
+    const int64_t n_ff_expert = (int64_t) g.get("gemma4.expert_feed_forward_length")->u;
+    const int64_t shared_kv = (int64_t) g.get("gemma4.attention.shared_kv_layers")->u;
+    if (n_head <= 0 || key_full <= 0 || key_swa <= 0 || n_expert <= 0 || top_k <= 0 || n_ff_expert <= 0)
+        return "a gemma4 geometry key is zero or negative";
+    if (top_k > n_expert) return "gemma4.expert_used_count is larger than gemma4.expert_count";
+    if (val_full != key_full) return "gemma4.attention.value_length != gemma4.attention.key_length";
+    if (val_swa != key_swa) return "gemma4.attention.value_length_swa != gemma4.attention.key_length_swa";
+    if ((int64_t) g.get("gemma4.rope.dimension_count")->u > key_full)
+        return "gemma4.rope.dimension_count is wider than attention.key_length";
+    if ((int64_t) g.get("gemma4.rope.dimension_count_swa")->u > key_swa)
+        return "gemma4.rope.dimension_count_swa is wider than attention.key_length_swa";
+    if (g.get("gemma4.attention.sliding_window")->num() <= 0) return "gemma4.attention.sliding_window must be positive";
+    if (g.get("gemma4.final_logit_softcapping")->num() <= 0) return "gemma4.final_logit_softcapping must be positive";
+    if (shared_kv < 0 || shared_kv >= block_count)
+        return "gemma4.attention.shared_kv_layers must be 0 ... block_count - 1";
+    if (g.get("gemma4.attention.layer_norm_rms_epsilon")->num() < 0)
+        return "gemma4.attention.layer_norm_rms_epsilon must not be negative";
+    if ((int64_t) g.get("gemma4.embedding_length_per_layer_input")->u < 0)
+        return "gemma4.embedding_length_per_layer_input must not be negative";
+    for (int64_t l = 0; l < block_count; ++l) {
+        if (head_kv[(size_t) l] <= 0) return "gemma4.attention.head_count_kv has a zero entry";
+        if (n_head % head_kv[(size_t) l])
+            return "gemma4.attention.head_count is not a multiple of attention.head_count_kv in layer " +
+                   std::to_string(l);
+    }
+    return {};
+}
+
 // ---- the model's geometry from its metadata, and the architecture guard (P1.S2).  The engine runs ONE
 // architecture, qwen4exp.  Its dimensions are read from the file (llama.cpp's key names under the arch prefix)
 // and then checked against the shape the kernels are compiled for (core/geometry.hpp), so a file of another
@@ -933,13 +1052,14 @@ inline std::string geometry_unsupported(const core::ModelGeometry& g) {
 }
 
 /// The architecture guard: "" when the engine can read the model whose metadata shard is `f`.  Qwen3.8-Flash-Next
-/// (qwen4exp) is read and checked against the shape the kernels are compiled for; Qwen3.6-35B-A3B (qwen35moe) must
-/// carry every key its geometry is read from (core::geometry_from_gguf).
+/// (qwen4exp) is read and checked against the shape the kernels are compiled for; Qwen3.6-35B-A3B (qwen35moe) and
+/// Gemma 4 (gemma4) must carry every key their geometry is read from (core::geometry_from_gguf).
 inline std::string check_architecture(const GgufFile& f) {
     const MetaValue* arch = f.get("general.architecture");
     if (!arch) return "missing general.architecture";
     const ModelFamily family = model_family_from_arch(arch->s);
     if (family == ModelFamily::Qwen35Moe) return check_architecture_qwen35moe(f);
+    if (family == ModelFamily::Gemma4) return check_architecture_gemma4(f);
     core::ModelGeometry g;   // anything else is refused by name by read_geometry
     std::string err = read_geometry(f, g);
     if (err.empty()) err = geometry_unsupported(g);

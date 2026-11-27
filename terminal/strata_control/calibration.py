@@ -395,8 +395,13 @@ def _smoke(cfg: dict, source_path: Path) -> int:
     tokens = [None] * len(vocab)
     for token, index in vocab.items():
         tokens[index] = token
+    try:                                   # the pack's own format flags (see tools/strata_tokenizer.py extract())
+        tc = json.loads((tokdir / "tokenizer.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        tc = {}
     tok = st.Tokenizer(tokens, (tokdir / "merges.txt").read_text(encoding="utf-8").split("\n"),
-                       json.loads((tokdir / "token_type.json").read_text(encoding="utf-8")))
+                       json.loads((tokdir / "token_type.json").read_text(encoding="utf-8")),
+                       merges_escaped=bool(tc.get("merges_escaped", False)))
     engine = StrataEngine(str(_resolved(cfg["exe"], cfg, source_path)), engine_args(cfg),
                           cwd=cfg.get("cwd"), log=cfg.get("log"), env=child_env(cfg))
     try:

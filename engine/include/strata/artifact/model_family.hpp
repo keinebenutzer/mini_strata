@@ -17,12 +17,14 @@ enum class ModelFamily {
     Qwen4Exp,    ///< Qwen3.8-Flash-Next and its fine-tunes / pruned variants (Swift 1.5, the Coder)
     Qwen35Moe,   ///< Qwen3.6-35B-A3B (Unsloth's MTP GGUFs): plain pre-norm residual, dense attention, nextn MTP block
     Hy4Flash,    ///< Tencent Hy4-Flash 220B-A12B (LatentMoE + Hybrid MLA/IndexPool + 4-Module Engram + 5L DFly2)
+    Gemma4,       ///< Google Gemma 4 (GGUF architecture "gemma4"): MoE + a SWA/full attention mix, head_dim 256 / 512
 };
 
 inline ModelFamily model_family_from_arch(const std::string& arch) {
     if (arch == "qwen4exp") return ModelFamily::Qwen4Exp;
     if (arch == "qwen35moe") return ModelFamily::Qwen35Moe;
     if (arch == "hy_v4_flash") return ModelFamily::Hy4Flash;
+    if (arch == "gemma4") return ModelFamily::Gemma4;
     return ModelFamily::Unknown;
 }
 
@@ -35,6 +37,8 @@ inline const char* model_family_arch(ModelFamily f) {
         return "qwen35moe";
     case ModelFamily::Hy4Flash:
         return "hy_v4_flash";
+    case ModelFamily::Gemma4:
+        return "gemma4";
     default:
         return "";
     }
@@ -49,6 +53,8 @@ inline const char* model_family_title(ModelFamily f) {
         return "Qwen3.6-35B-A3B";
     case ModelFamily::Hy4Flash:
         return "Tencent Hy4-Flash";
+    case ModelFamily::Gemma4:
+        return "Gemma 4";
     default:
         return "an unknown model";
     }
@@ -56,7 +62,8 @@ inline const char* model_family_title(ModelFamily f) {
 
 /// Whether Flash-Next's engine path runs the family.  Qwen3.6 has an engine path of its own (src/qwen35), which the
 /// CUDA and HIP builds of `strata` switch to at the top of main(); the Intel Arc (SYCL) build has none yet, so there
-/// (and on Flash-Next's path) the family is refused with `model_family_not_supported`.
+/// (and on Flash-Next's path) the family is refused with `model_family_not_supported`.  Gemma 4 has its own path too
+/// (src/gemma4), switched to the same way, so it is not run here either.
 inline bool model_family_runs(ModelFamily f) { return f == ModelFamily::Qwen4Exp; }
 
 /// The refusal for a recognised family the engine does not run (empty when it runs it).

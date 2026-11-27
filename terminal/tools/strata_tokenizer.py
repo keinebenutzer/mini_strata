@@ -96,6 +96,60 @@ O200K_PATTERN = (
 O200K_PRES = ("o200k", "o200k_base", "gpt-4o", "inkling", "inkling2")
 
 
+# The `gemma4` pre-tokenizer (Google Gemma 4; llama.cpp LLAMA_VOCAB_PRE_TYPE_GEMMA4,
+# engine/third_party/strata-llama/src/llama-vocab.cpp L528-537).  The Gemma GGUF carries NO
+# `tokenizer.ggml.pre` field: llama.cpp derives `tokenizer_pre = "gemma4"` from `tokenizer.ggml.model`
+# (L2110/L2149) and turns on `escape_whitespaces` with it (L2232-2235).  It is SPM-style BPE, not byte-level BPE:
+#
+#   * the normalizer replaces every ASCII space with U+2581 '▁' (`llama_escape_whitespace`, L3385-3387, applied
+#     per text fragment at L3501-3503) - the vocabulary itself has 137,542 '▁'-tokens and no token contains a
+#     real space, which is also why its merges split at the first space (L2130) without ambiguity;
+#   * `byte_encode = false`: the base units are the Unicode CHARACTERS of the escaped text, not GPT-2 byte symbols;
+#   * the merges run over the WHOLE run with no word-level pre-splitting - the only regex is `[^\n]+|[\n]+`,
+#     because llama.cpp's merge lookup asserts no token contains a newline (`find_bpe_rank`, L4177-4179);
+#   * a merged piece the vocabulary does not carry costs its raw UTF-8 BYTES as the vocabulary's 256 `<0xNN>`
+#     tokens (L723-729; token_type 6, ids 238..493 here) - not the byte-level alphabet's characters.
+# The escape is lossy for input that already contains a '▁': llama.cpp encodes "a \u2581 b" and "a   b" to the very
+# same ids (measured on the oracle: both [236746, 139, 236763]), so `decode(encode(s)) == s` holds for every text
+# without a literal U+2581 - which is the model's own limit, not a choice of this file.
+GEMMA4_PATTERN = r"[^\n]+|[\n]+"
+GEMMA4_PRES = ("gemma4",)
+GEMMA4_ESCAPED_SPACE = "\u2581"
+GEMMA4_BYTE_FMT = "<0x%02X>"
+
+
+# `merges.txt` is one merge rule per line, `left right`.  Gemma4's vocabulary has 465 merge rules whose parts hold a
+# real newline (the runs of up to 31 '\n' that the newline split hands to BPE) and 1292 whose parts hold a backslash,
+# so those characters are escaped on the way out and back in: backslash -> \\, newline -> \n,
+# carriage return -> \r.  The escape belongs to the PACK, not to the model: `Tokenizer.from_gguf` hands over
+# the GGUF's own strings as they are, and `tokenizer.json` records `"merges_escaped": true` so a reader knows which
+# form it is holding - a reader that forgot would fail on a merge name outside the vocabulary, not merge the wrong pair.
+_MERGE_ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r"}
+_MERGE_UNESCAPES = {"n": "\n", "r": "\r", "\\": "\\"}
+
+
+def escape_merge(merge: str) -> str:
+    """One merge rule as a `merges.txt` line (see the note above)."""
+    return "".join(_MERGE_ESCAPES.get(ch, ch) for ch in merge)
+
+
+def unescape_merge(line: str) -> str:
+    """The reverse - and loud about a line it cannot read, because a half-read merge merges a different pair."""
+    out = []
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        if i + 1 >= len(line) or line[i + 1] not in _MERGE_UNESCAPES:
+            raise ValueError("merge line has an unreadable escape at %d: %r" % (i, line))
+        out.append(_MERGE_UNESCAPES[line[i + 1]])
+        i += 2
+    return "".join(out)
+
+
 # The `qwen2` pre-tokenizer (Qwen2 / Qwen3-Next; llama.cpp LLAMA_VOCAB_PRE_TYPE_QWEN2,
 # `.ref`-equivalent src/llama-vocab.cpp L391-398, fetched master 2026-11-12).  It is the `qwen35` pattern
 # WITHOUT `p{M}`: same contraction classes, same digit/punctuation/whitespace arms.  The two families differ
@@ -138,8 +192,9 @@ class UnknownPreTokenizer(ValueError):
 
 
 def pre_tokenizer_kind(pre) -> str | None:
-    """The splitting rule `pre` (the GGUF's tokenizer.ggml.pre, or a pack's tokenizer.json "pre") stands for: "qwen35", "qwen2", "deepseek3", "o200k", or
-    None for a type this file does not know.  An empty or missing value is the qwen35 default, as it always was."""
+    """The splitting rule `pre` (the GGUF's tokenizer.ggml.pre, or a pack's tokenizer.json "pre") stands for: "qwen35", "qwen2", "deepseek3", "o200k", "gemma4", or
+    None for a type this file does not know.  An empty or missing value is the qwen35 default, as it always was -
+    except for a `gemma4` model, whose GGUF has no `pre` field at all and which from_gguf names explicitly."""
     p = "qwen35" if pre is None or pre == "" else str(pre)
     if p == "qwen35":
         return "qwen35"
@@ -149,15 +204,22 @@ def pre_tokenizer_kind(pre) -> str | None:
         return "deepseek3"
     if p in O200K_PRES:
         return "o200k"
+    if p in GEMMA4_PRES:
+        return "gemma4"
     return None
 
 
 class Tokenizer:
     def __init__(self, tokens: list[str], merges: list[str], token_types: list[int] | None = None,
-                 pre: str = "qwen35", special_ids: dict[str, int] | None = None):
+                 pre: str = "qwen35", special_ids: dict[str, int] | None = None,
+                 merges_escaped: bool = False):
         self.tokens = tokens
         self.pre = pre
         self.ignore_merges = pre in O200K_PRES
+        # gemma4 is the one family here that is NOT byte-level: its units are Unicode characters and its spaces
+        # are spelled '▁' (see the GEMMA4 note above).  Everything below that branches on this flag.
+        self.spm_bpe = pre_tokenizer_kind(pre) == "gemma4"
+        self.add_bos = False                       # from_gguf fills it; the engine prepends bos when it is True
         if pre_tokenizer_kind(pre) is None:
             # Not a fallback: another model's pre-tokenizer splits text differently, so encoding with the qwen35 rule would
             # change every prompt without any error (llama.cpp has one rule per `tokenizer.ggml.pre` type for the same reason).
@@ -174,6 +236,8 @@ class Tokenizer:
         # model was trained with, so both are checked here rather than discovered as a bad answer later.
         self.ranks: dict[tuple[str, str], int] = {}
         for i, m in enumerate(merges):
+            if merges_escaped:
+                m = unescape_merge(m)          # a pack written by extract() for a model whose merges hold newlines
             parts = m.split(" ")
             if len(parts) != 2:
                 raise ValueError("merge %d is not a pair: %r" % (i, m))
@@ -191,6 +255,11 @@ class Tokenizer:
             self._split = self._re.findall
         elif pre_tokenizer_kind(pre) == "inkling2":
             self._re = regex.compile(O200K_PATTERN)
+            self._split = self._re.findall
+        elif pre_tokenizer_kind(pre) == "gemma4":
+            # llama.cpp's `unicode_regex_split_custom_newlines` (unicode.cpp L1023-1048): maximal runs of non-newline
+            # and newline codepoints.  Nothing else is split - the merges run across words and punctuation.
+            self._re = regex.compile(GEMMA4_PATTERN)
             self._split = self._re.findall
         else:
             self._re = regex.compile(QWEN35_PATTERN)
@@ -214,6 +283,14 @@ class Tokenizer:
                 if ty in (3, 4):
                     self.special_tokens[tokens[i]] = i
         always = [t for t, i in self.special_tokens.items() if token_types and token_types[i] == 4]
+        if self.spm_bpe and "<|tool_response>" in always:
+            # llama.cpp's end-of-generation list (llama-vocab.cpp L2904-2906) names `<eos>`, `<turn|>` and
+            # `<|tool_response>` for gemma4 and ORs CONTROL into any of them that is not already control-typed
+            # (L2917).  `<|tool_response>` is USER_DEFINED (type 4) in this GGUF, so it gains the CONTROL bit - and
+            # `tokenizer_st_partition` (L3256) then skips it when parse_special is off.  Measured against the oracle:
+            # "<|tool_response>" alone is 1 token at parse_special=True and 6 ordinary tokens at False, while
+            # `<|tool_call>`, `<tool_response|>`, `<|"|>`, `<|channel>` and `<channel|>` stay single either way.
+            always.remove("<|tool_response>")
         self.control_tokens = [t for t, i in self.special_tokens.items() if token_types and token_types[i] == 3]
         # Longest literal first, or `<|im_end|>` could match a shorter prefix of itself.  `regex.escape` so a
         # token containing regex metacharacters (several do: `<|`, `[`, `(`) is matched literally.
@@ -223,6 +300,19 @@ class Tokenizer:
         # through __dict__.setdefault on each encoded segment or decoded token.
         self._piece_ids: dict[str, list[int]] = {}
         self._bytes_cache: dict[int, bytes] = {}
+        # gemma4's byte fallback: the vocabulary's own 256 `<0xNN>` tokens (token_type 6), used for characters the
+        # merges could not build (llama-vocab.cpp L723-729) and decoded back to that single byte (L3727-3729).
+        self.byte_fallback_ids: dict[int, int] = {}     # byte value -> token id
+        self.byte_token_of: dict[int, int] = {}         # token id -> byte value
+        if self.spm_bpe:
+            for t, i in self.ids.items():
+                if len(t) == 6 and t[:3] == "<0x" and t[5] == ">":
+                    try:
+                        v = int(t[3:5], 16)
+                    except ValueError:
+                        continue                      # not a hex pair after all - not a byte token
+                    self.byte_fallback_ids[v] = i
+                    self.byte_token_of[i] = v
         # How far a special-token match can look ahead of where it starts (PromptEncoder's margin).
         self.max_special_len = max((len(t) for t in self.special_tokens), default=1)
 
@@ -243,13 +333,20 @@ class Tokenizer:
         if missing:
             raise ValueError("GGUF is missing %s; it does not carry a tokenizer" % ", ".join(missing))
         model = md.get("tokenizer.ggml.model")
-        if model != "gpt2":
-            raise ValueError("expected a byte-level BPE tokenizer (model 'gpt2'), got %r" % model)
+        if model not in ("gpt2", "gemma4"):
+            raise ValueError("expected a BPE tokenizer (model 'gpt2' or 'gemma4'), got %r" % model)
         special = {k: int(md[k]) for k in md
                    if k.startswith("tokenizer.ggml.") and k.endswith("_token_id")}
-        return cls(list(md["tokenizer.ggml.tokens"]), list(md["tokenizer.ggml.merges"]),
-                   list(md.get("tokenizer.ggml.token_type") or []) or None,
-                   md.get("tokenizer.ggml.pre", "qwen35"), special)
+        # A Gemma GGUF carries NO `tokenizer.ggml.pre` field: llama.cpp derives the splitting rule from the model
+        # name (`tokenizer_pre = "gemma4"`, llama-vocab.cpp L2149) and switches `escape_whitespaces` on with it
+        # (L2232-2235).  Doing the same here is what keeps `pre_tokenizer_kind` from raising for Gemma models.
+        pre = md.get("tokenizer.ggml.pre") or ("gemma4" if model == "gemma4" else "qwen35")
+        tk = cls(list(md["tokenizer.ggml.tokens"]), list(md["tokenizer.ggml.merges"]),
+                 list(md.get("tokenizer.ggml.token_type") or []) or None,
+                 pre, special)
+        # llama.cpp L2648-2652 forces BOS for gemma4 even when the GGUF does not ask for it (upstream PR 21500).
+        tk.add_bos = bool(md.get("tokenizer.ggml.add_bos_token", False)) or tk.spm_bpe
+        return tk
 
     @classmethod
     def from_hf(cls, tokenizer_json, pre: str = "gpt-4o", special_ids: dict[str, int] | None = None) -> "Tokenizer":
@@ -369,20 +466,51 @@ class Tokenizer:
         for piece in self._split(text):
             got = cache.get(piece)
             if got is None:
-                mapped = "".join(BYTE_TO_UNICODE[b] for b in piece.encode("utf-8"))
-                if self.ignore_merges and mapped in self.ids:
-                    got = [self.ids[mapped]]
+                if self.spm_bpe:
+                    got = self._encode_spm_piece(piece)
                 else:
-                    got = []
-                    for tok in self._bpe(mapped):
-                        i = self.ids.get(tok)
-                        if i is None:
-                            raise KeyError("BPE produced a token outside the vocabulary: %r" % tok)
-                        got.append(i)
+                    mapped = "".join(BYTE_TO_UNICODE[b] for b in piece.encode("utf-8"))
+                    if self.ignore_merges and mapped in self.ids:
+                        got = [self.ids[mapped]]
+                    else:
+                        got = []
+                        for tok in self._bpe(mapped):
+                            i = self.ids.get(tok)
+                            if i is None:
+                                raise KeyError("BPE produced a token outside the vocabulary: %r" % tok)
+                            got.append(i)
                 if len(cache) < self.PIECE_CACHE_MAX:
                     cache[piece] = got
             out.extend(got)
         return out
+
+    def _encode_spm_piece(self, piece: str) -> list[int]:
+        """One gemma4 run: spaces to '▁', merges over the whole run, `<0xNN>` byte tokens for what is missing.
+
+        Transcribed from `llm_tokenizer_bpe_session::tokenize` (llama-vocab.cpp L619-739) plus the escape at
+        L3501-3503.  The base units are the Unicode CHARACTERS of the escaped run - no GPT-2 byte mapping, because
+        `byte_encode` is false for this pre-tokenizer (L536) - so a piece the vocabulary does not carry costs its
+        raw UTF-8 bytes as the vocabulary's `<0xNN>` tokens (L723-729), not the byte-level alphabet's characters.
+        """
+        escaped = piece.replace(" ", GEMMA4_ESCAPED_SPACE)
+        if escaped.strip("\n") == "":
+            # llama.cpp L637-644, the gemma4 newline fix (upstream PR 21343): a run of nothing but newlines is
+            # looked up as a whole first.  Character-by-character merging reaches the same ids only if every
+            # intermediate merge of the chain exists in the vocabulary, and it costs the whole chain either way.
+            whole = self.ids.get(escaped)
+            if whole is not None:
+                return [whole]
+        got: list[int] = []
+        for tok in self._bpe(escaped):
+            i = self.ids.get(tok)
+            if i is not None:
+                got.append(i)
+            else:
+                for b in tok.encode("utf-8"):
+                    j = self.byte_fallback_ids.get(b)
+                    if j is not None:          # llama.cpp drops the byte as well when the model has no byte tokens
+                        got.append(j)
+        return got
 
     def _encode_matching(self, text: str, pat, plain=(), marks: list | None = None) -> list[int]:
         """Encode `text`, emitting any literal `pat` matches as single tokens and BPE-ing the rest.
@@ -454,6 +582,17 @@ class Tokenizer:
                 # a special token's string is the literal text (DeepSeek's `<｜User｜>`, `｜DSML｜` hold characters outside
                 # the byte alphabet); for Qwen's ASCII specials it is the same bytes the alphabet would give
                 b = cache[i] = self.tokens[i].encode("utf-8")
+                return b
+            if self.spm_bpe:
+                # gemma4 has no byte alphabet at all: a `<0xNN>` token (token_type 6) stands for that single byte
+                # (`token_to_byte`, L3196-3200, comment "Gemma4 uses BPE with SPM-style byte fallback tokens"), and
+                # every other token is literal text whose '▁' stands for a space - llama.cpp picks
+                # `llama_unescape_whitespace` for BPE with escape_whitespaces (L3721-3726) instead of a decode.
+                v = self.byte_token_of.get(i)
+                if v is not None:
+                    b = cache[i] = bytes((v,))
+                    return b
+                b = cache[i] = self.tokens[i].replace(GEMMA4_ESCAPED_SPACE, " ").encode("utf-8")
                 return b
             raw = bytearray()
             for ch in self.tokens[i]:
@@ -579,22 +718,38 @@ def extract(gguf_path, out_dir) -> dict:
     out = pathlib.Path(out_dir) / "tokenizer"
     out.mkdir(parents=True, exist_ok=True)
     tk = Tokenizer.from_gguf(gguf_path)
-    is_o200k = pre_tokenizer_kind(tk.pre) == "o200k"
+    kind = pre_tokenizer_kind(tk.pre)
+    is_o200k = kind == "o200k"
+    is_gemma4 = kind == "gemma4"
     cfg = {
-        "model": "gpt2",
+        "model": "gemma4" if is_gemma4 else "gpt2",
         "pre": tk.pre,
         "vocab_size": len(tk.tokens),
         "n_merges": len(tk.ranks),
         "special_ids": tk.special_ids,
-        "add_bos_token": False,
+        "add_bos_token": bool(getattr(tk, "add_bos", False)),
         "ignore_merges": bool(getattr(tk, "ignore_merges", False)),
         # The pattern is SHIPPED, not recomputed by the reader: it is transcribed from llama.cpp for the
         # declared `pre` type, and a C++ port that re-derived it would be free to get `\p{M}` wrong again.
-        "pre_pattern": O200K_PATTERN if is_o200k else QWEN35_PATTERN,
-        "pre_pattern_source": "o200k / Inkling-2-Mini pre_tokenizer" if is_o200k else ".ref/llama.cpp src/llama-vocab.cpp L396 (LLAMA_VOCAB_PRE_TYPE_QWEN35)",
+        "pre_pattern": (GEMMA4_PATTERN if is_gemma4 else O200K_PATTERN if is_o200k else QWEN35_PATTERN),
+        "pre_pattern_source": (
+            "engine/third_party/strata-llama src/llama-vocab.cpp L528-537 (LLAMA_VOCAB_PRE_TYPE_GEMMA4), "
+            "run by unicode.cpp L1023-1048" if is_gemma4 else
+            "o200k / Inkling-2-Mini pre_tokenizer" if is_o200k else
+            ".ref/llama.cpp src/llama-vocab.cpp L396 (LLAMA_VOCAB_PRE_TYPE_QWEN35)"),
     }
+    if is_gemma4:
+        # What the C++ port needs on top of the pattern: the vocabulary spells a space '▁' (no token here holds a
+        # real space), and a piece the merges cannot build costs its raw UTF-8 bytes as these tokens - this family
+        # has no byte-level alphabet to fall back on.
+        cfg["escaped_space"] = GEMMA4_ESCAPED_SPACE
+        cfg["byte_fallback"] = GEMMA4_BYTE_FMT
+        # 465 of this model's merge rules name a run of newlines, which a line-based merges.txt cannot carry
+        # unescaped; the flag tells the reader (serve/server.py, strata_control/calibration.py) to undo it.
+        cfg["merges_escaped"] = True
+    esc = escape_merge if is_gemma4 else (lambda m: m)
     (out / "vocab.json").write_text(json.dumps(tk.ids, ensure_ascii=False), encoding="utf-8")
-    (out / "merges.txt").write_text("\n".join("%s %s" % k for k, _ in
+    (out / "merges.txt").write_text("\n".join("%s %s" % (esc(k[0]), esc(k[1])) for k, _ in
                                               sorted(tk.ranks.items(), key=lambda kv: kv[1])), encoding="utf-8")
     (out / "token_type.json").write_text(json.dumps(tk.token_types), encoding="utf-8")
     (out / "tokenizer.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")

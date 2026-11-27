@@ -579,6 +579,31 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_compile_definitions(strata PRIVATE STRATA_HAVE_QWEN35=1)
   endif()
 
+  # Gemma 4 (gemma4): the load-side path (phase 1 - the metadata, the per-layer geometry, the layout table and the
+  # routed experts' placement across host RAM and the card's VRAM slots; no forward pass yet).
+  # src/gemma4/gemma4_main.cpp is a library that `strata` switches to for a gemma4 model (the family switch at the
+  # top of its main) and that strata-gemma4 wraps on its own.  Host code only - no cuBLAS entry points, no
+  # 32-lane-warp assumption - so it sits after the qwen35 block instead of inside its gfx906 exclusion (#3172,
+  # #3271), and its CUDA runtime calls (reading the card's free memory) compile in for a CUDA build only:
+  # main() guards every use with STRATA_HAVE_GEMMA4, and `strata --families` reports what this build can run.
+  add_library(strata_gemma4 STATIC src/gemma4/gemma4_main.cpp)
+  target_include_directories(strata_gemma4 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${_strata_gpu_include_directories})
+  target_link_libraries(strata_gemma4 PRIVATE strata_artifact ${_strata_gpu_runtime_target})
+  if(STRATA_ENABLE_CUDA AND NOT STRATA_ENABLE_HIP)
+    # Welle 4c: the GPU decode kernels (kernels/gemma4_gpu.cu, extracted from the 4b parity harness
+    # gemma4_lpar.cu).  They call the Strata CUDA matvecs (iq_mmvq / native_mmvq / quantize_q8_1_rows),
+    # so the kernels and quant libraries travel with the target.  The CPU forward stays compiled in
+    # either way; gemma4_main.cpp picks the path per --cpu-forward / GEMMA4_CPU=1.
+    target_sources(strata_gemma4 PRIVATE src/gemma4/kernels/gemma4_gpu.cu)
+    target_compile_definitions(strata_gemma4 PRIVATE STRATA_GEMMA4_CUDA=1)
+    target_link_libraries(strata_gemma4 PRIVATE strata_kernels strata_quant strata_core)
+  endif()
+  add_executable(strata-gemma4 src/gemma4/gemma4_cli.cpp)
+  strata_utf8_manifest(strata-gemma4)
+  target_link_libraries(strata-gemma4 PRIVATE strata_gemma4 ${_strata_gpu_runtime_target})
+  target_link_libraries(strata PRIVATE strata_gemma4)
+  target_compile_definitions(strata PRIVATE STRATA_HAVE_GEMMA4=1)
+
   if(STRATA_ENABLE_HIP)
     enable_testing()
     set(_strata_hip_tests)
