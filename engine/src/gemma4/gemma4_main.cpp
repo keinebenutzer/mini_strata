@@ -37,6 +37,14 @@
 #if defined(STRATA_GEMMA4_CUDA)
 #include <cuda_runtime.h>
 #include <chrono>
+// Stufe 1b: the serve loop's plumbing (the reader thread, the line queue, the wait, the stop flag).  Only
+// the GPU path has a loop, so these stay inside the CUDA guard and the non-CUDA translation unit is the
+// same one it was.
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
 #include "kernels/gemma4_gpu.hpp"   // Welle 4c: the GPU decode side (implemented in kernels/gemma4_gpu.cu)
 #endif
 
@@ -273,135 +281,163 @@ void say_ready(int64_t ctx) {   // q36_engine.cu:5284
 }  // namespace
 
 #if defined(STRATA_GEMMA4_CUDA)
-/// Welle 4c: the GPU decode over the same weights and the same placement.  The dense side, rope_freqs and
-/// token_embd go to the card once (the upload is timed); the experts stay in the host arena (slots were
-/// forced to 0) and forward_layer uploads the 8 slices the router picked per layer into persistent buffers.
-/// The output lines are fwd::generate_tokens' format one to one, so a CPU and a GPU run diff directly.
-int run_gpu_forward(strata::GgufModel& model, const strata::core::Gemma4Geometry& g,
-                    const std::vector<LayerPlan>& plans, const std::vector<uint8_t>& arena,
-                    const Options& o) {
+/// Milliseconds since a point in time (the q36 loop's ms_since, the same clock its t0 / d0 use).
+double ms_since(std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+}
+
+/// Stufe 1b: the GPU side of one process, moved out of run_gpu_forward so the serve loop can run the same
+/// forward again and again while the card, the weights, the KV buffer and the pinned arena stay where they
+/// are (plan 3.1 points 7 and 8: create before the serve branch, destroy only at the loop's end).  No
+/// arithmetic changed: load() is the upload block that used to sit inside run_gpu_forward (1a's lines
+/// 289-378, its printf lines and formats kept), step() is one turn of that loop (1a's 393-449) with the
+/// same calls and the same stderr messages.  Only the log_softmax pass and the human `pos ...` line are
+/// gated on want_top5, so a serve request skips them and a one-shot run prints what it printed before.
+struct Runtime {
+    gpu::State* S = nullptr;
+    strata::core::Gemma4Geometry g;
+    std::vector<gpu::ExpertHost> ex;      // the expert views per layer: the arena's blobs, else the file
+    const uint8_t* embd_data = nullptr;   // token_embd's payload, still in the file's mapping
+    int embd_type = 0;                    // its ggml type, one row's bytes in the file's layout, its scale
+    size_t rb = 0;
+    const float* outn = nullptr;          // output_norm: head_logits reads it from the host every position
+    float escale = 1.0f;
+    int64_t ctx = 0;                      // the cap the card gave us: the KV holds exactly this many positions
+    int64_t NE = 0, NL = 0, n_vocab = 0;
+    std::vector<float> logits, row;       // scratch, reused by every position
+    std::vector<int> top_ids;
+    std::vector<float> top_wts;
     std::string err;
-    const int64_t NE = g.n_embd, NL = g.n_layers;
-    const int64_t cap = (int64_t) o.tokens.size() + o.decode + 16;   // the KV room this run needs
-    gpu::State* S = gpu::create(g, (int) cap, err);
-    if (!S) { std::fprintf(stderr, "strata-gemma4: %s\n", err.c_str()); return 3; }
 
-    size_t sh = 0;
-    const strata::TensorInfo* t_embd = model.find("token_embd.weight", &sh);
-    const strata::TensorInfo* t_rope = model.find("rope_freqs.weight", &sh);
-    const strata::TensorInfo* t_outn = model.find("output_norm.weight", &sh);
-    if (!t_embd || !t_rope || !t_outn) {
-        std::fprintf(stderr, "strata-gemma4: token_embd / rope_freqs / output_norm missing\n");
-        gpu::destroy(S);
-        return 3;
-    }
-    const uint8_t* embd_data = model.shard(sh).tensor_data(*t_embd);
-    const float* outn_data = (const float*) model.shard(sh).tensor_data(*t_outn);
+    /// The upload.  A failure frees the State here, leaves the message in `err` and returns false: the
+    /// caller prints `strata-gemma4: %s` and exits 3, exactly as run_gpu_forward did, and nothing is left
+    /// behind - so serve() only ever sees a fully loaded Runtime and the loop's one destroy is the only one.
+    bool load(strata::GgufModel& model, const strata::core::Gemma4Geometry& geom,
+              const std::vector<LayerPlan>& plans, const std::vector<uint8_t>& arena,
+              const Options& o, int cap) {
+        g = geom;
+        NE = g.n_embd; NL = g.n_layers; n_vocab = g.n_vocab;
+        S = gpu::create(g, cap, err);
+        if (!S) return false;
+        ctx = cap;
+        // the scratch step() writes into: the vocabulary's logits, the embedding row, the router's top-8.
+        // 1a sized these inside run_gpu_forward; they belong to the Runtime now, so they are sized here -
+        // an empty row would make step()'s memcpy and its `row[i] *= escale` write through a null pointer.
+        logits.assign((size_t) n_vocab, 0.0f);
+        row.assign((size_t) NE, 0.0f);
+        top_ids.assign((size_t) g.n_expert_used, 0);
+        top_wts.assign((size_t) g.n_expert_used, 0.0f);
 
-    const auto t_load0 = std::chrono::steady_clock::now();
-    if (!gpu::load_rope_freqs(S, (const float*) model.shard(sh).tensor_data(*t_rope), (int) t_rope->shape[0], err) ||
-        !gpu::load_token_embd(S, embd_data, (size_t) strata::tensor_payload_bytes(*t_embd), err)) {
-        std::fprintf(stderr, "strata-gemma4: %s\n", err.c_str());
-        gpu::destroy(S);
-        return 3;
-    }
-    std::vector<gpu::ExpertHost> ex((size_t) NL);
-    for (int64_t l = 0; l < NL; ++l) {
-        const LayerPlan& p = plans[(size_t) l];
-        const std::string pre = "blk." + std::to_string(l) + ".";
-        gpu::DenseHost th;
-        size_t s2 = 0;
-        auto pick = [&](const char* name, const uint8_t** dst, int* typevar = nullptr) {
-            const strata::TensorInfo* t = model.find(pre + name, &s2);
-            if (!t) { err = pre + name + ": missing"; return false; }
-            *dst = model.shard(s2).tensor_data(*t);
-            if (typevar) *typevar = (int) t->type;
-            return true;
-        };
-        if (!pick("attn_norm.weight", &th.attn_norm) ||
-            !pick("attn_q.weight", &th.attn_q, &th.attn_q_type) ||
-            !pick("attn_q_norm.weight", &th.attn_q_norm) ||
-            !pick("attn_k.weight", &th.attn_k) ||
-            !pick("attn_k_norm.weight", &th.attn_k_norm) ||
-            !pick("attn_output.weight", &th.attn_output, &th.attn_output_type) ||
-            !pick("ffn_norm.weight", &th.ffn_norm) ||
-            !pick("ffn_gate.weight", &th.ffn_gate) ||
-            !pick("ffn_up.weight", &th.ffn_up) ||
-            !pick("ffn_down.weight", &th.ffn_down) ||
-            !pick("post_attention_norm.weight", &th.post_attention_norm) ||
-            !pick("post_ffw_norm.weight", &th.post_ffw_norm) ||
-            !pick("post_ffw_norm_1.weight", &th.post_ffw_norm_1) ||
-            !pick("post_ffw_norm_2.weight", &th.post_ffw_norm_2) ||
-            !pick("pre_ffw_norm_2.weight", &th.pre_ffw_norm_2) ||
-            !pick("layer_output_scale.weight", &th.out_scale) ||
-            !pick("ffn_gate_inp.weight", &th.gate_inp) ||
-            !pick("ffn_gate_inp.scale", &th.gate_inp_scale) ||
-            !pick("ffn_down_exps.scale", &th.dn_scale)) {
-            std::fprintf(stderr, "strata-gemma4: %s\n", err.c_str());
-            gpu::destroy(S);
-            return 3;
+        size_t sh = 0;
+        const strata::TensorInfo* t_embd = model.find("token_embd.weight", &sh);
+        const strata::TensorInfo* t_rope = model.find("rope_freqs.weight", &sh);
+        const strata::TensorInfo* t_outn = model.find("output_norm.weight", &sh);
+        if (!t_embd || !t_rope || !t_outn) {
+            err = "token_embd / rope_freqs / output_norm missing";
+            gpu::destroy(S); S = nullptr;
+            return false;
         }
-        const strata::TensorInfo* tv = model.find(pre + "attn_v.weight", &s2);
-        th.attn_v = tv ? model.shard(s2).tensor_data(*tv) : nullptr;   // full layers: V = the raw K projection
-        if (!gpu::load_layer_dense(S, (int) l, th, err)) {
-            std::fprintf(stderr, "strata-gemma4: layer %lld: %s\n", (long long) l, err.c_str());
-            gpu::destroy(S);
-            return 3;
-        }
-        // the expert view follows the placement: slots == 0 means the arena holds all 128 experts of the
-        // layer back to back ([gate_up|down]); --no-place or a refused layer keeps the file's own layout
-        if (!o.no_place && !p.unplaced && !arena.empty()) {
-            ex[(size_t) l].gu = arena.data() + p.host_off;
-            ex[(size_t) l].dn = ex[(size_t) l].gu + p.gu_slice;
-            ex[(size_t) l].gu_stride = p.stride;
-            ex[(size_t) l].dn_stride = p.stride;
-        } else {
-            ex[(size_t) l].gu = model.shard(p.gu_shard).tensor_data(*p.gu);
-            ex[(size_t) l].dn = model.shard(p.dn_shard).tensor_data(*p.dn);
-            ex[(size_t) l].gu_stride = p.gu_slice;
-            ex[(size_t) l].dn_stride = p.dn_slice;
-        }
-    }
-    // Welle 4d M2: die Host-Arena pinnen (ohne Pin ist cudaMemcpyAsync faktisch synchron) und den
-    // Experten-Cache in VRAM einrichten.  Beides darf fehlschlagen - dann laeuft der 4c-Pfad weiter.
-    std::string perr;
-    const bool pinned = gpu::pin_host_arena(arena.data(), arena.size(), perr);
-    std::printf("  arena pin    : %s (%zu B)%s\n", pinned ? "cudaHostRegister ok" : "nicht gepinnt",
-                arena.size(), pinned ? "" : (" - " + perr).c_str());
-    perr.clear();
-    if (std::getenv("GEMMA4_DBG")) std::fprintf(stderr, "[main] vor enable_expert_cache NL=%lld\n", (long long) NL), std::fflush(stderr);
-    if (!gpu::enable_expert_cache(S, ex.data(), NL, -1, perr) && !perr.empty())
-        std::printf("  expert cache : AUS (%s)\n", perr.c_str());
-    const double load_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_load0).count();
-    std::printf("  gpu load   : rope + token_embd + dense side onto the card in %.2f s\n", load_s);
-    std::printf("  gpu experts: host arena, %lld slices uploaded per layer step (top-%lld)\n",
-                (long long) g.n_expert_used, (long long) g.n_expert_used);
+        embd_data = model.shard(sh).tensor_data(*t_embd);
+        outn = (const float*) model.shard(sh).tensor_data(*t_outn);
+        embd_type = (int) t_embd->type;
+        rb = (size_t) strata::tensor_payload_bytes(*t_embd) / (size_t) n_vocab;
+        escale = sqrtf((float) NE);
 
-    // decode: the reference driver's loop (greedy, top-5, logprob), the arithmetic on the card
-    std::vector<int64_t> seq = o.tokens;
-    const int64_t n_prompt = (int64_t) o.tokens.size();   // seq grows while decoding - the bound must not follow it
-    std::vector<float> logits((size_t) g.n_vocab), row((size_t) NE);
-    std::vector<int> top_ids((size_t) g.n_expert_used);
-    std::vector<float> top_wts((size_t) g.n_expert_used);
-    const int embd_type = (int) t_embd->type;
-    const size_t rb = (size_t) strata::tensor_payload_bytes(*t_embd) / (size_t) g.n_vocab;
-    const float escale = sqrtf((float) NE);
-    const auto t_dec0 = std::chrono::steady_clock::now();
-    int64_t pos = 0;
-    int rc = 0;
-    for (int64_t step = 0; step < n_prompt + o.decode; ++step) {
+        const auto t_load0 = std::chrono::steady_clock::now();
+        if (!gpu::load_rope_freqs(S, (const float*) model.shard(sh).tensor_data(*t_rope), (int) t_rope->shape[0], err) ||
+            !gpu::load_token_embd(S, embd_data, (size_t) strata::tensor_payload_bytes(*t_embd), err)) {
+            gpu::destroy(S); S = nullptr;
+            return false;
+        }
+        ex.resize((size_t) NL);
+        for (int64_t l = 0; l < NL; ++l) {
+            const LayerPlan& p = plans[(size_t) l];
+            const std::string pre = "blk." + std::to_string(l) + ".";
+            gpu::DenseHost th;
+            size_t s2 = 0;
+            auto pick = [&](const char* name, const uint8_t** dst, int* typevar = nullptr) {
+                const strata::TensorInfo* t = model.find(pre + name, &s2);
+                if (!t) { err = pre + name + ": missing"; return false; }
+                *dst = model.shard(s2).tensor_data(*t);
+                if (typevar) *typevar = (int) t->type;
+                return true;
+            };
+            if (!pick("attn_norm.weight", &th.attn_norm) ||
+                !pick("attn_q.weight", &th.attn_q, &th.attn_q_type) ||
+                !pick("attn_q_norm.weight", &th.attn_q_norm) ||
+                !pick("attn_k.weight", &th.attn_k) ||
+                !pick("attn_k_norm.weight", &th.attn_k_norm) ||
+                !pick("attn_output.weight", &th.attn_output, &th.attn_output_type) ||
+                !pick("ffn_norm.weight", &th.ffn_norm) ||
+                !pick("ffn_gate.weight", &th.ffn_gate) ||
+                !pick("ffn_up.weight", &th.ffn_up) ||
+                !pick("ffn_down.weight", &th.ffn_down) ||
+                !pick("post_attention_norm.weight", &th.post_attention_norm) ||
+                !pick("post_ffw_norm.weight", &th.post_ffw_norm) ||
+                !pick("post_ffw_norm_1.weight", &th.post_ffw_norm_1) ||
+                !pick("post_ffw_norm_2.weight", &th.post_ffw_norm_2) ||
+                !pick("pre_ffw_norm_2.weight", &th.pre_ffw_norm_2) ||
+                !pick("layer_output_scale.weight", &th.out_scale) ||
+                !pick("ffn_gate_inp.weight", &th.gate_inp) ||
+                !pick("ffn_gate_inp.scale", &th.gate_inp_scale) ||
+                !pick("ffn_down_exps.scale", &th.dn_scale)) {
+                gpu::destroy(S); S = nullptr;
+                return false;
+            }
+            const strata::TensorInfo* tv = model.find(pre + "attn_v.weight", &s2);
+            th.attn_v = tv ? model.shard(s2).tensor_data(*tv) : nullptr;   // full layers: V = the raw K projection
+            if (!gpu::load_layer_dense(S, (int) l, th, err)) {
+                err = "layer " + std::to_string(l) + ": " + err;
+                gpu::destroy(S); S = nullptr;
+                return false;
+            }
+            // the expert view follows the placement: slots == 0 means the arena holds all 128 experts of the
+            // layer back to back ([gate_up|down]); --no-place or a refused layer keeps the file's own layout
+            if (!o.no_place && !p.unplaced && !arena.empty()) {
+                ex[(size_t) l].gu = arena.data() + p.host_off;
+                ex[(size_t) l].dn = ex[(size_t) l].gu + p.gu_slice;
+                ex[(size_t) l].gu_stride = p.stride;
+                ex[(size_t) l].dn_stride = p.stride;
+            } else {
+                ex[(size_t) l].gu = model.shard(p.gu_shard).tensor_data(*p.gu);
+                ex[(size_t) l].dn = model.shard(p.dn_shard).tensor_data(*p.dn);
+                ex[(size_t) l].gu_stride = p.gu_slice;
+                ex[(size_t) l].dn_stride = p.dn_slice;
+            }
+        }
+        // Welle 4d M2: die Host-Arena pinnen (ohne Pin ist cudaMemcpyAsync faktisch synchron) und den
+        // Experten-Cache in VRAM einrichten.  Beides darf fehlschlagen - dann laeuft der 4c-Pfad weiter.
+        std::string perr;
+        const bool pinned = gpu::pin_host_arena(arena.data(), arena.size(), perr);
+        std::printf("  arena pin    : %s (%zu B)%s\n", pinned ? "cudaHostRegister ok" : "nicht gepinnt",
+                    arena.size(), pinned ? "" : (" - " + perr).c_str());
+        perr.clear();
+        if (std::getenv("GEMMA4_DBG")) std::fprintf(stderr, "[main] vor enable_expert_cache NL=%lld\n", (long long) NL), std::fflush(stderr);
+        if (!gpu::enable_expert_cache(S, ex.data(), NL, -1, perr) && !perr.empty())
+            std::printf("  expert cache : AUS (%s)\n", perr.c_str());
+        const double load_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_load0).count();
+        std::printf("  gpu load   : rope + token_embd + dense side onto the card in %.2f s\n", load_s);
+        std::printf("  gpu experts: host arena, %lld slices uploaded per layer step (top-%lld)\n",
+                    (long long) g.n_expert_used, (long long) g.n_expert_used);
+        return true;
+    }
+
+    /// One position: the token's embedding row dequantized on the host and uploaded, the layers (each
+    /// writes this token's K/V into cell `pos` and attends 0..pos), the head, and one scan over the
+    /// vocabulary for the argmax and the 5-best heap.  false on the paths that set rc = 3 before, with
+    /// the same message on stderr.
+    bool step(int64_t pos, int64_t tok, double& max_logit, double& log_lse, float& max_abs,
+              int64_t& max_id, std::vector<std::pair<float, int64_t>>& top, bool want_top5) {
         const auto te0 = std::chrono::steady_clock::now();
-        const int64_t tok = step < n_prompt ? seq[(size_t) step] : seq.back();
         const uint8_t* r = embd_data + (size_t) tok * rb;
         if (embd_type == (int) strata::quant::Type::F32) {
             std::memcpy(row.data(), r, sizeof(float) * (size_t) NE);
         } else if (!strata::quant::dequant_row((strata::quant::Type) embd_type, r, row.data(), NE)) {
             std::fprintf(stderr, "strata-gemma4: no reference dequantizer for token_embd type %d\n", embd_type);
-            rc = 3;
-            break;
+            return false;
         }
         for (int64_t i = 0; i < NE; ++i) row[i] *= escale;   // embedding scaled by sqrt(n_embd) (gemma4.cpp:1141)
-        if (!gpu::set_embedding(S, row.data(), err)) { std::fprintf(stderr, "strata-gemma4: %s\n", err.c_str()); rc = 3; break; }
+        if (!gpu::set_embedding(S, row.data(), err)) { std::fprintf(stderr, "strata-gemma4: %s\n", err.c_str()); return false; }
         if (gpu::prof_on())
             gpu::prof_host("embedding (dequant+upload)",
                            std::chrono::duration<double>(std::chrono::steady_clock::now() - te0).count() * 1e3);
@@ -409,12 +445,10 @@ int run_gpu_forward(strata::GgufModel& model, const strata::core::Gemma4Geometry
         for (int64_t l = 0; l < NL; ++l) {
             if (!gpu::forward_layer(S, (int) l, (int) pos, ex[(size_t) l], top_ids.data(), top_wts.data(), err)) {
                 std::fprintf(stderr, "strata-gemma4: layer %lld pos %lld: %s\n", (long long) l, (long long) pos, err.c_str());
-                rc = 3;
-                break;
+                return false;
             }
         }
-        if (rc) break;
-        if (!gpu::head_logits(S, outn_data, logits.data(), err)) { std::fprintf(stderr, "strata-gemma4: %s\n", err.c_str()); rc = 3; break; }
+        if (!gpu::head_logits(S, outn, logits.data(), err)) { std::fprintf(stderr, "strata-gemma4: %s\n", err.c_str()); return false; }
         if (gpu::prof_on())
             gpu::prof_host("30 Schichten (wall)",
                            std::chrono::duration<double>(std::chrono::steady_clock::now() - tv0).count() * 1e3);
@@ -422,32 +456,51 @@ int run_gpu_forward(strata::GgufModel& model, const strata::core::Gemma4Geometry
         // top-k of this position (the reference driver's min-heap), argmax, log_softmax
         const auto ts0 = std::chrono::steady_clock::now();
         auto less_val = [](const std::pair<float, int64_t>& a, const std::pair<float, int64_t>& b) { return a.first < b.first; };
-        std::vector<std::pair<float, int64_t>> top;
+        top.clear();
         top.reserve(6);
-        float max_logit = -INFINITY, max_abs = 0.0f;
-        int64_t max_id = -1;
-        for (int64_t i = 0; i < g.n_vocab; ++i) {
+        max_logit = -INFINITY; max_abs = 0.0f; max_id = -1;
+        for (int64_t i = 0; i < n_vocab; ++i) {
             const float v = logits[(size_t) i];
-            if (!(v == v)) { std::fprintf(stderr, "strata-gemma4: NaN in logits at pos %lld vocab %lld\n", (long long) pos, (long long) i); rc = 3; break; }
+            if (!(v == v)) { std::fprintf(stderr, "strata-gemma4: NaN in logits at pos %lld vocab %lld\n", (long long) pos, (long long) i); return false; }
             if (fabsf(v) > max_abs) max_abs = fabsf(v);
             if ((int) top.size() < 5) { top.push_back({ v, i }); std::push_heap(top.begin(), top.end(), less_val); }
             else if (v > top[0].first) { std::pop_heap(top.begin(), top.end(), less_val); top.back() = { v, i }; std::push_heap(top.begin(), top.end(), less_val); }
             if (v > max_logit) { max_logit = v; max_id = i; }
         }
-        if (rc) break;
-        std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-        double lse = 0.0;
-        for (int64_t i = 0; i < g.n_vocab; ++i) lse += exp((double) logits[(size_t) i] - (double) max_logit);
-        const double log_lse = log(lse) + (double) max_logit;
-        std::printf("pos %lld tok %lld logit %.6f logprob %.6f maxabs %.4f | top5:",
-                    (long long) pos, (long long) max_id, max_logit, max_logit - log_lse, max_abs);
-        for (auto& t : top) std::printf(" %lld:%.4f(%.4f)", (long long) t.second, t.first, t.first - log_lse);
-        std::printf("\n");
-        fflush(stdout);
+        if (want_top5) {   // the human per-position line, and the log_softmax pass only it needs
+            std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+            double lse = 0.0;
+            for (int64_t i = 0; i < n_vocab; ++i) lse += exp((double) logits[(size_t) i] - (double) max_logit);
+            log_lse = log(lse) + (double) max_logit;
+            std::printf("pos %lld tok %lld logit %.6f logprob %.6f maxabs %.4f | top5:",
+                        (long long) pos, (long long) max_id, max_logit, max_logit - log_lse, max_abs);
+            for (auto& t : top) std::printf(" %lld:%.4f(%.4f)", (long long) t.second, t.first, t.first - log_lse);
+            std::printf("\n");
+            fflush(stdout);
+        }
         if (gpu::prof_on())
             gpu::prof_host("vokabel-scan+lse (host)",
                            std::chrono::duration<double>(std::chrono::steady_clock::now() - ts0).count() * 1e3);
+        return true;
+    }
+};
 
+/// Welle 4c: the one-shot GPU forward (no --serve): the same loop over a Runtime load_phase1 loaded, the
+/// same human lines, and the destroy at its end - this path has no loop that could outlive the State.
+/// The output lines are fwd::generate_tokens' format one to one, so a CPU and a GPU run diff directly.
+int run_gpu_forward(Runtime& R, const Options& o) {
+    std::vector<int64_t> seq = o.tokens;
+    const int64_t n_prompt = (int64_t) o.tokens.size();   // seq grows while decoding - the bound must not follow it
+    std::vector<std::pair<float, int64_t>> top;
+    const auto t_dec0 = std::chrono::steady_clock::now();
+    int64_t pos = 0;
+    int rc = 0;
+    for (int64_t step = 0; step < n_prompt + o.decode; ++step) {
+        const int64_t tok = step < n_prompt ? seq[(size_t) step] : seq.back();
+        double max_logit = 0, log_lse = 0;
+        float max_abs = 0;
+        int64_t max_id = -1;
+        if (!R.step(pos, tok, max_logit, log_lse, max_abs, max_id, top, true)) { rc = 3; break; }
         if (step + 1 >= n_prompt + o.decode) break;
         seq.push_back(max_id);   // greedy
         ++pos;
@@ -456,12 +509,343 @@ int run_gpu_forward(strata::GgufModel& model, const strata::core::Gemma4Geometry
     if (!rc)
         std::printf("  gpu decode   : %lld positions in %.2f s = %.1f tokens/s\n",
                     (long long) (n_prompt + o.decode), dec_s, (double) (n_prompt + o.decode) / dec_s);
-    if (S->cache_k > 0)
+    if (R.S->cache_k > 0)
         std::printf("  cache        : K=%d je Schicht, %ld Uploads, %ld Hits (%.1f%% Wiederverwendung)\n",
-                    S->cache_k, S->cache_uploads, S->cache_hits,
-                    100.0 * (double) S->cache_hits / (double) (S->cache_hits + S->cache_uploads + 1));
+                    R.S->cache_k, R.S->cache_uploads, R.S->cache_hits,
+                    100.0 * (double) R.S->cache_hits / (double) (R.S->cache_hits + R.S->cache_uploads + 1));
     gpu::prof_report();
-    gpu::destroy(S);
+    gpu::destroy(R.S);
+    R.S = nullptr;
+    return rc;
+}
+
+/// A batch slot: a session decoding in it (q36_engine.cu:4707-4718).  What survives here without a
+/// sampler and without MTP: the token to feed next, how many it has produced, its budget and its clock.
+struct Slot {
+    bool active = false, stop = false;
+    int64_t x = 0;
+    int64_t produced = 0, max_new = 0;
+    std::chrono::steady_clock::time_point t0{};
+};
+
+/// One conversation this process can resume: the q36 Sess fields that mean something for Gemma - live
+/// (:1758), pos (:1756), used (:1761), active (:1760).  There is no per-session KV: the kernels keep ONE
+/// contiguous cache per State (gemma4_gpu.hpp:93, allocated at gemma4_gpu.cu:292), so one State holds one
+/// session and that session owns the whole cache.  Cell i holds live[i] - forward_layer writes a token's
+/// K/V at cell `pos` and attends 0..pos - so pos == live.size() and every cell above it is stale and
+/// never read.  Starting over needs no reset: the cells are simply rewritten from 0.
+struct Sess {
+    std::vector<int32_t> live;
+    int64_t pos = 0;
+    uint64_t used = 0;
+    bool active = false;
+};
+
+/// A request's prompt ids, commas or spaces between them (q36_engine.cu:4604-4616; the tolerant scan is
+/// the same one, Gemma's ids fit in int64_t).
+std::vector<int64_t> parse_ids(const char* s) {
+    std::vector<int64_t> v;
+    while (*s) {
+        while (*s == ',' || *s == ' ') ++s;
+        if (!*s) break;
+        char* e = nullptr;
+        const long long x = std::strtoll(s, &e, 10);
+        if (e == s) break;
+        v.push_back(x);
+        s = e;
+    }
+    return v;
+}
+
+/// The request loop (serve/server.py), the q36 shape (struct :4725-4741, run() :5300-5313) with one
+/// session and no batch: GEN lines in, T / PP / DONE out, STOP on the control lines.  Model, KV and the
+/// pinned arena stay resident for the whole loop - that is the point of Stufe 1 - and READY was already
+/// printed by load_phase1, where the load happened.
+struct Serve {
+    Runtime& R;
+    const Options& o;
+    std::mutex mu;
+    std::condition_variable cv;
+    std::deque<std::string> lines;
+    bool eof = false;
+    std::atomic<bool> stop{false};
+    std::vector<Slot> slots;
+    int n_active = 0;
+    std::vector<Sess> sess;   // one session, and the KV itself is R.S's buffer (see Sess)
+    uint64_t use_clock = 0;
+
+    explicit Serve(Runtime& r, const Options& opt) : R(r), o(opt), slots(1), sess(1) {}
+
+    /// BSTOP / BYIELD lines among the queued ones: applied now, a window is a moment away at most
+    /// (q36_engine.cu:4744-4757).
+    void poll_control() {
+        std::lock_guard<std::mutex> lk(mu);
+        for (auto it = lines.begin(); it != lines.end();) {
+            if (it->rfind("BSTOP ", 0) == 0) {
+                const int b = std::atoi(it->c_str() + 6);
+                if (b >= 0 && b < (int) slots.size()) slots[(size_t) b].stop = true;
+                it = lines.erase(it);
+            } else if (it->rfind("BYIELD", 0) == 0) {   // (a read here does not give way: the server then goes on)
+                it = lines.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    /// One token of every active slot, no proposals (q36_engine.cu:4913-4950).  This wave has one session
+    /// and request() decodes its answer inline, so no slot is ever registered and this is the batch hook
+    /// that stays unused while there is one session - but it is the shape run() calls, so it stays real,
+    /// and it terminates: one forward per active slot per call, and a slot that ends leaves n_active,
+    /// which is what lets run() go back to waiting instead of spinning.
+    void window_plain() {
+        bool any = false;
+        for (const Slot& sl : slots)
+            if (sl.active) any = true;
+        if (!any) return;
+        for (size_t b = 0; b < slots.size(); ++b) {
+            Slot& sl = slots[b];
+            if (!sl.active) continue;
+            Sess& ss = sess[b];   // slot and session are the same thing while there is one of each
+            double max_logit = 0, log_lse = 0;
+            float max_abs = 0;
+            int64_t y = -1;
+            std::vector<std::pair<float, int64_t>> top;
+            const bool ok = R.step(ss.pos, sl.x, max_logit, log_lse, max_abs, y, top, false);
+            ss.live.push_back((int32_t) sl.x);
+            ++ss.pos;
+            if (!ok) y = sl.x;   // no logits this window: repeat the token we fed, the slot ends below anyway
+            std::printf("BT %d %d\n", (int) b, (int) y);
+            ++sl.produced;
+            const char* fin = !ok ? "length" : y == 1 ? "stop" : sl.stop ? "cancel"
+                              : sl.produced >= sl.max_new ? "length" : ss.pos + 1 > R.ctx ? "length" : nullptr;
+            if (fin) {
+                std::printf("BDONE %d %lld %s %.1f\n", (int) b, (long long) sl.produced, fin, ms_since(sl.t0));
+                sl.active = false;
+                ss.active = false;
+                --n_active;
+            } else {
+                sl.x = y;
+            }
+        }
+        std::fflush(stdout);
+    }
+
+    /// The longest common prefix of the held tokens and the arriving prompt (q36_engine.cu:4956-4958).
+    /// Gemma has no pictures, so the image rules at :4959-4969 are gone.
+    static size_t match_len(const Sess& ss, const std::vector<int64_t>& ids) {
+        size_t L = 0;
+        const size_t n = std::min(ss.live.size(), ids.size());
+        while (L < n && (int64_t) ss.live[L] == ids[L]) ++L;
+        return L;
+    }
+
+    /// The length a request can resume at: the held run, and only when it is a strict prefix of the
+    /// prompt - the q36 rule with the checkpoint ring off (:4979-4980).  Anywhere else: read afresh.
+    static size_t resume_len(const Sess& ss, const std::vector<int64_t>& ids) {
+        const size_t L = match_len(ss, ids);
+        if (L == 0 || ids.empty()) return 0;
+        return (L == ss.live.size() && L < ids.size()) ? L : 0;
+    }
+
+    /// The session a request takes: the one that resumes furthest, else an empty one, else the least
+    /// recently used, never a decoding one (q36_engine.cu:4990-5002).  With one session the loop
+    /// degenerates to that session; the shape is what a later wave with more caches fills in.
+    int pick_session(const std::vector<int64_t>& ids) const {
+        int best = -1, free_empty = -1, lru = -1;
+        size_t bl = 0;
+        for (int i = 0; i < (int) sess.size(); ++i) {
+            const Sess& ss = sess[(size_t) i];
+            if (ss.active) continue;
+            const size_t l = resume_len(ss, ids);
+            if (l > bl) { bl = l; best = i; }
+            if (ss.live.empty() && free_empty < 0) free_empty = i;
+            if (lru < 0 || ss.used < sess[(size_t) lru].used) lru = i;
+        }
+        return best >= 0 ? best : free_empty >= 0 ? free_empty : (lru >= 0 ? lru : 0);
+    }
+
+    /// One GEN line: `GEN <max_new> [key=value ...] <id,id,...>` (q36_engine.cu:5004-5085 without the
+    /// batch slots, the images and the sampler).  The answer is decoded here, inline, so no slot is ever
+    /// registered and n_active stays 0 - that is what keeps run() waiting instead of spinning.
+    void request(const std::string& line) {
+        if (line.rfind("GEN ", 0) != 0) {   // :5008, without the GENI part: Gemma has no images
+            std::printf("ERR expected: GEN <max_new> [key=value ...] <id,id,...>\n");
+            std::fflush(stdout);
+            return;
+        }
+        char* p = const_cast<char*>(line.c_str()) + 4;
+        long long max_new = (long long) std::strtoll(p, &p, 10);   // the count comes from the line (:5025)
+        if (max_new < 1) max_new = (long long) o.max_new;          // else --max-new, else the error below
+        // the key=value block (:5028-5058): this engine decodes greedily (argmax only) and has no images,
+        // so every key it does not have is said once on stderr and dropped - nothing here ends a request
+        std::vector<std::string> told;
+        for (;;) {
+            while (*p == ' ') ++p;
+            const char* st0 = p;
+            while (*p && *p != ' ') ++p;
+            const std::string tk(st0, (size_t) (p - st0));
+            const size_t eq = tk.find('=');
+            if (tk.empty() || eq == std::string::npos) { p = const_cast<char*>(st0); break; }
+            const std::string key = tk.substr(0, eq);
+            if (std::find(told.begin(), told.end(), key) == told.end()) {
+                told.push_back(key);
+                std::fprintf(stderr, "strata-gemma4: ignoring %s (%s)\n", tk.c_str(),
+                             key == "img_keys" ? "this engine has no images"
+                                               : "this engine decodes greedily, it has no sampler");
+            }
+        }
+        const std::vector<int64_t> ids = parse_ids(p);
+        if (max_new < 1 || ids.empty()) {   // :5069
+            std::printf("ERR bad request: max_new or the ids\n");
+            std::fflush(stdout);
+            return;
+        }
+        bool bad = false;   // :5085
+        for (int64_t t : ids) bad |= t < 0 || t >= R.n_vocab;
+        if (bad) { std::printf("ERR a token id is outside the vocabulary\n"); std::fflush(stdout); return; }
+        if ((int64_t) ids.size() + max_new > R.ctx) {   // :5079, the ceiling is the cap the card gave us
+            std::printf("ERR prompt (%zu tokens) + max_new (%lld) exceeds the context (%lld)\n",
+                        ids.size(), max_new, (long long) R.ctx);
+            std::fflush(stdout);
+            return;
+        }
+        stop.store(false);
+        // ---- the session: the held tokens continue the prompt when the prompt extends them (:4990-5002)
+        const int s = pick_session(ids);
+        Sess& ss = sess[(size_t) s];
+        const size_t reuse = resume_len(ss, ids);
+        ss.used = ++use_clock;
+        if (reuse == 0) { ss.live.clear(); ss.pos = 0; }   // no prefix: the cells are rewritten from 0
+        // reuse > 0: live stays as it is and the next token goes into cell `reuse`.  The prefix's K/V is
+        // already in its cells, so there is nothing to copy, nothing to resize and nothing to reset.
+        const int64_t fresh = (int64_t) (ids.size() - reuse);
+        const int64_t win = std::max<int64_t>(1, o.batch > 1 ? o.batch : o.prefill);   // plan point 7
+        const auto t0 = std::chrono::steady_clock::now();
+        std::vector<std::pair<float, int64_t>> top;
+        double max_logit = 0, log_lse = 0;
+        float max_abs = 0;
+        int64_t nx = -1;
+        int64_t done = 0;
+        bool cancelled = false;
+        for (int64_t i = (int64_t) reuse; i < (int64_t) ids.size() && !cancelled; ) {
+            const int64_t stop_at = std::min<int64_t>(i + win, (int64_t) ids.size());
+            for (; i < stop_at; ++i) {
+                if (!R.step(ss.pos, ids[(size_t) i], max_logit, log_lse, max_abs, nx, top, false)) { cancelled = true; break; }
+                ss.live.push_back((int32_t) ids[(size_t) i]);
+                ++ss.pos;
+                ++done;
+            }
+            if (cancelled) break;
+            say_pp(done, fresh, ms_since(t0), (double) done / std::max(1e-9, ms_since(t0) / 1000.0));   // :5137-5138
+            poll_control();
+            if (n_active > 0) window_plain();   // :5140-5143 (no other request in this wave)
+            if (stop.load() && done < fresh) cancelled = true;   // :5147
+        }
+        const double prompt_ms = ms_since(t0);
+        if (cancelled) {   // :5164: the session keeps what it holds - live and the cells still match
+            say_done(0, ids.size(), prompt_ms, 0.0, "cancel", reuse, fresh);
+            return;
+        }
+        // the prompt is in the cache now (live == ids, pos == live.size()) and the last prompt step's
+        // argmax is the first candidate for the answer
+        const auto d0 = std::chrono::steady_clock::now();
+        int64_t produced = 0;
+        const char* finish = "length";   // :5176
+        auto emit = [&](int64_t t) {   // false: the answer ends here  (:5226-5235)
+            say_token(t);
+            ++produced;
+            if (t == 1) { finish = "stop"; return false; }   // Gemma's EOS is 1 (tokenizer-gemma4.md:3)
+            if (produced >= max_new) return false;
+            if (stop.load()) { finish = "cancel"; return false; }   // :5233
+            return true;
+        };
+        for (;;) {
+            if (!emit(nx)) break;
+            if (n_active > 0) window_plain();   // :5237
+            if (ss.pos + 1 > R.ctx) break;      // :5257: the next cell is past the cache, finish stays "length"
+            const int64_t feed = nx;
+            if (!R.step(ss.pos, feed, max_logit, log_lse, max_abs, nx, top, false)) break;
+            ss.live.push_back((int32_t) feed);
+            ++ss.pos;
+        }
+        const double decode_ms = ms_since(d0);
+        say_done(produced, ids.size(), prompt_ms, decode_ms, finish, reuse, fresh);   // :5266-5267
+        std::fprintf(stderr, "strata serve: session %d: prompt %zu tokens = %zu reused + %lld read in %.0f ms (%.1f tok/s), "
+                     "%lld generated in %.0f ms (%.1f tok/s) (%s)\n", s, ids.size(), reuse, (long long) fresh, prompt_ms,
+                     prompt_ms > 0 ? 1000.0 * (double) fresh / prompt_ms : 0.0, produced, decode_ms,
+                     decode_ms > 0 ? 1000.0 * (double) produced / decode_ms : 0.0, finish);   // :5269-5273, no ckpt field
+    }
+
+    int run() {
+        std::thread reader([&] {
+            std::string l;
+            char buf[4096];
+            for (;;) {
+                // q36_engine.cu:5288 reads with std::getline(std::cin, l); that needs <iostream>, which
+                // this file's include chain does not have and this wave may not add, so the same line
+                // reader here is fgets on stdin (continuing until the newline, so a long GEN line works)
+                l.clear();
+                bool got = false, eol = false;
+                while (!eol) {
+                    if (!std::fgets(buf, (int) sizeof buf, stdin)) break;
+                    got = true;
+                    const size_t n = std::strlen(buf);
+                    if (n && buf[n - 1] == '\n') { eol = true; buf[n - 1] = '\0'; }
+                    l.append(buf);
+                    if (!eol && l.size() > (1u << 22)) break;   // a huge line with no newline ends here
+                }
+                if (!got) break;   // EOF (or stdin failed): the condition run() exits on
+                if (!l.empty() && l.back() == '\r') l.pop_back();
+                if (l == "STOP") { stop.store(true); continue; }   // never queued (:5290)
+                std::lock_guard<std::mutex> lk(mu);
+                lines.push_back(l);
+                cv.notify_one();
+            }
+            std::lock_guard<std::mutex> lk(mu);
+            eof = true;
+            cv.notify_one();
+        });
+        reader.detach();   // :5299
+        for (;;) {
+            std::string line;
+            bool have = false;
+            {
+                std::unique_lock<std::mutex> lk(mu);
+                if (n_active == 0) cv.wait(lk, [&] { return eof || !lines.empty(); });   // :5305
+                if (!lines.empty()) {
+                    line = lines.front();
+                    lines.pop_front();
+                    have = true;
+                } else if (n_active == 0) {
+                    return 0;   // EOF and nothing decoding: the process ends (:5310-5312)
+                }
+            }
+            if (!have) { window_plain(); continue; }   // no line but slots active: the next window
+            if (line.empty()) continue;
+            if (line.rfind("BSTOP ", 0) == 0) {
+                const int b = std::atoi(line.c_str() + 6);
+                if (b >= 0 && b < (int) slots.size()) slots[(size_t) b].stop = true;
+            } else if (line.rfind("BYIELD", 0) == 0) {
+                // (a read that has ended: with one session nothing was waiting for it)
+            } else if (line.rfind("GEN", 0) == 0) {
+                request(line);
+            } else {
+                std::printf("ERR expected: GEN <max_new> [key=value ...] <id,id,...>\n");   // :5324
+                std::fflush(stdout);
+            }
+            if (n_active > 0) window_plain();
+        }
+    }
+};
+
+/// The loop's owner (q36_engine.cu:5332-5335).  The State lives as long as the loop does (plan 3.1 point
+/// 8), so gpu::destroy happens here and only here: after EOF (run() returns 0) and after every other way
+/// out of run().  A second request therefore costs one forward, not one load.
+int serve(Runtime& R, const Options& o) {
+    Serve sv(R, o);
+    const int rc = sv.run();
+    gpu::destroy(sv.R.S);
     return rc;
 }
 #endif
@@ -557,7 +941,7 @@ int load_phase1(int argc, char** argv) {
     const bool cpu_forward = o.cpu_forward || (std::getenv("GEMMA4_CPU") && !std::strcmp(std::getenv("GEMMA4_CPU"), "1"));
     bool gpu_forward = false;
 #if defined(STRATA_GEMMA4_CUDA)
-    gpu_forward = !cpu_forward && !o.tokens.empty() && have_gpu;
+    gpu_forward = !cpu_forward && (!o.tokens.empty() || o.serve) && have_gpu;   // 1b: a serve request brings its own tokens
 #endif
     const size_t reserve = ((size_t) 768 << 20) + dense_total + kv.windowed;
     const size_t budget = o.expert_vram >= 0 ? (size_t) (o.expert_vram * (double) (1ull << 30))
@@ -719,19 +1103,49 @@ int load_phase1(int argc, char** argv) {
         if (b) cudaFree(b);
 #endif
 
-    // serve: READY before the first read line, in the q36 form (q36_engine.cu:5284 reports E.ctx; the
-    // number here is the context bound kv_budget was called with, :505).  Load, checks and placement are
-    // done by now and the model is resident - exactly the spot where the 1b request loop will branch off
-    // (plan point 16).  Non-serve paths print nothing here and stay byte-identical.
-    if (o.serve) say_ready(o.max_context);
+#if defined(STRATA_GEMMA4_CUDA)
+    // ---- Stufe 1b: the card's side is created here, before the serve branch, and it lives as long as
+    // the process does (plan 3.1 points 7, 8 and 16: create before the branch, destroy only at the loop's
+    // end).  The kernels cap the KV at CAPMAX = 512 positions (kernels/gemma4_gpu.cu:38, the shared-memory
+    // table sm[CAPMAX*2] at :116) and this wave changes no kernel, so --max-context is clamped to that and
+    // READY reports what the card actually got.  KV at 512 is about 480 MiB (30 layers x 8 KV-head slots x
+    // 512 x head_dim_full 512 x 4 B x K+V), inside the reserve kv_budget already counted at this context.
+    Runtime R;
+    if (gpu_forward) {
+        constexpr int64_t kGpuCapMax = 512;   // CAPMAX, kernels/gemma4_gpu.cu:38 - no kernel change in this wave
+        const int64_t cap = o.serve ? std::min<int64_t>(o.max_context, kGpuCapMax)
+                                    : (int64_t) o.tokens.size() + o.decode + 16;   // the KV room this run needs
+        if (!R.load(model, g, plans, arena, o, (int) cap)) {
+            std::fprintf(stderr, "strata-gemma4: %s\n", R.err.c_str());
+            return 3;
+        }
+    }
+#endif
+
+    // serve: READY before the first read line, in the q36 form (q36_engine.cu:5284 reports E.ctx).  Load,
+    // checks, placement and the upload to the card are done by now and model, KV and arena are resident -
+    // exactly the spot the request loop branches off from (plan point 16).  This is the only READY point:
+    // Serve::run() prints none.  On the card the context is the cap it gave us; the CPU path has no cap,
+    // so it keeps reporting the number kv_budget was called with.  Non-serve paths print nothing here.
+    int64_t ready_ctx = o.max_context;
+#if defined(STRATA_GEMMA4_CUDA)
+    if (gpu_forward) ready_ctx = R.ctx;
+#endif
+    if (o.serve) say_ready(ready_ctx);
 
     // ---- phase 2: --tokens runs the forward over the weights this file loaded and the experts it placed.
     // Welle 4c: a CUDA build takes the GPU path (run_gpu_forward above) unless --cpu-forward / GEMMA4_CPU=1
-    // asks for the reference.  The expert views follow the placement either way: the host arena's blobs for
+    // asks for the reference; --serve takes the request loop instead (serve() above), which keeps the State
+    // alive between requests.  The expert views follow the placement either way: the host arena's blobs for
     // the placed experts, the file's own layout for everything else (--no-place, a layer the card refused,
     // and - for the CPU forward - the VRAM slots it cannot read).  One line per position: argmax plus top-5.
+    // The CPU path stays one-shot in this wave: --cpu-forward --serve prints READY and ends after the
+    // --tokens it was given (or right away), which is accepted and recorded in stufe1b_bericht.md.
 #if defined(STRATA_GEMMA4_CUDA)
-    if (gpu_forward) return run_gpu_forward(model, g, plans, arena, o);
+    if (gpu_forward) {
+        if (o.serve) return serve(R, o);   // destroy happens there, at the loop's end
+        return run_gpu_forward(R, o);
+    }
 #endif
     if (!o.tokens.empty()) {
         std::vector<fwd::ExpertPlacement> ep((size_t) g.n_layers);
