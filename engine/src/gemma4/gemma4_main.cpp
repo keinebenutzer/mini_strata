@@ -44,6 +44,7 @@
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+#include <random>   // Stufe 2: std::mt19937_64 + uniform_real_distribution for the serve sampler
 #include <thread>
 #include "kernels/gemma4_gpu.hpp"   // Welle 4c: the GPU decode side (implemented in kernels/gemma4_gpu.cu)
 #endif
@@ -557,6 +558,54 @@ std::vector<int64_t> parse_ids(const char* s) {
     return v;
 }
 
+/// Stufe 2: one request's sampler settings - the four keys the frontend sends (q36_engine.cu:5037-5045),
+/// with q36's defaults (engine/include/strata/qwen35/sampling.hpp:16-22): temperature 0 = greedy, top_p 1
+/// = no cut, top_k 0 = no cut (a sampled request then uses q36's 64, q36_engine.cu:4577), seed 0 = the
+/// documented stable default (q36 seeds its rng with smp.seed at :5169 and its own default is 0).
+/// Penalties (q36's repeat/freq/present) have no key here, so needs_logits() reduces to the temperature.
+struct GemmaSampling {
+    float temperature = 0.f;
+    float top_p = 1.f;
+    int top_k = 0;
+    unsigned long long seed = 0;
+    bool active() const { return temperature > 0.f; }   // absent or 0: the argmax path, untouched
+};
+
+/// One token out of the logits row `lg` - the row step() left in R.logits, which is ALREADY softcapped:
+/// kernels/gemma4_gpu.cu:696 runs softcap_k (cap * tanh(x / cap), cap = g.softcap = 30) before the copy
+/// to the host, so the softcap sits in front of everything below, as it does in the reference forward
+/// (gemma4_ref.cpp:354 "logits [n_vocab], softcapped").  The order is q36's sample() (q36_engine.cu:4574-
+/// 4600) minus the penalties and minus min_p (this engine has no keys for them): top_k cut, the
+/// temperature's softmax over the survivors, the top_p cut over that distribution, one uniform draw.
+/// Same row and same rng state -> the same token; no GPU allocation, the row is the host vector step()
+/// filled (gpu::head_logits writes logits_host, kernels/gemma4_gpu.hpp:138).
+int sample_row(const std::vector<float>& lg, const GemmaSampling& s, std::mt19937_64& rng) {
+    const int kk = std::max(1, std::min(s.top_k > 0 ? s.top_k : 64, (int) lg.size()));   // :4577
+    std::vector<int> idx(lg.size());                       // :4578-4580
+    for (size_t i = 0; i < idx.size(); ++i) idx[i] = (int) i;
+    std::partial_sort(idx.begin(), idx.begin() + kk, idx.end(), [&](int a, int b) { return lg[a] > lg[b]; });
+    idx.resize((size_t) kk);                               // :4581
+    std::vector<double> p(idx.size());
+    const double mx = lg[(size_t) idx[0]];
+    double sum = 0;                                        // :4582-4585
+    for (size_t i = 0; i < idx.size(); ++i) sum += (p[i] = std::exp((lg[(size_t) idx[i]] - mx) / s.temperature));
+    size_t keep = idx.size();                              // :4586-4591, top_p over the normalised row
+    double cum = 0;
+    for (size_t i = 0; i < idx.size(); ++i) {
+        cum += p[i] / sum;
+        if (cum >= s.top_p) { keep = i + 1; break; }
+    }
+    keep = std::max<size_t>(1, keep);                      // :4592: the best candidate always survives
+    double tot = 0;
+    for (size_t i = 0; i < keep; ++i) tot += p[i];        // :4593-4595
+    std::uniform_real_distribution<double> u(0.0, tot);
+    double r = u(rng);
+    for (size_t i = 0; i < keep; ++i) {                   // :4596-4600: the token whose slice covers the draw
+        if ((r -= p[i]) <= 0) return idx[i];
+    }
+    return idx[keep - 1];
+}
+
 /// The request loop (serve/server.py), the q36 shape (struct :4725-4741, run() :5300-5313) with one
 /// session and no batch: GEN lines in, T / PP / DONE out, STOP on the control lines.  Model, KV and the
 /// pinned arena stay resident for the whole loop - that is the point of Stufe 1 - and READY was already
@@ -677,8 +726,10 @@ struct Serve {
         char* p = const_cast<char*>(line.c_str()) + 4;
         long long max_new = (long long) std::strtoll(p, &p, 10);   // the count comes from the line (:5025)
         if (max_new < 1) max_new = (long long) o.max_new;          // else --max-new, else the error below
-        // the key=value block (:5028-5058): this engine decodes greedily (argmax only) and has no images,
-        // so every key it does not have is said once on stderr and dropped - nothing here ends a request
+        // the key=value block (:5028-5058, the same scan and the same four keys as q36): temperature, top_p,
+        // top_k and seed are APPLIED from Stufe 2 on; every other key is said once on stderr per request
+        // and dropped - nothing here ends a request
+        GemmaSampling smp;
         std::vector<std::string> told;
         for (;;) {
             while (*p == ' ') ++p;
@@ -688,11 +739,16 @@ struct Serve {
             const size_t eq = tk.find('=');
             if (tk.empty() || eq == std::string::npos) { p = const_cast<char*>(st0); break; }
             const std::string key = tk.substr(0, eq);
-            if (std::find(told.begin(), told.end(), key) == told.end()) {
+            const char* v = tk.c_str() + eq + 1;
+            if (key == "temperature") smp.temperature = std::strtof(v, nullptr);          // q36 :5037
+            else if (key == "top_p") smp.top_p = std::strtof(v, nullptr);                // q36 :5038
+            else if (key == "top_k") smp.top_k = std::atoi(v);                            // q36 :5039
+            else if (key == "seed") smp.seed = std::strtoull(v, nullptr, 10);            // q36 :5045
+            else if (std::find(told.begin(), told.end(), key) == told.end()) {
                 told.push_back(key);
                 std::fprintf(stderr, "strata-gemma4: ignoring %s (%s)\n", tk.c_str(),
                              key == "img_keys" ? "this engine has no images"
-                                               : "this engine decodes greedily, it has no sampler");
+                                               : "no such key for this engine");
             }
         }
         const std::vector<int64_t> ids = parse_ids(p);
@@ -749,6 +805,11 @@ struct Serve {
         }
         // the prompt is in the cache now (live == ids, pos == live.size()) and the last prompt step's
         // argmax is the first candidate for the answer
+        // Stufe 2: this request's draws, seeded per request (q36_engine.cu:5169): the same seed and the
+        // same prompt give the same answer, and without a key the seed is 0 - q36's own default.  A greedy
+        // request never touches the rng and never calls sample_row, so `nx` stays the argmax step() wrote.
+        std::mt19937_64 rng(smp.seed);
+        if (smp.active()) nx = sample_row(R.logits, smp, rng);   // the first candidate: the last prompt row
         const auto d0 = std::chrono::steady_clock::now();
         int64_t produced = 0;
         const char* finish = "length";   // :5176
@@ -766,6 +827,7 @@ struct Serve {
             if (ss.pos + 1 > R.ctx) break;      // :5257: the next cell is past the cache, finish stays "length"
             const int64_t feed = nx;
             if (!R.step(ss.pos, feed, max_logit, log_lse, max_abs, nx, top, false)) break;
+            if (smp.active()) nx = sample_row(R.logits, smp, rng);   // Stufe 2: the row step() just wrote
             ss.live.push_back((int32_t) feed);
             ++ss.pos;
         }
