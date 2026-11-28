@@ -34,7 +34,9 @@ namespace Q = strata::quant;
 namespace strata::gemma4::gpu {
 namespace {
 
-constexpr int KV_HEADS_MAX = 8;   // every layer's KV layout uses 8 slots (full layers use 2 of them)
+// Welle 7b: KV_HEADS_MAX(8) as a uniform per-layer stride is GONE.  The GGUF's per-layer
+// attention.head_count_kv (8 on the 25 SWA layers, 2 on the 5 full layers) and the two head widths
+// (256 / 512) now cut kvK/kvV per layer - see kv_layout() in gemma4_gpu.hpp.
 // Stufe 1c: 512 -> 4096.  The row table holds only the np scores and their softmax weights (two floats
 // per position, NOT the K/V vectors), so 4096 costs 32 KiB static shared memory - inside the 48 KiB a
 // sm_86 block may take without cudaFuncSetAttribute.  This is what lets --serve run a real conversation:
@@ -116,18 +118,23 @@ __global__ void kv_store_k(const float* __restrict__ kraw, const float* __restri
 }
 __global__ void attn_decode_k(const float* __restrict__ q, const float* __restrict__ kk,
                               const float* __restrict__ kv, float* __restrict__ out,
-                              int n_head, int n_head_kv, int hd, int cap, int lo, int pos) {
+                              int n_head, int n_head_kv, int hd, int cap, int lo, int pos, int circular) {
     __shared__ float sm[CAPMAX * 2];
     const int h = blockIdx.x;
     const int hkv = h / (n_head / n_head_kv);
     const float* qh = q + h * hd;
     const int np = pos - lo + 1;
+    // Welle 7b: cap is now the LAYER's own cell count (min(window, cap) on SWA layers, cap on full
+    // layers).  A circular (SWA) layer holds exactly the last cap positions, so absolute position p
+    // lives in cell p % cap - identical reads to the old full-context layout as long as the window
+    // is what the layer ever reads (lo = pos - window + 1).
     // Stufe 1c: walk the row in blockDim-strides.  The old form was "if (threadIdx.x < np)" against a
     // 256-thread launch, so every position from 256 on never got a score and the softmax read untouched
     // shared memory - the cap was really 256, not 512.  Each position still gets its own dot product in
     // the same order, so rows up to 256 positions are bit-identical to before.
     for (int p = threadIdx.x; p < np; p += blockDim.x) {
-        const float* kp = kk + ((hkv * cap + lo + p) * hd);
+        const int cell = circular ? (lo + p) % cap : lo + p;
+        const float* kp = kk + ((hkv * cap + cell) * hd);
         float s0 = 0, s1 = 0, s2 = 0, s3 = 0;
         int i = 0;
         for (; i + 4 <= hd; i += 4) {
@@ -150,7 +157,10 @@ __global__ void attn_decode_k(const float* __restrict__ q, const float* __restri
     float* oh = out + h * hd;
     for (int d = threadIdx.x; d < hd; d += blockDim.x) {
         float acc = 0;
-        for (int p = 0; p < np; ++p) acc += sm[np + p] * kv[((hkv * cap + lo + p) * hd) + d];
+        for (int p = 0; p < np; ++p) {
+            const int cell = circular ? (lo + p) % cap : lo + p;
+            acc += sm[np + p] * kv[((hkv * cap + cell) * hd) + d];
+        }
         oh[d] = acc;
     }
 }
@@ -289,15 +299,22 @@ State* create(const strata::core::Gemma4Geometry& gg, int cap, std::string& err)
     const int NE = (int) gg.n_embd, NL = (int) gg.n_layers;
     const int HD = (int) gg.head_dim_full, NH = (int) gg.n_head;
     const int NFF_E = (int) gg.n_ff_expert, NFF_S = (int) gg.n_ff_shared, NX = (int) gg.n_expert;
+    // Welle 7b: the KV is cut per layer from the GGUF's own fields (head_count_kv 8/2, head_dim 256/512,
+    // SWA layers only their window).  kv_floats = what ONE of kvK/kvV needs; the old form was
+    // NL * 8 * cap * 512 for every layer regardless of what it reads.
+    std::vector<KvLayer> layout;
+    const int64_t kv_floats = kv_layout(gg, cap, layout);
+    int nkv_max = 0;   // the scratch kraw/vraw must fit the widest layer (nkv * head_dim)
+    for (const KvLayer& k : layout) nkv_max = std::max(nkv_max, k.nkv);
     auto mal = [&](float** p, size_t floats) {
         *p = (float*) xalloc(floats * 4, err);
         return *p != nullptr;
     };
     if (!mal(&S.inp, NE) || !mal(&S.cur, NE) || !mal(&S.tmp, NE) || !mal(&S.acc, NE) || !mal(&S.act, NE) ||
         !mal(&S.router, NE) || !mal(&S.scores, NX) ||
-        !mal(&S.q, (size_t)NH * HD) || !mal(&S.kraw, (size_t)KV_HEADS_MAX * HD) || !mal(&S.vraw, (size_t)KV_HEADS_MAX * HD) ||
+        !mal(&S.q, (size_t)NH * HD) || !mal(&S.kraw, (size_t)nkv_max * HD) || !mal(&S.vraw, (size_t)nkv_max * HD) ||
         !mal(&S.attn, (size_t)NH * HD) ||
-        !mal(&S.kvK, (size_t)NL * KV_HEADS_MAX * cap * HD) || !mal(&S.kvV, (size_t)NL * KV_HEADS_MAX * cap * HD) ||
+        !mal(&S.kvK, (size_t)kv_floats) || !mal(&S.kvV, (size_t)kv_floats) ||
         !mal(&S.a2112, NFF_S) || !mal(&S.b2112, NFF_S) || !mal(&S.act2112, NFF_S) ||
         !mal(&S.guout, 2 * NFF_E) || !mal(&S.eact, NFF_E) || !mal(&S.edown, NE) ||
         !mal(&S.normw, NE) || !mal(&S.scalew, NE) || !mal(&S.ropeff, HD) || !mal(&S.gatew, (size_t)NX * NE) ||
@@ -316,8 +333,9 @@ State* create(const strata::core::Gemma4Geometry& gg, int cap, std::string& err)
     const size_t gu_bytes = Q::row_bytes(10, NE) * (size_t)(2 * NFF_E);
     const size_t dn_bytes = Q::row_bytes(2, NFF_E) * (size_t)NE;
     if (!malb(&S.dgu, gu_bytes) || !malb(&S.ddn, dn_bytes)) { destroy(Sp); return nullptr; }
-    if (cudaMemset(S.kvK, 0, (size_t)NL * KV_HEADS_MAX * cap * HD * 4) != cudaSuccess ||
-        cudaMemset(S.kvV, 0, (size_t)NL * KV_HEADS_MAX * cap * HD * 4) != cudaSuccess) {
+    S.kv = std::move(layout);
+    if (cudaMemset(S.kvK, 0, (size_t)kv_floats * 4) != cudaSuccess ||
+        cudaMemset(S.kvV, 0, (size_t)kv_floats * 4) != cudaSuccess) {
         err = "cudaMemset kv failed"; destroy(Sp); return nullptr;
     }
     if (cudaStreamCreate((cudaStream_t*)&S.stream) != cudaSuccess) { err = "cudaStreamCreate failed"; destroy(Sp); return nullptr; }
@@ -490,12 +508,17 @@ bool forward_layer(State* S, int l, int pos, const ExpertHost& ex, int* top_ids,
     const double base = g.rope_base(l);
     const float theta_scale = (float)pow(base, -2.0 / (double)hd);
     const int cap = S->cap;
+    const KvLayer& kl = S->kv[(size_t) l];   // Welle 7b: this layer's own cells/stride (SWA = window, circular)
     DenseDev& d = S->dense[(size_t)l];
     if (!d.attn_q) { err = "layer " + std::to_string(l) + ": dense side not loaded"; return false; }
+    // Full layers need a real cell; SWA layers are circular, their room is the run's cap.
+    if (!kl.circular && pos >= kl.cap_l) { err = "position " + std::to_string(pos) + " exceeds the KV room"; return false; }
     if (pos >= cap) { err = "position " + std::to_string(pos) + " exceeds the KV room"; return false; }
-    // KV-Cache pro Schicht (Fallstrick 4b: ein gemeinsamer Puffer ueberschreibt Schicht 0)
-    float* kvk = S->kvK + (size_t)l * KV_HEADS_MAX * cap * (int)g.head_dim_full;
-    float* kvv = S->kvV + (size_t)l * KV_HEADS_MAX * cap * (int)g.head_dim_full;
+    // KV-Cache pro Schicht (Fallstrick 4b: ein gemeinsamer Puffer ueberschreibt Schicht 0).
+    // Welle 7b: Schicht-Offset und -Stride kommen aus der GGUF-Geometrie (kv_layout), nicht mehr
+    // aus 8 x cap x head_dim_full.
+    float* kvk = S->kvK + kl.offset;
+    float* kvv = S->kvV + kl.offset;
     PBOUND(0);
 
     // attn_norm -> cur, q8_1-Aktivierung
@@ -527,14 +550,17 @@ bool forward_layer(State* S, int l, int pos, const ExpertHost& ex, int* top_ids,
         rms_norm_k<<<1, 256>>>(S->vraw + h * hd, nullptr, S->vraw + h * hd, hd, (float)g.rms_eps);
         rope_k<<<1, 1>>>(S->kraw + h * hd, hd, theta_scale, swa ? nullptr : S->ropeff, pos);
         kv_store_k<<<(hd + 255) / 256, 256>>>(S->kraw + h * hd, S->vraw + h * hd,
-                                              kvk + ((h * cap + pos) * hd), kvv + ((h * cap + pos) * hd), hd);
+                                              kvk + ((h * kl.cap_l + (kl.circular ? pos % kl.cap_l : pos)) * hd),
+                                              kvv + ((h * kl.cap_l + (kl.circular ? pos % kl.cap_l : pos)) * hd), hd);
     }
     LCK_OR_FAIL();
     PBOUND(3);
 
-    // Attention (SWA-Fenster / volles Feld), dann wo, post_attention_norm, Residual
+    // Attention (SWA-Fenster / volles Feld), dann wo, post_attention_norm, Residual.
+    // Welle 7b: der Kernel bekommt die EIGENE Zellenzahl der Schicht (kl.cap_l) und den
+    // Circular-Flag, nicht mehr den globalen cap.
     const int lo = swa ? std::max(0, pos - (int)g.sliding_window + 1) : 0;
-    attn_decode_k<<<NH, 256>>>(S->q, kvk, kvv, S->attn, NH, nkv, hd, cap, lo, pos);
+    attn_decode_k<<<NH, 256>>>(S->q, kvk, kvv, S->attn, NH, nkv, hd, kl.cap_l, lo, pos, kl.circular ? 1 : 0);
     LCK_OR_FAIL();
     quant_rows(*S, S->attn, S->attnq, NH * hd);
     gpu_matvec(*S, d.attn_output_type, d.attn_output, S->attnq, S->cur, NH * hd, NE);

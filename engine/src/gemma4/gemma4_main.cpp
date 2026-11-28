@@ -1232,10 +1232,13 @@ int load_phase1(int argc, char** argv) {
 #if defined(STRATA_GEMMA4_CUDA)
     // ---- Stufe 1b: the card's side is created here, before the serve branch, and it lives as long as
     // the process does (plan 3.1 points 7, 8 and 16: create before the branch, destroy only at the loop's
-    // Stufe 1c: the kernels cap the KV at CAPMAX positions (kernels/gemma4_gpu.cu:42, the shared-memory
-    // table sm[CAPMAX*2] at :120 - 32 KiB at 4096), and --max-context is clamped to that, so READY
-    // reports what the card actually got.  KV at 4096 is about 1.9 GiB (30 layers x 8 KV-head slots x
-    // 4096 x head_dim x 4 B x K+V), inside the reserve kv_budget already counted at this context.
+    // Stufe 1c: the kernels cap the KV at CAPMAX positions (kernels/gemma4_gpu.cu, the shared-memory
+    // row table sm[CAPMAX*2] - 32 KiB at 4096), and --max-context is clamped to that, so READY
+    // reports what the card actually got.  Welle 7b: the card's KV is cut per layer from the GGUF's
+    // own fields (kv_layout in kernels/gemma4_gpu.hpp): SWA layers head_kv(8) x window(1024) x
+    // head_dim(256), full layers head_kv(2) x cap x head_dim(512), K and V each.  At cap 4096 that
+    // is ~1.87 GiB instead of the old uniform 8 x cap x 512 (~5 GiB) - exactly what kv_budget's
+    // `windowed` number already counted, so the reserve and the allocation now agree.
     Runtime R;
     if (gpu_forward) {
         constexpr int64_t kGpuCapMax = 4096;   // CAPMAX, kernels/gemma4_gpu.cu:42
