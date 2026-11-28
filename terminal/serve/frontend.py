@@ -219,6 +219,11 @@ def effort_kwargs(value) -> dict:
     if key not in EFFORT:
         raise ValueError(f"unknown reasoning effort {value!r}: use none, low, medium or high")
     level = EFFORT[key]
+    if _FAMILY == "gemma4":
+        # Welle 7c (#6734 pattern): Gemma 4's template has ONE switch — chat_template.jinja:186
+        # `enable_thinking | default(false)` — and never reads reasoning_effort.  Every level turns the
+        # thought channel on, "none"/off spells it explicit False; the level word itself has no effect.
+        return {"enable_thinking": level is not None}
     return {"enable_thinking": False} if level is None else {"reasoning_effort": level}
 
 
@@ -233,6 +238,8 @@ def budget_effort(tokens) -> dict:
         n = int(tokens)
     except (TypeError, ValueError):
         return {}
+    if _FAMILY == "gemma4":       # 7c: the budget asks for thinking; Gemma 4's template only knows the switch
+        return {"enable_thinking": True}
     level = EFFORT.get("low", "low") if n < 2048 else EFFORT.get("medium", "medium") if n < 8192 else EFFORT["high"]
     return {"reasoning_effort": level}
 
@@ -740,6 +747,10 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
     for k, v in ctk.items():
         if k == "enable_thinking" and not v:
             kwargs = {"enable_thinking": False}
+        elif k == "enable_thinking" and _FAMILY == "gemma4":
+            # 7c: a truthy chat_template_kwargs.enable_thinking opens Gemma 4's thought channel (the template's
+            # own switch); for the other families it stayed ignored, as before.
+            kwargs["enable_thinking"] = True
         elif k in ("reasoning_effort", "thinking_mode") and "enable_thinking" not in kwargs:
             kwargs.update(effort_kwargs(v))
     return _env_to_user(_late_system_to_user(messages)), tools, kwargs
