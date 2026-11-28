@@ -412,6 +412,12 @@ if(STRATA_BUILD_TESTS)
   add_executable(gemma4_layout_test tests/core/gemma4_layout_test.cpp)
   target_link_libraries(gemma4_layout_test PRIVATE strata_artifact)
   add_test(NAME gemma4_layout_test COMMAND gemma4_layout_test)
+  # Welle 7b: die KV-Layout-Tabelle der Serve-KV (Per-Schicht-Stride nach GGUF-Feldern, Byte-Zahlen
+  # alt/neu bei 1024/2048/4096, Circular-Regel) - Host-Header-only, kein Modell, kein GPU
+  add_executable(gemma4_kv_layout_test tests/core/gemma4_kv_layout_test.cpp)
+  target_link_libraries(gemma4_kv_layout_test PRIVATE strata_artifact)
+  target_include_directories(gemma4_kv_layout_test PRIVATE src/gemma4)
+  add_test(NAME gemma4_kv_layout_test COMMAND gemma4_kv_layout_test)
   # how --batch cuts a prompt read into pieces (a layer split with no slot decoding must still reach a BYIELD)
   add_executable(batch_read_test tests/program/batch_read_test.cpp)
   target_include_directories(batch_read_test PRIVATE include)
