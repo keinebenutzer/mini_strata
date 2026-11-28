@@ -336,6 +336,8 @@ from serve import hy4_kind  # noqa: E402
 from serve import hy4_dialect  # noqa: E402
 from serve import inkling_kind  # noqa: E402
 from serve import inkling_dialect  # noqa: E402
+from serve import gemma4_dialect  # noqa: E402
+from serve import toolformat  # noqa: E402
 from serve.webfiles import subtree_file as web_subtree_file  # noqa: E402
 from strata_control import engine_component  # noqa: E402
 from strata_control import tls  # noqa: E402
@@ -4411,6 +4413,13 @@ class Service:
         elif self.inkling:
             self.stop_ids |= inkling_kind.end_ids(tokenizer)
             self.literals = literal_tags(list(getattr(tokenizer, "control_tokens", ())) + inkling_kind.literal_tags(tokenizer))
+        # Gemma 4 is named by its template, not by its engine (its engine is a plain `strata`): its turn end
+        # `<turn|>` ends the reply — the model writes it itself, the generation prompt does not (tokenizer pack
+        # chat_template.jinja).  The channel delimiters `<channel|>` are NOT stops: they close the thinking
+        # mid-turn, stopping on one would cut the answer in half (references/serve-sampling-and-tokens.md).
+        self.gemma4 = toolformat.tool_format(getattr(template, "source", None) or "") == "gemma4"
+        if self.gemma4:
+            self.stop_ids |= gemma4_dialect.end_ids(tokenizer)
         self.family = None                            # the model family: set_family() below (None: the Qwen form)
         self.parser_cls = parser_for_template(getattr(template, "source", None))   # reads the model's output (reasoning, content, tool calls): by the template's tool-call form
         # #567: a prompt re-encodes only what follows the last special token it shares with a recent prompt (the
@@ -6055,8 +6064,10 @@ class Service:
             sampling = {**defaults, **req_values}
         # #123: read after the merge, so a budget shared through POST /settings is seen like the other keys
         # #6734: Inkling-2-Mini writes hidden thinking whatever the request asks for (even with its effort at "none"), so its budget
-        # (the request's or the answer room's) applies to every request: the parser reports the hidden block (`reasoning_now`)
-        think_budget = thinking or self.inkling
+        # (the request's or the answer room's) applies to every request: the parser reports the hidden block (`reasoning_now`).
+        # Gemma 4 is the same case in an explicit form: it opens `<|channel>thought` blocks on its own even when the
+        # template pre-closed an empty one (welle-6 finding: budget 64/512 left only reasoning) — its budget applies too.
+        think_budget = thinking or self.inkling or self.gemma4
         budget = self.reasoning_budget(sampling, announce=True) if think_budget else None
         room_cap = INKLING_ROOM_MIN_CAP if self.inkling else ANSWER_ROOM_MIN_CAP     # Inkling: whatever max_tokens, the answer keeps its share
         if think_budget and not budget and self.answer_room and max_new and max_new >= room_cap:
@@ -6081,15 +6092,20 @@ class Service:
         parser = self.parser_cls(thinking=thinking, tools=with_history_tools(tools, sampling), stream_tools=True,
                                  recover=self.tool_call_recovery, declared_only=declared_only,
                                  deferred=deferred or self.undeclared_tool_calls == "call")   # #4622: opt-in, as for a deferred tool
-        inkling_special_ids = None
-        if self.inkling and hasattr(parser, "feed_token"):
+        inkling_special_ids = None      # token ids the dialect must see as markers (name kept for the Inkling line below; gemma4 uses it too)
+        if (self.inkling or self.gemma4) and hasattr(parser, "feed_token"):
             types = getattr(self.tok, "token_types", None)
             toks = getattr(self.tok, "tokens", None)
             if types and toks:
-                inkling_special_ids = {
-                    i for i, ty in enumerate(types)
-                    if ty == 3 and i < len(toks) and toks[i] in inkling_dialect.ALL_CHANNEL_TAGS
-                }
+                if self.inkling:
+                    inkling_special_ids = {
+                        i for i, ty in enumerate(types)
+                        if ty == 3 and i < len(toks) and toks[i] in inkling_dialect.ALL_CHANNEL_TAGS
+                    }
+                else:
+                    # every control token of the Gemma 4 pack (type 3/4): the dialect drops the ones it does not know
+                    # instead of letting them leak into the answer as text (serve/gemma4_dialect.py)
+                    inkling_special_ids = gemma4_dialect.special_ids(types, toks)
         detok, n, finish = Detokenizer(self.tok), 0, "length"
         run_tok, run_len, repeated = None, 0, False     # #606: the current run of one repeated token
         thinking_n = 0                                  # tokens written while thinking (Responses' reasoning_tokens)
