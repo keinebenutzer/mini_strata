@@ -3134,6 +3134,54 @@ class InklingOutputParser(JsonOutputParser):
         return out + super().finish(reason)
 
 
+class Gemma4OutputParser(OutputParser):
+    """The parser for Gemma 4: the model writes its thinking in explicit channel blocks
+    (`<|channel>thought ... <channel|>`) and closes its turn with `<turn|>`; serve/gemma4_dialect.py turns the
+    blocks into reasoning events and drops every marker.  Starts in content mode (`thinking=False`) because the
+    template pre-closes an empty thought channel when thinking is off (tokenizer pack chat_template.jinja) and
+    the dialect — not the base parser's `</think>` rule — decides what is reasoning (the Inkling pattern above).
+    Tool-call bodies pass through as text with their markers stripped; reading them as calls is a later wave."""
+
+    def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = False,
+                 recover: bool = False, declared_only: bool = False, deferred: bool = False):
+        super().__init__(thinking=False, tools=tools, stream_tools=stream_tools, recover=recover,
+                         declared_only=declared_only, deferred=deferred)
+        from serve import gemma4_dialect
+        self._dialect = gemma4_dialect.Gemma4Dialect()
+        self.wrap_up = gemma4_dialect.REASONING_WRAP_UP       # closes the thought channel when its budget is spent (#6734 pattern)
+        self.wrap_up_short = gemma4_dialect.WRAP_UP_SHORT
+
+    @property
+    def reasoning_now(self) -> bool:
+        """#6734 pattern: the model is inside a `<|channel>thought` block.  The base parser starts in content
+        mode, so its own `state` never says "reasoning"; the server's thinking budget reads this instead."""
+        return self._dialect.reasoning_now
+
+    @property
+    def clean(self) -> bool:
+        """A clean point to close the thinking at: nothing held in the base parser and the dialect holds no half tag."""
+        return super().clean and self._dialect.clean
+
+    def _dispatch(self, chunks: list[tuple[str, str]]) -> list[Event]:
+        out: list[Event] = []
+        for kind, chunk in chunks:
+            if kind == "reasoning":
+                out.append(Event("reasoning", chunk))
+            elif chunk:
+                out.extend(super().feed(chunk))
+        return out
+
+    def feed(self, delta: str) -> list[Event]:
+        return self._dispatch(self._dialect.feed_channels(delta))
+
+    def feed_token(self, piece: str, *, is_special: bool) -> list[Event]:
+        return self._dispatch(self._dialect.feed_token(piece, is_special=is_special))
+
+    def finish(self, reason: str | None = None) -> list[Event]:
+        out = self._dispatch(self._dialect.feed_channels("", final=True, reason=reason))
+        return out + super().finish(reason)
+
+
 def parser_for_template(source: str | None):
     """The OutputParser class for a chat template's text, by the tool-call form the template documents (serve/toolformat.py):
     the JSON form gets JsonOutputParser; the XML form every Strata model ships with, templates without tools, and forms nothing
@@ -3144,4 +3192,6 @@ def parser_for_template(source: str | None):
         return Hy4OutputParser
     if kind == "inkling2":
         return InklingOutputParser
+    if kind == "gemma4":
+        return Gemma4OutputParser
     return JsonOutputParser if kind == "json" else OutputParser
