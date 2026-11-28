@@ -11,6 +11,7 @@
 
 #include "strata/core/family_layout.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -80,6 +81,41 @@ struct DenseDev {
     float* dn_scale = nullptr;
 };
 
+/// Welle 7b: the KV layout table (host-side, no CUDA - so a CPU unit test can verify the exact bytes).
+/// The old allocation gave EVERY layer the same stride KV_HEADS_MAX(8) x cap x head_dim_full(512); the
+/// GGUF's own per-layer fields (attention.head_count_kv: 8 on the 25 sliding-window layers, 2 on the 5
+/// full layers; key_length_swa 256 / key_length 512) say what each layer really needs.  A sliding-window
+/// layer never reads further back than `sliding_window` positions (forward_layer's lo = pos - window + 1),
+/// so it keeps exactly that many cells and the kernels address them circularly (cell = pos % cap_l).
+inline int kv_layer_capacity(const strata::core::Gemma4Geometry& g, int cap) {
+    return (int) std::min<int64_t>(cap, g.sliding_window);
+}
+
+struct KvLayer {
+    int64_t offset = 0;   // the layer's first float inside kvK / kvV
+    int cap_l = 0;        // cells held: sliding-window layers min(cap, sliding_window), full layers cap
+    int hd = 0;           // the layer's own head_dim (256 / 512)
+    int nkv = 0;          // the layer's own head_count_kv from the GGUF (8 / 2)
+    bool circular = false;  // true = SWA: the kernels index the cells as pos % cap_l
+};
+
+/// Builds the per-layer table and returns the total float count ONE of kvK / kvV needs.
+inline int64_t kv_layout(const strata::core::Gemma4Geometry& g, int cap, std::vector<KvLayer>& out) {
+    out.assign((size_t) g.n_layers, KvLayer{});
+    int64_t total = 0;
+    for (int64_t l = 0; l < g.n_layers; ++l) {
+        KvLayer& k = out[(size_t) l];
+        const bool swa = g.is_swa_layer(l);
+        k.offset = total;
+        k.cap_l = swa ? kv_layer_capacity(g, cap) : cap;
+        k.hd = (int) g.head_dim(l);
+        k.nkv = (int) g.n_head_kv(l);
+        k.circular = swa;
+        total += (int64_t) k.nkv * k.cap_l * k.hd;
+    }
+    return total;
+}
+
 /// The whole GPU side of one run: working buffers, the per-layer KV caches (PRO Schicht - Fallstrick
 /// aus 4b), the dense weights and token_embd on device, and the persistent expert-slice buffers.
 struct State {
@@ -90,7 +126,9 @@ struct State {
     float *inp = nullptr, *cur = nullptr, *tmp = nullptr, *acc = nullptr, *act = nullptr;
     float *router = nullptr, *scores = nullptr;
     float *q = nullptr, *kraw = nullptr, *vraw = nullptr, *attn = nullptr;
-    float *kvK = nullptr, *kvV = nullptr;   // [n_layers][8][cap][head_dim_full] F32
+    float *kvK = nullptr, *kvV = nullptr;   // Welle 7b: per layer [head_kv(l)][cap_l][head_dim(l)] F32,
+                                            // laid out by kv_layout() (SWA layers circular over their window)
+    std::vector<KvLayer> kv;                 // [n_layers] - the offsets/strides kvK and kvV are cut by
     float *a2112 = nullptr, *b2112 = nullptr, *act2112 = nullptr;
     float *guout = nullptr, *eact = nullptr, *edown = nullptr;
     float *normw = nullptr, *scalew = nullptr, *ropeff = nullptr, *gatew = nullptr;
