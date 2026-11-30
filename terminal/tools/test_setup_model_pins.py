@@ -80,6 +80,11 @@ class EveryFileIsPinned(unittest.TestCase):
 
     def test_the_picture_reader_of_every_family(self):
         for name, fam in {**setup.FAMILIES, **setup.OWN_PATH_FAMILIES}.items():
+            if not fam.get("mmproj"):                  # a family with no picture reader of its own downloads nothing image-side
+                with self.subTest(family=name):        # (gemma4: nothing image-side is wired into its engine).  It must then
+                    self.assertFalse(fam.get("vision"),  # not offer pictures either, or setup would want a file it never pinned
+                                     f"{name} offers pictures but pins no mmproj file")
+                continue
             with self.subTest(family=name):
                 self.pinned(fam["mmproj_hf"] + fam["mmproj"])
 
