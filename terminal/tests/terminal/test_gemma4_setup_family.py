@@ -10,6 +10,7 @@ opens a card or downloads anything.
 
 from __future__ import annotations
 
+import inspect
 import json
 import tempfile
 import types
@@ -161,6 +162,15 @@ class NoPictureStep(unittest.TestCase):
         a = types.SimpleNamespace(vision="no", yes=True)
         self.assertEqual(setup.own_path_vision(a, setup.OWN_PATH_FAMILIES["qwen36"], {"vram_gb": 12.0}, False), "none")
         self.assertIn("mmproj", setup.OWN_PATH_FAMILIES["qwen36"])
+
+    def test_the_installer_never_reads_a_picture_entry_the_family_does_not_have(self):
+        """Tripwire.  The mini delivery tree carried `mmproj = folder / fam["mmproj"]` outside the vision guard, and
+        gemma4 has no picture entry: every gemma4 setup run died there with KeyError before the tokenizer, the config
+        and the run scripts.  Every read of that key inside the installer must therefore name the guard in the same
+        statement, so a merge cannot put the unguarded lookup back."""
+        for line in inspect.getsource(setup.install_own_path).splitlines():
+            if 'fam["mmproj"]' in line:
+                self.assertIn('fam.get("mmproj")', line, line.strip())
 
 
 class CustomBuindTrip(unittest.TestCase):
