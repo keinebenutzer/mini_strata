@@ -9298,6 +9298,96 @@ def write_run_script(model, cfg_path, port, open_browser=True):
     return script
 
 
+def write_stop_restart_scripts(model, cfg_path, port, run_script):
+    """stop-<model>.sh / restart-<model>.sh for an installation with an engine path of its own
+    (install_own_path: Qwen3.6, Ornith, Gemma-4).  The run script starts the model; these two end it and
+    bring it back without a new setup run.
+
+    The stop names its server by BOTH the config file and the port of this installation, in the exact form
+    setup starts it with (setup._start and run-<model>.sh): a server of another installation on the same PC
+    - another config, another port, a productive engine - is never matched and never touched.  SIGTERM is
+    the server's own clean stop (serve/server.py: SIGTERM takes Ctrl+C's path, QUIT to the engine, then
+    exit), so nothing here uses kill -9 and no process tree is swept.  Idempotent: no server of this
+    installation -> it says so and ends 0.  The restart calls this stop and then the run script it already
+    has: no download, no engine build, the same config and the same port.  POSIX only (Windows installs
+    keep run-<model>.bat)."""
+    if WIN:
+        return None, None
+    home().mkdir(parents=True, exist_ok=True)           # #7012, same as write_run_script
+    match = f"serve/server.py --engine strata --config {cfg_path} --port {port}"
+    stop = home() / f"stop-{model.lower()}.sh"
+    stop.write_text(
+        "#!/bin/sh\n"
+        "# Stop the Strata server of THIS installation only.\n"
+        "# It is found by its config file AND its port, exactly as setup started it (setup.sh / run script):\n"
+        "# a server of another installation on this PC - another config, another port, a productive engine -\n"
+        "# is never matched and never touched.  SIGTERM is the server's own clean stop (it ends its engine\n"
+        "# too); nothing here uses kill -9.  Running it when nothing runs does nothing and ends 0.\n"
+        "set -e\n"
+        "\n"
+        f'CONFIG="{cfg_path}"\n'
+        f'PORT="{port}"\n'
+        f'MATCH="{match}"\n'
+        "\n"
+        "this_server() {\n"
+        '    pgrep -f "$MATCH" 2>/dev/null || true\n'
+        "}\n"
+        "\n"
+        "pids=$(this_server)\n"
+        'if [ -z "$pids" ]; then\n'
+        '    echo "no Strata server of this installation is running (config $CONFIG, port $PORT): nothing to stop"\n'
+        "    exit 0\n"
+        "fi\n"
+        'echo "stopping the server of this installation: pid $pids (config $CONFIG, port $PORT)"\n'
+        "kill -TERM $pids 2>/dev/null || true\n"
+        "# the server ends its engine on SIGTERM: give it up to 30 s, then say what is left\n"
+        "n=0\n"
+        'while [ "$n" -lt 30 ]; do\n'
+        "    pids=$(this_server)\n"
+        '    if [ -z "$pids" ]; then\n'
+        "        break\n"
+        "    fi\n"
+        "    sleep 1\n"
+        "    n=$((n + 1))\n"
+        "done\n"
+        'if [ -n "$pids" ]; then\n'
+        '    echo "still running after $n s: pid $pids - Ctrl+C in its window is the clean stop; it is not stopped by this script"\n'
+        "    exit 1\n"
+        "fi\n"
+        "if command -v ss >/dev/null 2>&1; then\n"
+        "    LISTENERS=$(ss -ltn 2>/dev/null)\n"
+        "elif command -v netstat >/dev/null 2>&1; then\n"
+        "    LISTENERS=$(netstat -ltn 2>/dev/null)\n"
+        "else\n"
+        '    LISTENERS=""\n'
+        "fi\n"
+        'if echo "$LISTENERS" | grep -Eq ":$PORT([[:space:]]|$)"; then\n'
+        '    echo "stopped: the server of this installation is gone; port $PORT is still held by another program"\n'
+        "else\n"
+        '    echo "stopped: port $PORT is free"\n'
+        "fi\n",
+        encoding="utf-8")
+    stop.chmod(0o755)
+    restart = home() / f"restart-{model.lower()}.sh"
+    restart.write_text(
+        "#!/bin/sh\n"
+        "# Restart THIS installation: its own server is stopped when one runs, then started again with the\n"
+        "# run script of this install folder.  Nothing is downloaded, nothing is compiled: the same config\n"
+        "# file, the same port.  It runs in the foreground, like the run script (Ctrl+C stops it cleanly).\n"
+        "set -e\n"
+        "\n"
+        f'CONFIG="{cfg_path}"\n'
+        f'PORT="{port}"\n'
+        'HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)\n'
+        "\n"
+        f'"$HERE/{stop.name}"\n'
+        'echo "starting again: config $CONFIG, port $PORT (API http://127.0.0.1:$PORT/v1)"\n'
+        f'exec "$HERE/{run_script.name}"\n',
+        encoding="utf-8")
+    restart.chmod(0o755)
+    return stop, restart
+
+
 # ------------------------------------------------------------------------------------------------ the rope config
 def derived_factor(ctx: int, trained: int = 262144) -> float:
     """The automatic extension factor: the FINAL context over the trained one, at least 1.
@@ -10146,12 +10236,18 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
             ok("parallel requests: one at a time (--parallel 1)")
     write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, explicit_args(a))
     script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
+    stop_script, restart_script = write_stop_restart_scripts(tag, cfg_path, port, script)
     ok(f"start script: {script.name}")
+    if stop_script is not None:
+        ok(f"stop script: {stop_script.name}")
+        ok(f"restart script: {restart_script.name}")
     say()
     say("All set.")
     say(f"  API (OpenAI):     http://127.0.0.1:{port}/v1   (any API key; model name: anything)")
     say(f"  API (Anthropic):  http://127.0.0.1:{port}/v1/messages")
     say(f"  Next time:        just run {'START-HERE.bat' if WIN else './setup.sh'} (or {script.name}) - it starts right away")
+    if stop_script is not None:
+        say(f"  Stop / restart:   ./{stop_script.name}   ./{restart_script.name}   (this install only: its config and its port)")
     if vision != "none":
         say("  Images:           send them in the chat page, in chat.py (/image <path>) or over the API")
     if par is None and not par_said:                   # the opt-in, said once (nothing changes)
