@@ -10144,8 +10144,8 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
             run([sys.executable, str(ROOT / "tools" / "build_mq8.py"), str(gguf), str(mq8)])
         gguf = mq8
         ok(f"model file (mq8): {gguf}")
-    mmproj = folder / fam["mmproj"]
-    if vision != "none":                               # the image encoder: Unsloth's mmproj, pinned, size + SHA-256 checked
+    mmproj = folder / fam["mmproj"] if fam.get("mmproj") else None
+    if vision != "none" and mmproj is not None:       # the image encoder: pinned, size + SHA-256 checked. A family without a picture reader (gemma4: Strata's own engine, text-only) has no mmproj entry and stays out of here.
         if not a.gguf_dir and not have(mmproj) and not mmproj.with_name(mmproj.name + ".part").exists():
             # another size of this model has it already (the same file, kept beside each size): linked here, not fetched again
             if share_sibling_file(mmproj, Path(a.models_dir), mmproj.name, fam["sha256"][mmproj.name][0]):
