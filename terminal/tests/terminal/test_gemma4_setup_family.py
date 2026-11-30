@@ -115,7 +115,7 @@ class ContextMenu(unittest.TestCase):
 
     def test_the_other_own_path_families_keep_the_full_menu(self):
         self.assertEqual(setup.own_path_contexts(), own_path_fit.MENU)
-        for name in ("qwen36", "ornith"):
+        for name in ("qwen36",):                      # (mini_strata kennt kein Ornith: die Familie faellt hier weg)
             self.assertEqual(setup.own_path_contexts(setup.OWN_PATH_FAMILIES[name]), own_path_fit.MENU, name)
 
     def test_the_recommendation_never_leaves_the_menu(self):
@@ -128,7 +128,6 @@ class ContextMenu(unittest.TestCase):
         cap = lambda f: int(f.get("max_context") or 262144)
         self.assertEqual(cap(self.fam()), CAP)
         self.assertEqual(cap(setup.OWN_PATH_FAMILIES["qwen36"]), 262144)
-        self.assertEqual(cap(setup.OWN_PATH_FAMILIES["ornith"]), 262144)
 
     def test_the_fit_sentence_stays_silent_until_gemma4_has_fit_figures(self):
         # own_path_fit has no figures for "gemma-4-26b-a4b" yet, so #5715's sentence is not said; the menu above is what keeps
@@ -168,10 +167,9 @@ class CustomBuindTrip(unittest.TestCase):
     """setup writes a run config with arch "gemma4" and reads its choices back out of it."""
 
     def test_a_gemma4_config_is_read_as_gemma4(self):
-        # run_tag writes "<tag><size>" (setup.run_tag), so the config's own name is what choices_from_config reads back
-        a = types.SimpleNamespace(custom_label=None, gguf_dir=None, custom_source=None)
+        # mini_strata hat keinen run_tag-Helfer (Custom-Build-Weg abgespeckt): ohne Custom ist der Tag <tag><size>
         f = setup.OWN_PATH_FAMILIES["gemma4"]
-        self.assertEqual(setup.run_tag(a, "gemma4", f, "Q2_K_L"), "gemma4-Q2_K_L")
+        self.assertEqual(f["tag"] + "Q2_K_L", "gemma4-Q2_K_L")
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Path(tmp) / "strata-gemma4-q2_k_l.json"
             cfg.write_text(json.dumps({"exe": "/engine/strata", "arch": "gemma4",
@@ -190,18 +188,18 @@ class CustomBuindTrip(unittest.TestCase):
         if f.get("mtp"):
             args += ["--mtp", str(f["mtp"])]
         self.assertNotIn("--mtp", args)
-        self.assertIn("--mtp", ["--mtp", str(setup.OWN_PATH_FAMILIES["ornith"]["mtp"])])
+        self.assertIn("--mtp", ["--mtp", str(setup.OWN_PATH_FAMILIES["qwen36"]["mtp"])])
 
 
 class CatalogSeesGemma4(unittest.TestCase):
-    def test_gemma4_is_a_group_of_its_own_after_ornith(self):
+    def test_gemma4_is_a_group_of_its_own_after_qwen36(self):
         from tests.terminal.launch_support import HW_12, Home, catalog
         with Home():
             cat = catalog(HW_12)
             table = cat.strata.model_table(cat.hardware())
         order = [f["family"] for f in table]
         self.assertIn("gemma4", order)
-        self.assertLess(order.index("ornith"), order.index("gemma4"))
+        self.assertLess(order.index("qwen36"), order.index("gemma4"))
         gemma = next(f for f in table if f["family"] == "gemma4")
         self.assertEqual(gemma["title"], "Gemma-4 26B-A4B")
         self.assertEqual([s["model"] for s in gemma["sizes"]], ["Q2_K_L"])
