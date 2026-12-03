@@ -1117,6 +1117,13 @@ class ContextScreen(Base):
         if s.family == "hy4-flash":
 
             return
+        if s.family == "inkling-2-mini":
+            order = list(S.inkling_kv_modes(self._inkling_backend()))
+            cur = s.kv if s.kv in order else order[0]
+            s.kv = order[(order.index(cur) + 1) % len(order)]
+            self.build()
+            self.paint()
+            return
         order = ["int8", "q4_0", "turbo3", "k3v8", "turbo2"]
         cur = s.kv or "int8"
         s.kv = order[(order.index(cur) + 1) % len(order)] if cur in order else "int8"
