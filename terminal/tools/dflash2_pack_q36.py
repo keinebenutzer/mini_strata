@@ -77,6 +77,38 @@ def f32_to_bf16_bits(w):
     return ((bits + 0x7FFF + ((bits >> 16) & 1)) >> 16).astype(np.uint16)
 
 
+def quant_q4_0(w):
+    """w: float32 [rows, cols], cols % 32 == 0 -> ggml Q4_0 blocks (fp16 d, value i in the low nibble).
+    ggml's quantize_row_q4_0_ref: d = amax_signed / -8, q = min(15, int(x / d + 8.5))."""
+    rows, cols = w.shape
+    assert cols % 32 == 0
+    b = w.reshape(rows, cols // 32, 32).astype(np.float32)
+    idx = np.abs(b).argmax(axis=-1)
+    mx = np.take_along_axis(b, idx[..., None], axis=-1)[..., 0]
+    d = mx / np.float32(-8.0)
+    inv = np.where(d != 0, 1.0 / np.where(d == 0, 1, d), 0.0).astype(np.float32)
+    q = np.minimum(15, (b * inv[..., None] + np.float32(8.5)).astype(np.int32)).astype(np.uint8)
+    out = np.empty((rows, cols // 32, 18), np.uint8)
+    out[..., :2] = d.astype(np.float16).view(np.uint8).reshape(rows, cols // 32, 2)
+    out[..., 2:] = q[..., :16] | (q[..., 16:] << 4)
+    return out.tobytes()
+
+
+def dequant_q8_chunks(fh, gguf_base, tensor, rows_per_step=16384):
+    """a GGUF Q8_0 tensor -> generator of float32 ndarrays [rows][cols] (ggml dims (dim0, dim1) -> rows = dim1)."""
+    rows, cols = tensor.shape[1], tensor.shape[0]
+    fh.seek(gguf_base + tensor.offset)
+    for r0 in range(0, rows, rows_per_step):
+        n = min(rows_per_step, rows - r0)
+        raw = np.frombuffer(fh.read(n * (cols // 32) * 34), dtype=np.uint8)
+        if raw.size != n * (cols // 32) * 34:
+            raise ValueError("%s: the GGUF is shorter than its index" % tensor.name)
+        blocks = raw.reshape(n, cols // 32, 34)
+        d = blocks[..., :2].view(np.uint16).view(np.float16).astype(np.float32)
+        q = blocks[..., 2:].view(np.int8).astype(np.float32)
+        yield (d * q).reshape(n, cols)
+
+
 def dequant_q8_to_bf16(fh, gguf_base, tensor, rows_per_step=16384):
     """a GGUF Q8_0 tensor (rows = ggml dim1, cols = ggml dim0) -> generator of bf16-bytes chunks, row order preserved."""
     rows, cols = tensor.shape[1], tensor.shape[0]
@@ -95,7 +127,8 @@ def dequant_q8_to_bf16(fh, gguf_base, tensor, rows_per_step=16384):
 class Builder:
     """reads the GGUF once, yields the cfg lines and the tensor index, then streams the tensor bytes in index order."""
 
-    def __init__(self, gguf_path):
+    def __init__(self, gguf_path, q4=False):
+        self.q4 = q4
         self.gguf_path = pathlib.Path(gguf_path)
         self.g = gguf_reader.GGUFFile(self.gguf_path)
         m = self.g.metadata
@@ -139,7 +172,8 @@ class Builder:
         items = []  # (pack_name, dtype, rows, cols, gguf_name, gguf_dtype, gguf_dims, action)
 
         def mat(name, gguf_name):
-            items.append((name, "q8_0", None, None, gguf_name, "Q8_0", None, "copy"))
+            items.append((name, "q4_0" if self.q4 else "q8_0", None, None, gguf_name, "Q8_0", None,
+                          "requant_q4_0" if self.q4 else "copy"))
 
         def vec(name, gguf_name, n):
             items.append((name, "f32", n, 1, gguf_name, "F32", [n], "copy"))
@@ -167,10 +201,12 @@ class Builder:
             items.append((p + "mlp_conv.base_kernel", "f32", 2 * self.kernel, self.N,
                           g + "ffn_conv_base", "F32", [self.N, self.kernel, 2], "copy"))
         mat("candidate_selector.hidden_projection.weight", "selector_hidden.weight")
-        items.append(("candidate_selector.predecessor_codebook", "bf16", self.vocab, self.rank,
-                      "selector_predecessor.weight", "Q8_0", [self.rank, self.vocab], "dequant_bf16"))
-        items.append(("candidate_selector.successor_codebook", "bf16", self.vocab, self.rank,
-                      "selector_successor.weight", "Q8_0", [self.rank, self.vocab], "dequant_bf16"))
+        cb_dtype = "q4_0" if self.q4 else "bf16"
+        cb_action = "requant_q4_0" if self.q4 else "dequant_bf16"
+        items.append(("candidate_selector.predecessor_codebook", cb_dtype, self.vocab, self.rank,
+                      "selector_predecessor.weight", "Q8_0", [self.rank, self.vocab], cb_action))
+        items.append(("candidate_selector.successor_codebook", cb_dtype, self.vocab, self.rank,
+                      "selector_successor.weight", "Q8_0", [self.rank, self.vocab], cb_action))
 
         tensors = []
         for name, dtype, rows, cols, gname, gdtype, gdims, action in items:
@@ -183,6 +219,10 @@ class Builder:
                 nbytes = t.expected_bytes()
                 if dtype == "q8_0" and (cols % 32 or rows * cols // 32 * 34 != nbytes):
                     raise ValueError("%s: %d q8_0 bytes for %dx%d" % (name, nbytes, rows, cols))
+            elif action == "requant_q4_0":
+                if cols % 32:
+                    raise ValueError("%s: q4_0 needs cols %% 32, got %d" % (name, cols))
+                nbytes = rows * cols // 32 * 18
             else:
                 nbytes = rows * cols * 2  # bf16
             tensors.append({"name": name, "dtype": dtype, "rows": rows, "cols": cols, "bytes": nbytes,
@@ -202,7 +242,8 @@ class Builder:
             "eps": float(m["dflash.attention.layer_norm_rms_epsilon"]), "block": int(m["dflash.block_size"]),
             "conv_group": self.group, "conv_kernel": self.kernel, "mask_token": int(m["tokenizer.ggml.mask_token_id"]),
             "rank": self.rank, "top_k": int(m["dflash.selector_top_k"]), "taps": ",".join(str(x) for x in self.taps),
-            "vocab": self.vocab, "source": "llama.cpp_dflash_GGUF_Q8_0_" + str(m.get("general.name", "unknown")).replace(" ", "_"),
+            "vocab": self.vocab, "source": "llama.cpp_dflash_GGUF_Q8_0_to_%s_" % ("Q4_0" if self.q4 else "Q8_0")
+                         + str(m.get("general.name", "unknown")).replace(" ", "_"),
             "rope_sections": ",".join(str(x) for x in self.sections) if self.sections else "0",
         }
         cfg_lines = ["cfg %s %s" % (k, fmt(v).replace(" ", "_")) for k, v in meta.items()]
@@ -240,6 +281,9 @@ class Builder:
                                 raise ValueError("%s: the GGUF is shorter than its index" % t["name"])
                             o.write(block)
                             left -= len(block)
+                    elif t["action"] == "requant_q4_0":
+                        for w in dequant_q8_chunks(fh, self.g.data_start, t["gguf"]):
+                            o.write(quant_q4_0(w))
                     else:
                         for chunk in dequant_q8_to_bf16(fh, self.g.data_start, t["gguf"]):
                             o.write(chunk)
@@ -249,9 +293,9 @@ class Builder:
         return base + total
 
 
-def check(gguf_path, pack_path, say=print):
+def check(gguf_path, pack_path, say=print, q4=False):
     """read the pack back: parse the index, list every tensor line against the GGUF form, verify cfg completeness. -> (ok, problems)"""
-    b = Builder(gguf_path)
+    b = Builder(gguf_path, q4=q4)
     want_cfg, want_tensors = b.plan()
     _, want_total = b.index_lines(want_cfg, [dict(t) for t in want_tensors])
     problems = []
@@ -311,10 +355,11 @@ def check(gguf_path, pack_path, say=print):
                 bad("%s: %s %dx%d, expected %s %dx%d (GGUF %s %s)" % (t["name"], t["dtype"], t["rows"], t["cols"],
                                                                       want["dtype"], want["rows"], want["cols"], g.type_name, g.shape))
                 continue
-            per = {"q8_0": lambda r, c: r * c // 32 * 34, "f32": lambda r, c: r * c * 4, "bf16": lambda r, c: r * c * 2}[t["dtype"]]
+            per = {"q8_0": lambda r, c: r * c // 32 * 34, "q4_0": lambda r, c: r * c // 32 * 18,
+                   "f32": lambda r, c: r * c * 4, "bf16": lambda r, c: r * c * 2}[t["dtype"]]
             if t["bytes"] != per(t["rows"], t["cols"]):
                 bad("%s: %d bytes for %s %dx%d" % (t["name"], t["bytes"], t["dtype"], t["rows"], t["cols"]))
-            if t["dtype"] != "bf16" and t["bytes"] != g.expected_bytes():
+            if t["dtype"] not in ("bf16", "q4_0") and t["bytes"] != g.expected_bytes():
                 bad("%s: %d bytes, the GGUF tensor has %d" % (t["name"], t["bytes"], g.expected_bytes()))
             if t["dtype"] == "bf16" and t["rows"] != int(len(b.g.metadata["tokenizer.ggml.tokens"])):
                 bad("%s: %d rows, the vocab is %d" % (t["name"], t["rows"], b.vocab))
@@ -345,12 +390,16 @@ def check(gguf_path, pack_path, say=print):
 
 def main():
     args = sys.argv[1:]
+    q4 = False
+    if "--q4_0" in args:
+        q4 = True
+        args = [a for a in args if a != "--q4_0"]
     if len(args) == 3 and args[0] == "--check":
-        ok, problems = check(args[1], args[2])
+        ok, problems = check(args[1], args[2], q4=q4)
         sys.exit(0 if ok else 1)
     if len(args) != 2:
         sys.exit(__doc__)
-    Builder(args[0]).pack(args[1])
+    Builder(args[0], q4=q4).pack(args[1])
 
 
 if __name__ == "__main__":
