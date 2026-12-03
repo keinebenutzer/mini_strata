@@ -77,8 +77,10 @@ public:
     bool is_open() const noexcept { return fp_ != nullptr; }
 
     const StrataHeader& header() const noexcept { return hdr_; }
+    uint8_t format_minor() const noexcept { return static_cast<uint8_t>(hdr_.flags & 0xFFu); }
     const std::string& manifest_json() const noexcept { return manifest_json_; }
     const std::vector<StrataExpertEntry>& expert_directory() const noexcept { return experts_; }
+    const std::vector<uint16_t>& vram_load_order() const noexcept { return vram_load_order_; }
 
     // A top-level string / unsigned number of the manifest ("arch", "num_physical_layers"); false when absent or of another kind.
     bool manifest_top_string(const char* key, std::string& out) const;
@@ -100,6 +102,7 @@ private:
     StrataHeader hdr_{};
     std::string manifest_json_;
     std::vector<StrataExpertEntry> experts_;
+    std::vector<uint16_t> vram_load_order_;
 };
 
 }  // namespace strata::artifact
