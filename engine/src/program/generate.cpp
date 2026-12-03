@@ -180,9 +180,6 @@
 #if defined(STRATA_HAVE_QWEN35)
 #include "strata/qwen35/engine.hpp"
 #endif
-#if defined(STRATA_HAVE_GEMMA4)
-#include "strata/gemma4/engine.hpp"
-#endif
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -3823,9 +3820,6 @@ int main(int argc, char** argv) {
 #if defined(STRATA_HY4_FLASH_RUNS)
             fams += " hy_v4_flash";
 #endif
-#if defined(STRATA_HAVE_GEMMA4)
-            fams += " gemma4";
-#endif
             std::printf("%s\n", fams.c_str());
             return 0;
         }
@@ -3952,8 +3946,8 @@ int main(int argc, char** argv) {
         }
     }
     // Dispatch models with dedicated engines before entering the Flash-Next path.
-    // **THE FAMILY SWITCH.**  A Qwen3.6-35B-A3B file (GGUF architecture qwen35moe), a Gemma 4 file (gemma4) and a
-    // hy4-flash file run on engine paths of their own (src/qwen35, src/gemma4, src/hy4flash), decided here from the
+    // **THE FAMILY SWITCH.**  A Qwen3.6-35B-A3B file (GGUF architecture qwen35moe) and a hy4-flash file run on
+    // engine paths of their own (src/qwen35, src/hy4flash), decided here from the
     // file's header before any of this engine's state exists; every other file goes on below exactly as before.
     // Only the architecture string is read (the header of --native's shard).
     for (int i = 1; i + 1 < argc; ++i) {
@@ -3969,9 +3963,6 @@ int main(int argc, char** argv) {
         }
 #if defined(STRATA_HAVE_QWEN35)
         if (family == strata::ModelFamily::Qwen35Moe) return strata::qwen35::run(argc, argv);
-#endif
-#if defined(STRATA_HAVE_GEMMA4)
-        if (family == strata::ModelFamily::Gemma4) return strata::gemma4::run(argc, argv);
 #endif
 #if defined(STRATA_HAVE_HY4_FLASH)
         if (family == strata::ModelFamily::Hy4Flash) return strata::hy4_flash::run(argc, argv);

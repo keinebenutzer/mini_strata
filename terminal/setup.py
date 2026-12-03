@@ -120,7 +120,6 @@ HF_REVISIONS = {
     "unsloth/Qwen3.8-Flash-Next-GGUF": "38bb39ee97821de2c9009abb7e93950eec396e66",                   # 2026-09-30
     "unsloth/Qwen3.6-35B-A3B-MTP-GGUF": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",                  # 2026-10-12
     "agentionai/Qwen3.8-Flash-Next-Gyro-GGUF": "1ada08422e404aca51ab9df665f089f34c419c6b",           # 2026-10-13
-    "bartowski/google_gemma-4-26B-A4B-it-GGUF": "10f3b41bcf8d3047f4e136e7197ffc2dd1654c9d",          # 2026-11-30 (Gemma-4 26B-A4B)
     "ornith-ai/Ornith-1.5-35B-A3B-GGUF": "12393612fd4f730ff5aadc23e9b8f9648aa49ceb",                 # 2026-08-24
 }
 
@@ -404,14 +403,7 @@ GYRO_FILES = {
         (91965774272, "7aa36d15131d255179ab6c87fa9c9f81a0b541fc9e81e959d4c3e29eb20feb5f"),
 }
 
-# Google's Gemma-4 26B-A4B-it, bartowski's quantizations at the revision pinned in HF_REVISIONS: name -> (bytes, sha256),
-# the Hub's LFS pointers (tools/hf_pin_fetch.py).  The installer wires Q2_K_L only: it is the size the gemma4 engine path
-# was read, started and measured on.  The repository's mmproj-*.gguf is deliberately NOT listed: nothing image-side is
-# wired into the gemma4 engine, so there is nothing to download for it.
-GEMMA4_FILES = {
-    "google_gemma-4-26B-A4B-it-Q2_K_L.gguf":
-        (11130710144, "87f966c3f2e226017acc32b72f68111691e0bb9a2e8b64eaf6c30baadad94be8"),
-}
+
 
 # ISTA-DASLab's Qwen3.8-Flash-Next shards (Q2_0, IQ2_XS, IQ3_XXS, IQ3_S) and the picture reader at the revision pinned in HF_REVISIONS: name -> (bytes, sha256),
 # the Hub's LFS pointers (tools/hf_pin_fetch.py).  The n-gram table (shard 2) is the same file for all four sizes.
@@ -831,31 +823,6 @@ OWN_PATH_FAMILIES = {
                # strata-vision; a parallel slot's session: its KV cache (kv_bytes_per_token) and the recurrent state of
                # the 30 GDN layers (state_gb)
                "vision": True, "state_gb": 0.07},
-    "gemma4": {"title": "Gemma-4 26B-A4B", "by": "Google; GGUFs by bartowski", "arch": "gemma4",
-               "about": "26B mixture of experts with 4B active: Strata's own gemma4 engine program (sliding-window attention "
-                        "over 1024 positions, 5 full-attention layers), read and started on a 4 GB card",
-               # "gemma4" is the engine's own family name: `strata --families` answers "qwen4exp qwen35moe gemma4"
-               "hf": hf("bartowski/google_gemma-4-26B-A4B-it-GGUF"),
-               "file": "google_gemma-4-26B-A4B-it-{q}.gguf",
-               "tag": "gemma4-", "name": "gemma-4-26b-a4b",
-               "license": "Gemma Terms of Use: https://huggingface.co/google/gemma-4-26B-A4B-it",
-               "models": {"Q2_K_L": {"about": "2-bit, the size this engine path was read, started and measured on",
-                                     "ram_gb": 24}},
-               "sha256": GEMMA4_FILES,
-               # The engine's KV cache per context token, from the measured layout after the KV fix (engine/src/gemma4,
-               # build-welle7b/gemma4_kv_layout_test): 461,373,440 B at cap 1024, 503,316,480 at 2048, 587,202,560 at 4096.
-               # 25 of the 30 layers are sliding-window and their cache is CAPPED at 1024 positions (8 KV heads x head_dim 256,
-               # K and V in fp32); only the 5 full-attention layers grow with the context (2 heads x head_dim 512) -> 40,960 B
-               # per position above the window.  setup.py multiplies this one number linearly (own_path_parallel_slot_gb),
-               # so it is the value that is EXACT at the cap: every longer context is then estimated too big rather than too
-               # small (461 MB said for 1024, 1.85 GB for 4096 where the engine really needs 587 MB) - a recommendation may
-               # be pessimistic, it must not promise room a card does not have.
-               "kv_bytes_per_token": 450560,         # 461,373,440 / 1024
-               # The CUDA kernels cap the KV at CAPMAX positions (engine/src/gemma4/kernels/gemma4_gpu.cu:42, and --max-context
-               # is clamped to it in gemma4_main.cpp:1244), so this family names its own context menu instead of the model's
-               # trained length; the installer must not offer a context the engine would silently cut.
-               "contexts": [1024, 2048, 4096], "max_context": 4096,
-               "vision": False, "state_gb": 0.0},   # no picture reader in the gemma4 engine; no GDN layers, so no recurrent state
     # Ornith-1.5-35B-A3B: the same engine path as qwen36 above (identical architecture, tensor layout, tokenizer and MTP
     # block), so the KV, MTP and picture figures are the same; only the files, the names and the RAM figures are its own.
     "ornith": {"title": "Ornith-1.5-35B-A3B", "by": "Ornith AI; GGUFs with the MTP layer", "arch": "qwen35moe",
@@ -1026,7 +993,6 @@ REPO_PINS = {
     "unsloth/Qwen3.6-35B-A3B-MTP-GGUF": QWEN36_FILES,
     "ornith-ai/Ornith-1.5-35B-A3B-GGUF": ORNITH_FILES,
     "agentionai/Qwen3.8-Flash-Next-Gyro-GGUF": GYRO_FILES,
-    "bartowski/google_gemma-4-26B-A4B-it-GGUF": GEMMA4_FILES,
 }
 # the files of a repository at a commit other than HF_REVISIONS' (UNSLOTH_V31_REVISION): (repository, commit) -> name -> (bytes, sha256); file_pin looks here first
 REV_PINS = {(UNSLOTH_REPO, UNSLOTH_V31_REVISION): {**UNSLOTH_V31_SHARDS, **UNSLOTH_Q4_V31_SHARDS}}
@@ -9524,7 +9490,7 @@ def write_run_script(model, cfg_path, port, open_browser=True):
 
 def write_stop_restart_scripts(model, cfg_path, port, run_script):
     """stop-<model>.sh / restart-<model>.sh for an installation with an engine path of its own
-    (install_own_path: Qwen3.6, Ornith, Gemma-4).  The run script starts the model; these two end it and
+    (install_own_path: Qwen3.6, Ornith).  The run script starts the model; these two end it and
     bring it back without a new setup run.
 
     The stop names its server by BOTH the config file and the port of this installation, in the exact form
@@ -10086,7 +10052,7 @@ def feed_models_setup(feed: str | None = None, fetch: bool = True) -> None:
 def own_path_contexts(fam: dict | None = None) -> list:
     """The context sizes the own-path menu offers: up to the model's trained 262,144 (no rope scaling on this path yet).
     A family whose engine path caps the cache below that names its own menu in "contexts" and the cap in "max_context"
-    (gemma4: 1K/2K/4K, the CUDA kernels' CAPMAX) - offering a longer context would only have the engine cut it."""
+    offering a longer context would only have the engine cut it."""
     cap = int((fam or {}).get("max_context") or 262144)
     return [c for c in ((fam or {}).get("contexts") or CONTEXTS) if c <= cap]
 
@@ -10094,7 +10060,7 @@ def own_path_contexts(fam: dict | None = None) -> list:
 def own_path_context(fam: dict, vram_gb: float, model: str | None = None) -> int:
     """The recommended context for an own-path family: 128K (owner, 2026-11-01), or on a card where 128K does not fit the largest
     size that does (#5715, strata_control/own_path_fit.py; the smallest when none fits).  A recommendation only: any size can be chosen.
-    A family with a context cap of its own (gemma4) has no fit figures there yet, so its cap is what is recommended."""
+    A family with a context cap of its own has no fit figures there yet, so its cap is what is recommended."""
     from strata_control import own_path_fit
     return own_path_fit.recommended(own_path_fit.inputs(fam.get("name"), model), vram_gb, own_path_contexts(fam),
                                     default=int(fam.get("max_context") or own_path_fit.DEFAULT_CONTEXT))
@@ -10117,8 +10083,7 @@ def own_path_vision(a, fam: dict, gpu: dict, hip: bool) -> str:
     2026-10-18) and the reader follows strata_control/vision_reader.py's one rule on every make of card: the CPU encoder under 24 GB of
     VRAM (the GPU one takes ~1.4 GB the experts would use), the GPU encoder from 24 GB.  --vision yes|no|gpu|cpu, else a question whose
     default answer is yes; what is asked for with --vision gpu / cpu is kept, with a note (recommend, never force).
-    A family with no picture reader of its own (gemma4: nothing image-side is wired into its engine, so no mmproj is pinned)
-    has none to offer and says so."""
+    A family with no picture reader of its own (no mmproj is pinned) has none to offer and says so."""
     if not fam.get("mmproj"):
         if a.vision not in (None, "no", "none"):
             warn(f"{fam['title']} has no image encoder in this Strata: --vision {a.vision} does nothing here")
@@ -10418,7 +10383,7 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     step(7, "writing the start script")
     prefill = "256" if vram_gb <= 6.5 else "auto"   # fork: 0.1.66 OOMs on 4 GB cards with auto (512): "not enough VRAM for the hybrid experts' buffers and slots" (measured on a 4 GB A2000); 256 is the working recipe
     args = ["--native", str(gguf), "--max-context", str(ctx), "--prefill", prefill]
-    if fam.get("mtp"):                                 # the MTP draft head: qwen36 has one, the gemma4 engine has none to be given
+    if fam.get("mtp"):                                 # the MTP draft head: qwen36 has one
         args += ["--mtp", str(fam["mtp"])]
     if a.kv in ("fp16", "int8", "q4_0", "turbo3"):     # the own path's --kv (q36_engine): fp16 / int8 / 4-bit rotated / turbo3
         args += ["--kv", a.kv]                          # turbo3: 112 B per row instead of q4_0's 128 (256-wide heads)
@@ -11993,7 +11958,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--family", choices=list(FAMILIES) + list(PREVIEW_FAMILIES) + list(HY4_FAMILIES) + list(INKLING_FAMILIES),
                     help="qwen = Qwen3.8-Flash-Next, swift = Swift 1.5, qwen36 = Qwen3.6-35B-A3B (pictures with --vision, "
-                         "several requests at once with --parallel; docs/QWEN36.md), gemma4 = Gemma-4 26B-A4B (Strata's own gemma4 engine program; Q2_K_L, no pictures, context up to 4K; docs/gemma4/PROJECT.md), ornith = Ornith-1.5-35B-A3B (the same engine path; Q4_K_M / Q5_K_M / Q6_K / Q8_0), hy4-flash = Tencent Hy4-Flash (SQ-64 / SQ-96 / SQ-128), "
+                         "several requests at once with --parallel; docs/QWEN36.md), ornith = Ornith-1.5-35B-A3B (the same engine path; Q4_K_M / Q5_K_M / Q6_K / Q8_0), hy4-flash = Tencent Hy4-Flash (SQ-64 / SQ-96 / SQ-128), "
                          "inkling-2-mini = Thinking Machines Inkling-2-Mini (SQ-20 / SQ-15 / SQ-10 / GSQ-RCO-IQ3_S / UD-Q4_K_XL)")
     ap.add_argument("--model", type=model_alias, choices=list(dict.fromkeys([*MODELS, *(m for f in PREVIEW_FAMILIES.values()
                                                                        for m in f["models"]), *(m for f in HY4_FAMILIES.values() for m in f["models"]),
