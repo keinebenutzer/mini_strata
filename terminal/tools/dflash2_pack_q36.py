@@ -368,22 +368,32 @@ def check(gguf_path, pack_path, say=print, q4=False):
         if size != base + off:
             bad("the file is %d bytes, the index says %d" % (size, base + off))
 
-        # spot-check the codebook dequant: first and last bf16 row of each book against a fresh dequant of the GGUF blocks
+        # spot-check the codebook dequant: first and last row of each book against a fresh dequant of the GGUF blocks
+        # (bf16 rows must match exactly; q4_0 rows are a requantisation, so they must stay inside the q4 step)
         for name in ("candidate_selector.predecessor_codebook", "candidate_selector.successor_codebook"):
             t = next(x for x in tensors if x["name"] == name)
             g = b.gguf["selector_predecessor.weight" if "predecessor" in name else "selector_successor.weight"]
-            fh.seek(base + t["offset"])
-            first = np.frombuffer(fh.read(t["cols"] * 2), dtype=np.uint16)
-            fh.seek(base + t["offset"] + (t["rows"] - 1) * t["cols"] * 2)
-            last = np.frombuffer(fh.read(t["cols"] * 2), dtype=np.uint16)
-            for row, got in ((0, first), (t["rows"] - 1, last)):
+            for row in (0, t["rows"] - 1):
                 gh.seek(b.g.data_start + g.offset + row * (t["cols"] // 32) * 34)
                 blocks = np.frombuffer(gh.read((t["cols"] // 32) * 34), np.uint8).reshape(t["cols"] // 32, 34)
                 d = blocks[:, :2].view(np.uint16).view(np.float16).astype(np.float32).reshape(-1, 1)
                 q = blocks[:, 2:].view(np.int8).astype(np.float32)
-                want_row = f32_to_bf16_bits(d * q).reshape(-1)
-                if not np.array_equal(got, want_row):
-                    bad("%s row %d: the bf16 bytes are not the Q8_0 dequant of the GGUF" % (name, row))
+                want_row = (d * q).reshape(-1)
+                if t["dtype"] == "bf16":
+                    fh.seek(base + t["offset"] + row * t["cols"] * 2)
+                    got16 = np.frombuffer(fh.read(t["cols"] * 2), dtype=np.uint16)
+                    if not np.array_equal(got16, f32_to_bf16_bits(want_row.reshape(1, -1)).reshape(-1)):
+                        bad("%s row %d: the bf16 bytes are not the Q8_0 dequant of the GGUF" % (name, row))
+                else:  # q4_0: decode the pack row and stay within the block's quantisation step
+                    fh.seek(base + t["offset"] + row * (t["cols"] // 32) * 18)
+                    qb = np.frombuffer(fh.read((t["cols"] // 32) * 18), np.uint8).reshape(t["cols"] // 32, 18)
+                    qd = qb[:, :2].view(np.uint16).view(np.float16).astype(np.float32).reshape(-1, 1)
+                    lo = (qb[:, 2:] & 0x0F).astype(np.float32) - 8.0
+                    hi = (qb[:, 2:] >> 4).astype(np.float32) - 8.0
+                    got_row = (np.concatenate((lo, hi), axis=1) * qd).reshape(-1)[:t["cols"]]
+                    step = np.abs(want_row).max()
+                    if not np.all(np.abs(got_row - want_row) <= 0.12 * step + 1e-6):
+                        bad("%s row %d: the q4_0 row deviates from the Q8_0 dequant beyond its step" % (name, row))
     say("checked %s: %d cfg lines, %d tensors, %d bytes, %d problems" % (pack_path, len(cfg_lines), len(tensors), size, len(problems)))
     return not problems, problems
 
