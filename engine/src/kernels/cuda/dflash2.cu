@@ -80,9 +80,9 @@ __global__ void rope_table_inv_kernel(const int32_t* __restrict__ pos, int rows,
     table[(r * 2 + 1) * 64 + i] = s;
 }
 
-// one block per (row, head), 128 threads: out = rope(rmsnorm(in) * gamma)
+// one block per (row, head), 128 threads: out = rope(rmsnorm(in) * gamma); the rope turns the first nrot_pairs of the 64 pairs, the rest passthrough
 __global__ void norm_rope_kernel(const float* __restrict__ in, int in_stride, const float* __restrict__ gamma, const int32_t* __restrict__ pos,
-                                 const float* __restrict__ table, float* __restrict__ out, int slot_mod, int heads, float eps) {
+                                 const float* __restrict__ table, float* __restrict__ out, int slot_mod, int heads, float eps, int nrot_pairs) {
     const int r = blockIdx.x, h = blockIdx.y, d = threadIdx.x;
     __shared__ float red[4];
     __shared__ float y[HD];
@@ -98,8 +98,10 @@ __global__ void norm_rope_kernel(const float* __restrict__ in, int in_stride, co
         y[d] = v;
         __syncthreads();
         const int i = d & 63;
-        const float c = table[(r * 2 + 0) * 64 + i], s = table[(r * 2 + 1) * 64 + i];
-        res = d < 64 ? v * c - y[d + 64] * s : v * c + y[d - 64] * s;
+        if (i < nrot_pairs) {
+            const float c = table[(r * 2 + 0) * 64 + i], s = table[(r * 2 + 1) * 64 + i];
+            res = d < 64 ? v * c - y[d + 64] * s : v * c + y[d - 64] * s;
+        }
     }
     const int slot = slot_mod > 0 ? (int) (pos[r] % slot_mod) : r;
     // a ring (slot_mod > 0) is head-major [head][slot][128], the block's own keys row-major [row][head][128]
@@ -665,7 +667,7 @@ __global__ void __launch_bounds__(1024) conv_rms_quant_kernel(const float* __res
 
 // q and k of the block: per (row, head) RMS norm and rope; blockIdx.y < q_heads is a q head (-> qo, row-major rows), the rest k heads (-> ko)
 __global__ void norm_rope_qk_kernel(const float* __restrict__ q, const float* __restrict__ k, const float* __restrict__ gq, const float* __restrict__ gk,
-                                    const float* __restrict__ table, float* __restrict__ qo, float* __restrict__ ko, int q_heads, int k_heads, float eps) {
+                                    const float* __restrict__ table, float* __restrict__ qo, float* __restrict__ ko, int q_heads, int k_heads, float eps, int nrot_pairs) {
     const int r = blockIdx.x, hh = blockIdx.y, d = threadIdx.x;
     const bool isq = hh < q_heads;
     const int h = isq ? hh : hh - q_heads, heads = isq ? q_heads : k_heads;
@@ -684,13 +686,13 @@ __global__ void norm_rope_qk_kernel(const float* __restrict__ q, const float* __
     __syncthreads();
     const int i = d & 63;
     const float c = table[(r * 2 + 0) * 64 + i], sn = table[(r * 2 + 1) * 64 + i];
-    out[((size_t) r * heads + h) * HD + d] = d < 64 ? v * c - y[d + 64] * sn : v * c + y[d - 64] * sn;
+    out[((size_t) r * heads + h) * HD + d] = i < nrot_pairs ? (d < 64 ? v * c - y[d + 64] * sn : v * c + y[d - 64] * sn) : v;
 }
 
 // the context update's ring write: K norm + rope of (row, head) and the V copy, both into the head-major ring slot pos % slots
 __global__ void kv_ring_kernel(const float* __restrict__ kin, const float* __restrict__ vin, const float* __restrict__ gk, const int32_t* __restrict__ pos,
                                const float* __restrict__ table, float* __restrict__ kring, float* __restrict__ vring, int slots, int heads, float eps,
-                               int64_t* __restrict__ tag, const int32_t* __restrict__ epoch_ptr) {
+                               int64_t* __restrict__ tag, const int32_t* __restrict__ epoch_ptr, int nrot_pairs) {
     const int r = blockIdx.x, h = blockIdx.y, d = threadIdx.x;
     __shared__ float red[4];
     __shared__ float y[HD];
@@ -706,7 +708,7 @@ __global__ void kv_ring_kernel(const float* __restrict__ kin, const float* __res
     const float c = table[(r * 2 + 0) * 64 + i], sn = table[(r * 2 + 1) * 64 + i];
     const int slot = (int) (pos[r] % slots);
     const size_t at = ((size_t) h * slots + slot) * HD + d;
-    kring[at] = d < 64 ? v * c - y[d + 64] * sn : v * c + y[d - 64] * sn;
+    kring[at] = i < nrot_pairs ? (d < 64 ? v * c - y[d + 64] * sn : v * c + y[d - 64] * sn) : v;
     vring[at] = vin[((size_t) r * heads + h) * HD + d];
     if (tag != nullptr && h == 0 && d == 0) tag[slot] = ((int64_t) *epoch_ptr << 32) | (int64_t) pos[r];
 }
@@ -945,8 +947,8 @@ void df2_rope_table(const int32_t* pos, int rows, float theta, float* table, voi
 }
 
 void df2_norm_rope(const float* in, int in_stride, const float* gamma, const int32_t* pos, const float* rope_table, float* out, int slot_mod,
-                   int rows, int heads, float eps, void* stream) {
-    norm_rope_kernel<<<dim3(rows, heads), HD, 0, (cudaStream_t) stream>>>(in, in_stride, gamma, pos, rope_table, out, slot_mod, heads, eps);
+                   int rows, int heads, float eps, void* stream, int nrot_pairs) {
+    norm_rope_kernel<<<dim3(rows, heads), HD, 0, (cudaStream_t) stream>>>(in, in_stride, gamma, pos, rope_table, out, slot_mod, heads, eps, nrot_pairs);
     check("norm_rope");
 }
 
@@ -972,14 +974,14 @@ void df2_conv_rms_quant(const float* x, const float* dyn, int dyn_stride, const 
 }
 
 void df2_norm_rope_qk(const float* q, const float* k, const float* gq, const float* gk, const float* table, float* qo, float* ko, int rows, int q_heads, int k_heads,
-                      float eps, void* stream) {
-    norm_rope_qk_kernel<<<dim3(rows, q_heads + k_heads), HD, 0, (cudaStream_t) stream>>>(q, k, gq, gk, table, qo, ko, q_heads, k_heads, eps);
+                      float eps, void* stream, int nrot_pairs) {
+    norm_rope_qk_kernel<<<dim3(rows, q_heads + k_heads), HD, 0, (cudaStream_t) stream>>>(q, k, gq, gk, table, qo, ko, q_heads, k_heads, eps, nrot_pairs);
     check("norm_rope_qk");
 }
 
 void df2_kv_ring(const float* kin, const float* vin, const float* gk, const int32_t* pos, const float* table, float* kring, float* vring, int slots, int rows,
-                 int heads, float eps, void* stream, int64_t* tag, const int32_t* epoch) {
-    kv_ring_kernel<<<dim3(rows, heads), HD, 0, (cudaStream_t) stream>>>(kin, vin, gk, pos, table, kring, vring, slots, heads, eps, tag, epoch);
+                 int heads, float eps, void* stream, int64_t* tag, const int32_t* epoch, int nrot_pairs) {
+    kv_ring_kernel<<<dim3(rows, heads), HD, 0, (cudaStream_t) stream>>>(kin, vin, gk, pos, table, kring, vring, slots, heads, eps, tag, epoch, nrot_pairs);
     check("kv_ring");
 }
 
