@@ -147,7 +147,7 @@ void df2_rope_table_cpu(const int32_t* pos, int rows, float theta, float* table)
 }
 
 void df2_norm_rope(const float* in, int in_stride, const float* gamma, const int32_t* pos, const float* rope_table, float* out, int slot_mod, int rows, int heads,
-                   float eps, void* stream) {
+                   float eps, void* stream, int nrot_pairs) {
     sycl::queue* q = strata::q_of(stream);
     q->submit([&](sycl::handler& h) {
         sycl::local_accessor<float, 1> red(4, h), y(HD, h);
@@ -161,8 +161,10 @@ void df2_norm_rope(const float* in, int in_stride, const float* gamma, const int
                 y[d] = v;
                 bar(it);
                 const int i = d & 63;
-                const float c = rope_table[(r * 2 + 0) * 64 + i], s = rope_table[(r * 2 + 1) * 64 + i];
-                res = d < 64 ? v * c - y[d + 64] * s : v * c + y[d - 64] * s;
+                if (i < nrot_pairs) {
+                    const float c = rope_table[(r * 2 + 0) * 64 + i], s = rope_table[(r * 2 + 1) * 64 + i];
+                    res = d < 64 ? v * c - y[d + 64] * s : v * c + y[d - 64] * s;
+                }
             }
             const int slot = slot_mod > 0 ? (int) (pos[r] % slot_mod) : r;
             out[slot_mod > 0 ? ((size_t) hh * slot_mod + slot) * HD + d : ((size_t) slot * heads + hh) * HD + d] = res;
@@ -844,7 +846,7 @@ void df2_conv_rms_quant(const float* x, const float* dyn, int dyn_stride, const 
 
 // q and k of the block: per (row, head) RMS norm and rope; group y < q_heads is a q head (-> qo, row-major rows), the rest k heads (-> ko)
 void df2_norm_rope_qk(const float* q, const float* k, const float* gq, const float* gk, const float* table, float* qo, float* ko, int rows, int q_heads, int k_heads,
-                      float eps, void* stream) {
+                      float eps, void* stream, int nrot_pairs) {
     sycl::queue* qu = strata::q_of(stream);
     qu->submit([&](sycl::handler& hd) {
         sycl::local_accessor<float, 1> red(4, hd), y(HD, hd);
@@ -862,14 +864,14 @@ void df2_norm_rope_qk(const float* q, const float* k, const float* gq, const flo
             bar(it);
             const int i = d & 63;
             const float c = table[(r * 2 + 0) * 64 + i], sn = table[(r * 2 + 1) * 64 + i];
-            out[((size_t) r * heads + h) * HD + d] = d < 64 ? v * c - y[d + 64] * sn : v * c + y[d - 64] * sn;
+            out[((size_t) r * heads + h) * HD + d] = i < nrot_pairs ? (d < 64 ? v * c - y[d + 64] * sn : v * c + y[d - 64] * sn) : v;
         });
     });
 }
 
 // the context update's ring write: K norm + rope of (row, head) and the V copy, both into the head-major ring slot pos % slots
 void df2_kv_ring(const float* kin, const float* vin, const float* gk, const int32_t* pos, const float* table, float* kring, float* vring, int slots, int rows, int heads,
-                 float eps, void* stream, int64_t* tag, const int32_t* epoch_ptr) {
+                 float eps, void* stream, int64_t* tag, const int32_t* epoch_ptr, int nrot_pairs) {
     sycl::queue* qu = strata::q_of(stream);
     qu->submit([&](sycl::handler& hd) {
         sycl::local_accessor<float, 1> red(4, hd), y(HD, hd);
@@ -884,7 +886,7 @@ void df2_kv_ring(const float* kin, const float* vin, const float* gk, const int3
             const float c = table[(r * 2 + 0) * 64 + i], sn = table[(r * 2 + 1) * 64 + i];
             const int slot = (int) (pos[r] % slots);
             const size_t at = ((size_t) h * slots + slot) * HD + d;
-            kring[at] = d < 64 ? v * c - y[d + 64] * sn : v * c + y[d - 64] * sn;
+            kring[at] = i < nrot_pairs ? (d < 64 ? v * c - y[d + 64] * sn : v * c + y[d - 64] * sn) : v;
             vring[at] = vin[((size_t) r * heads + h) * HD + d];
             if (tag != nullptr && h == 0 && d == 0) tag[slot] = ((int64_t) *epoch_ptr << 32) | (int64_t) pos[r];
         });

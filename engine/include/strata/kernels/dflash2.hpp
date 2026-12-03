@@ -31,10 +31,11 @@ void df2_conv(const float* x, const float* dyn, int dyn_stride, const float* bas
 void df2_rope_table(const int32_t* pos, int rows, float theta, float* table, void* stream);
 
 /// Per (row, head): out = rope(rmsnorm(in) * gamma).  `in` rows are `in_stride` floats apart (heads * 128 contiguous per row).  The
-/// rotation is the neox/rotate_half one over the whole head dim with row r's entry of `rope_table` (null: the norm only).  The result of row r goes to
-/// out + slot(r) * heads * 128 with slot(r) = (slot_mod > 0 ? pos[r] % slot_mod : r).  `rope` false: the norm only.
+/// rotation is the neox/rotate_half one over the head dim's first `nrot_pairs` pairs (pairs (i, i + 64) for i < nrot_pairs, the rest passthrough;
+/// 64 = the whole head, the Flash-Next drafter and the q36 pack's rope_sections [64,0,0,0] both) with row r's entry of `rope_table` (null: the norm only).
+/// The result of row r goes to out + slot(r) * heads * 128 with slot(r) = (slot_mod > 0 ? pos[r] % slot_mod : r).  `rope` false: the norm only.
 void df2_norm_rope(const float* in, int in_stride, const float* gamma, const int32_t* pos, const float* rope_table, float* out, int slot_mod,
-                   int rows, int heads, float eps, void* stream);
+                   int rows, int heads, float eps, void* stream, int nrot_pairs = 64);
 
 /// out[slot(r)][c] = in[r][c], slot as above (the value half of the ring write).
 void df2_copy_rows(const float* in, float* out, const int32_t* pos, int slot_mod, int rows, int cols, void* stream);
@@ -84,12 +85,14 @@ void df2_q4_tile(const void* blocks, void* qs, void* dpl, int n_in, int64_t coun
 void df2_conv_rms_quant(const float* x, const float* dyn, int dyn_stride, const float* base, float* h, const float* gamma, float* xn, int rows, int H, int group,
                         float eps, void* xq, float* xd, void* stream);
 /// The block's q (q_heads x 128) and k (k_heads x 128) per row: RMS norm and rope with the table of the block's positions -> qo, ko (row-major).
+/// The rope rotates the head dim's first `nrot_pairs` pairs (64: the whole head, as today).
 void df2_norm_rope_qk(const float* q, const float* k, const float* gq, const float* gk, const float* table, float* qo, float* ko, int rows, int q_heads, int k_heads,
-                      float eps, void* stream);
+                      float eps, void* stream, int nrot_pairs = 64);
 /// The context update's write: K (norm + rope) and V of `rows` rows into the head-major rings at slot pos[r] % slots.  With `tag` (int64 per slot) the slot is
 /// stamped (*epoch << 32 | pos) and the attention (same tag / epoch) ignores a slot whose stamp is not the position it expects.
+/// The K rope rotates the head dim's first `nrot_pairs` pairs (64: the whole head, as today).
 void df2_kv_ring(const float* kin, const float* vin, const float* gk, const int32_t* pos, const float* table, float* kring, float* vring, int slots, int rows,
-                 int heads, float eps, void* stream, int64_t* tag = nullptr, const int32_t* epoch = nullptr);
+                 int heads, float eps, void* stream, int64_t* tag = nullptr, const int32_t* epoch = nullptr, int nrot_pairs = 64);
 
 /// Top-16 per row of logits [rows][n] (value-descending; ties to the lower index).  idx_map (optional) maps a column to a token id.
 /// scratch: rows * kDf2TopBlocks * 16 * 2 words.  Outputs val[rows][16] and tok[rows][16].  n <= 4096 * kDf2TopBlocks.
