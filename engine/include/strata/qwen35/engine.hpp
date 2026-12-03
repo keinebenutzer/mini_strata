@@ -7,7 +7,14 @@ namespace strata::qwen35 {
 
 /// The engine's command line (strata's own flag names where they mean the same thing: --native / --model,
 /// --max-context, --prefill / --chunk, --serve, --mtp N, --pool-workers, --tokens, --max-new, --no-token-graph; the
-/// family's own: --expert-vram, --expert-slots, --hybrid-rows, --cpu-threads).  Returns the process exit code.
+/// family's own: --expert-vram, --expert-slots, --hybrid-rows, --cpu-threads).
+/// Drafting: --mtp N runs the GGUF's own MTP block (N drafts, greedy requests only).  --draft dflash2 together with
+/// --draft-model PATH (a .df2p pack, terminal/tools/dflash2_pack_q36.py) replaces the MTP chain in the speculative
+/// step with the DFlash2 drafter: forward() captures the normed hidden after the pack's tap layers into a landing
+/// buffer, spec_step drafts the verify window from it (window width: --draft-conf P, clamped 0..1, default 0.35,
+/// cuts where the selector probabilities' product falls below P), and only committed rows reach the drafter's ring.
+/// --draft auto uses DFlash2 when --draft-model is given, the MTP otherwise; --draft-fallback mtp (the default)
+/// keeps the MTP drafts when the drafter cannot load.  Returns the process exit code.
 int run(int argc, char** argv);
 
 }  // namespace strata::qwen35
