@@ -33,6 +33,7 @@
 #include "strata/kernels/fused_gr.hpp"   // fused_gr_check, called early on an integrated gfx11 (kfd_quiet.hpp, LOAD)
 #endif
 #include "strata/core/page_cache_drop.hpp"
+#include "strata/core/gfx11_extra.hpp"
 #include "strata/core/gfx12_chunk.hpp"
 #include "strata/core/nv_chunk.hpp"
 #include "strata/core/nv_defaults.hpp"
@@ -76,6 +77,7 @@
 #include "strata/core/layout.hpp"
 #include "strata/core/session.hpp"
 #include "strata/core/weights.hpp"
+#include "strata/prefill/moe_fp4_tc.hpp"
 #include "strata/quant/nvfp4_recipe.hpp"
 #include "strata/kernels/gfx_arch.hpp"
 #include "strata/kernels/cpu/expert.hpp"
@@ -3810,17 +3812,18 @@ int main(int argc, char** argv) {
         }
         // `strata --families`: the GGUF architectures this build runs (setup asks before it installs one)
         if (std::strcmp(argv[i], "--families") == 0) {
-            std::string fams = "qwen4exp";
-#if defined(STRATA_HAVE_QWEN35)
-            fams += " qwen35moe";
-#endif
             // hy_v4_flash only where STRATA_HY4_FLASH_RUNS is defined (not STRATA_HAVE_HY4_FLASH): the NVIDIA (CUDA) builds with
             // -DSTRATA_BUILD_HY4_FLASH=ON define it (cmake/hy4_flash_gguf.cmake); the Metal option defines only HAVE.  This list is what
             // setup and `strata launch` take as "a model of this family can be downloaded and served".
-#if defined(STRATA_HY4_FLASH_RUNS)
-            fams += " hy_v4_flash";
+#if defined(STRATA_HY4_FLASH_RUNS) && defined(STRATA_HAVE_QWEN35)
+            std::printf("qwen4exp qwen35moe hy_v4_flash\n");
+#elif defined(STRATA_HY4_FLASH_RUNS)
+            std::printf("qwen4exp hy_v4_flash\n");
+#elif defined(STRATA_HAVE_QWEN35)
+            std::printf("qwen4exp qwen35moe\n");
+#else
+            std::printf("qwen4exp\n");
 #endif
-            std::printf("%s\n", fams.c_str());
             return 0;
         }
         // `strata --geometry`: the name of the model shape the kernels are compiled for (the geometry header's kGeometryName: flash_next for the default build);
@@ -3946,10 +3949,6 @@ int main(int argc, char** argv) {
         }
     }
     // Dispatch models with dedicated engines before entering the Flash-Next path.
-    // **THE FAMILY SWITCH.**  A Qwen3.6-35B-A3B file (GGUF architecture qwen35moe) and a hy4-flash file run on
-    // engine paths of their own (src/qwen35, src/hy4flash), decided here from the
-    // file's header before any of this engine's state exists; every other file goes on below exactly as before.
-    // Only the architecture string is read (the header of --native's shard).
     for (int i = 1; i + 1 < argc; ++i) {
         if (std::strcmp(argv[i], "--native") != 0 && std::strcmp(argv[i], "--model") != 0) continue;
         strata::ModelFamily family = strata::ModelFamily::Unknown;
@@ -5373,7 +5372,7 @@ int main(int argc, char** argv) {
                     }
                 }
                 if (any_nvfp4_exp) {
-                    (void) missing_input_scale;   // mini_strata: der fp4-Tensorcore-Pfad ist raus (moe_fp4_tc entfernt)
+                    strata::prefill::fp4_tc::set_model_has_input_scale(!missing_input_scale);
                 }
             }
         } catch (const std::exception& e) {

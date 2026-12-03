@@ -18,7 +18,6 @@
 #include "strata/artifact/model_family.hpp"
 #include "strata/core/geometry.hpp"
 
-#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <set>
@@ -153,11 +152,10 @@ inline LayerKind layer_kind(const ModelGeometry& g, int64_t layer) {
 }
 
 /// One tensor of the layout table: its name (a blk.N. suffix for a layer's, the full name for a global one) and
-/// its GGUF shape.  `optional` entries may be absent from the file.
+/// its GGUF shape.
 struct TensorWant {
     std::string name;
     std::vector<int64_t> shape;
-    bool optional = false;
 };
 
 /// Every tensor of layer `layer` (kind from `layer_kind`), by family.
@@ -244,9 +242,7 @@ inline std::vector<TensorWant> global_tensors(const ModelGeometry& g) {
 }
 
 /// Whether the family's table names every blk.* tensor its files carry (then an unnamed one is an error).
-inline bool layout_table_complete(const ModelGeometry& g) {
-    return g.family == strata::ModelFamily::Qwen35Moe;
-}
+inline bool layout_table_complete(const ModelGeometry& g) { return g.family == strata::ModelFamily::Qwen35Moe; }
 
 /// Checks the model `m` (all shards) against the layout table of `g`.  `checked` counts the tensors found.
 inline bool check_gguf_layout(const strata::GgufModel& m, const ModelGeometry& g, std::string& err,

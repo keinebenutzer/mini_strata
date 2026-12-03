@@ -28,6 +28,7 @@ void StrataFileReader::close() {
     file_size_ = 0;
     manifest_json_.clear();
     experts_.clear();
+    vram_load_order_.clear();
 }
 
 bool StrataFileReader::manifest_top_string(const char* key, std::string& out) const {
@@ -108,7 +109,7 @@ bool StrataFileReader::open(const std::string& path, std::string& err) {
         }
     }
 
-    // Load Section 3 expert directory (if present)
+    // Load Section 3 expert directory (and optional v1.1 vram_load_order priority table when section[3].flags & 1)
     if (hdr_.sections[3].byte_length > 0) {
         std::vector<uint8_t> s3;
         if (!read_section(3, s3, err)) {
@@ -139,9 +140,6 @@ bool StrataFileReader::open(const std::string& path, std::string& err) {
             experts_.resize(n);
             if (n) std::memcpy(experts_.data(), s3.data(), n * sizeof(StrataExpertEntry));
         }
-        const size_t n = s3.size() / sizeof(StrataExpertEntry);
-        experts_.resize(n);
-        std::memcpy(experts_.data(), s3.data(), s3.size());
     }
 
     return true;
