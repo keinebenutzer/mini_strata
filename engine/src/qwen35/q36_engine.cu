@@ -1388,7 +1388,7 @@ float* upload_f32(const strata::TensorInfo& t, const uint8_t* src) {
     return d;
 }
 
-bool load(const std::string& path, Model& m, std::string& err, bool want_mtp) {
+bool load(const std::string& path, Model& m, std::string& err, bool want_mtp, bool skip_mtp_block = false) {
     const auto t0 = Clock::now();
     m.file = std::make_shared<strata::GgufModel>(strata::GgufModel::open(path));
     const strata::GgufModel& gm = *m.file;
@@ -1457,9 +1457,11 @@ bool load(const std::string& path, Model& m, std::string& err, bool want_mtp) {
     auto L = [](int64_t l, const char* s) { return "blk." + std::to_string(l) + "." + s; };
     m.layers.resize((size_t) g.n_layers);
     // the MTP block whenever the file has one, with or without drafts (--mtp): the VRAM it takes is then the same
-    // either way, so the hybrid mode's slot tables - and with them the greedy text - do not depend on --mtp
+    // either way, so the hybrid mode's slot tables - and with them the greedy text - do not depend on --mtp.
+    // --no-mtp-block opts out: on a 4 GB card the block's ~0.9 GiB is what a DFlash2 drafter needs to fit at a
+    // long context.  It changes the slot tables, so the greedy text is NOT identical to a run that keeps the block.
     (void) want_mtp;
-    m.has_mtp = g.n_mtp_layers > 0;
+    m.has_mtp = g.n_mtp_layers > 0 && !skip_mtp_block;
     for (int64_t l = 0; l < g.n_layers + (m.has_mtp ? 1 : 0); ++l) {
         const bool is_mtp = l == g.n_layers;
         Layer& y = is_mtp ? m.mtp : m.layers[(size_t) l];
@@ -5559,6 +5561,7 @@ int strata::qwen35::run(int argc, char** argv) {
     std::string model, tokens, force, dump_full, emb_file, dump_profile, expert_profile;
     int peer_device = -1, peer_slots = 0, peer_reserve = 600;
     int ctx = 32768, chunk = 0, n_gen = 64, bench_pp = 0, bench_tg = 0, mtp_d = 0, cpu_threads = 0, hybrid_rows = 128;
+    bool no_mtp_block = false;   // --no-mtp-block: free the GGUF MTP block's VRAM for a solo DFlash2 drafter (4 GB cards)
     double expert_vram = -1.0;
     bool warm = true;
     int expert_slots = 0, batch = 0, draft_vocab = -1;
@@ -5589,6 +5592,7 @@ int strata::qwen35::run(int argc, char** argv) {
         else if (a == "--dump-full-logits") dump_full = next();
         else if (a == "--bench-pp") bench_pp = std::atoi(next().c_str());
         else if (a == "--bench-tg") bench_tg = std::atoi(next().c_str());
+        else if (a == "--no-mtp-block") no_mtp_block = true;
         else if (a == "--no-graph") graph = false;
         else if (a == "--no-warmup") warm = false;
         else if (a == "--mtp") {
@@ -5683,7 +5687,12 @@ int strata::qwen35::run(int argc, char** argv) {
     Model m;
     std::string err;
     try {
-        if (!load(model, m, err, mtp_d > 0)) { std::fprintf(stderr, "strata-q36: %s\n", err.c_str()); return 1; }
+        if (no_mtp_block && (mtp_d > 0 || (draft_fallback == "mtp"))) {
+            std::fprintf(stderr, "strata-q36: --no-mtp-block cannot be combined with --mtp N or --draft-fallback mtp "
+                                  "(the MTP drafts need the block)\n");
+            return 2;
+        }
+        if (!load(model, m, err, mtp_d > 0, no_mtp_block)) { std::fprintf(stderr, "strata-q36: %s\n", err.c_str()); return 1; }
     } catch (const std::exception& e) {
         std::fprintf(stderr, "strata-q36: %s\n", e.what());
         return 1;

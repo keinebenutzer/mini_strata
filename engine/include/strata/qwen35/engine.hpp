@@ -14,7 +14,10 @@ namespace strata::qwen35 {
 /// buffer, spec_step drafts the verify window from it (window width: --draft-conf P, clamped 0..1, default 0.35,
 /// cuts where the selector probabilities' product falls below P), and only committed rows reach the drafter's ring.
 /// --draft auto uses DFlash2 when --draft-model is given, the MTP otherwise; --draft-fallback mtp (the default)
-/// keeps the MTP drafts when the drafter cannot load.  Returns the process exit code.
+/// keeps the MTP drafts when the drafter cannot load.  --no-mtp-block does not load the GGUF's MTP block at all
+/// (its ~0.9 GiB of VRAM then goes to a solo DFlash2 drafter, which is what a 4 GB card needs at long context);
+/// it cannot be combined with --mtp N or --draft-fallback mtp, and it changes the hybrid slot tables, so the greedy
+/// text is not identical to a run that keeps the block.  Returns the process exit code.
 int run(int argc, char** argv);
 
 }  // namespace strata::qwen35
