@@ -1,7 +1,7 @@
 # Mini-Strata — Strata auf 4-GB-Grafikkarten
 
 Ein Fork von [Strata](https://github.com/Niko1221/Strata) (MIT), geschnitten auf
-**v0.2.21 (Engine 0.1.67)**, für Rechner mit kleiner VRAM-Karte und viel Arbeitsspeicher:
+**v0.2.24 (Engine 0.1.72)**, für Rechner mit kleiner VRAM-Karte und viel Arbeitsspeicher:
 ein 35-Milliarden-MoE-Modell läuft lokal auf einer 4-GB-Grafikkarte.
 
 ## Was hier anders ist
@@ -33,7 +33,24 @@ Die Experten liegen komplett im Arbeitsspeicher; die Karte hält Dichte
 (Embeddings, Attention, Output) und die Puffer. Entscheidend ist daher **freier RAM
 (ab ~16 GB) und RAM-Bandbreite**, nicht VRAM.
 
-## KV-Modus turbo3 (neu)
+## Der Drafter: DFlash2 statt MTP (neu auf 0.2.24)
+
+Der q36-Pfad kennt zwei Draft-Wege. Standard bleibt die MTP-Kette (`--mtp 2`);
+seit dem Port von `agent/hermes-dflash2-q36` zieht der q36-Ebenenloop an den
+Blöcken 2, 7, 12, 17, 23, 28, 33, 38 die hidden-Zustände aus dem Modell und
+gibt sie an einen DFlash2-Drafter (`--draft dflash2 --draft-model <pfad>.df2p
+--draft-conf 0.35`), der das Verify-Fenster aus den Taps baut. Das Pack-Werkzeug
+`terminal/tools/dflash2_pack_q36.py` wandelt einen llama.cpp-DFlash-GGUF in das
+DF2P-Format; `--q4_0` erzeugt die kleine Fassung (296 MB), die auf eine 4-GB-Karte
+passt (die Q8-Fassung mit 647 MB passt nicht). `--no-mtp-block` gibt das
+MTP-Block-VRAM für einen Solo-Drafter frei.
+
+Gemessen (A4000 16 GB, sm_86, Build `build-df2`, IQ2_XXS.mq8, 128 Tokens,
+greedy): **MTP2 187,3 Token/s gegen DFlash2 243,0 Token/s (+30 %)**. Auf klapp
+(4 GB) ist der Lauf mit `--kv turbo3 --draft dflash2` noch nicht nachgemessen.
+
+## KV-Modus turbo3 auf dem q36-Pfad
+
 
 Der q36-Pfad kennt neben q4_0 jetzt ein 3-Bit-uniformes KV-Format, wählbar beim
 Engine-Start mit `--kv turbo3` (8 Stufen, 14 Byte pro 32-Block, 448 Byte pro Zelle).
@@ -105,7 +122,7 @@ LD_LIBRARY_PATH=<libdir> ./build/strata --serve \
   --cpu-threads 7 --expert-vram 0.3 --hybrid-rows 64
 ```
 
-(`--prefill auto` = 512 OOMt auf 4-GB-Karten mit Engine 0.1.67:
+(`--prefill auto` = 512 OOMt auf 4-GB-Karten (Engine 0.1.67 wie 0.1.72 gemessen:
 „not enough VRAM for the hybrid experts' buffers and slots"; 256 ist das
 gemessene Rezept — die setup-Routine setzt es auf Karten bis 6,5 GB selbst.)
 
@@ -146,7 +163,7 @@ erwartete Stelle kopieren.
 
 ## Stand halten
 
-Der Fork steht auf `v0.2.21`. Für ein Update: Upstream-Zweig aktualisieren,
+Der Fork steht auf `v0.2.24` (Engine 0.1.72, Ast `agent/hermes-mini-0224-df2`). Für ein Update: Upstream-Zweig aktualisieren,
 dann die Fork-Stellen nachtragen — `STRATA_D_FMTS` in
 `engine/src/kernels/cuda/iq_kernels.cu` (Typ-Liste, beide `#ifdef`-Zweige), die
 Handoff-Zeile (`hand_host`) in `engine/src/program/generate.cpp` falls Upstream die
