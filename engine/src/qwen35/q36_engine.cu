@@ -39,6 +39,10 @@
 #include "strata/qwen35/sampling.hpp"
 #include "strata/qwen35/expert_info.hpp"
 #include "strata/qwen35/hybrid_fit.hpp"
+#include "strata/spec/window_rule.hpp"   // the verify window a drafted round gets (the draft probabilities' product rule)
+#ifdef STRATA_HAVE_DFLASH2
+#include "strata/core/dflash2.hpp"   // --draft dflash2: the DFlash2 drafter (taps captured in forward(), drafts in spec_step())
+#endif
 #include "q36_kernels.cuh"
 #if defined(STRATA_Q36_CPU_POOL)
 #include "strata/kernels/cpu/native_expert.hpp"
@@ -1680,6 +1684,28 @@ struct Engine {
     __half* x16 = nullptr;
     bool use_graph = true;
     int mtp_d = 0;   // MTP drafts per speculative step (0: none; greedy requests only)
+    int last_offered = 0;   // the drafts spec_step() actually put into the window (the offered / accepted counts read this)
+    bool df2_on = false;    // a bound DFlash2 drafter drafts the rounds (enable_df2(); always false without STRATA_HAVE_DFLASH2)
+    /// the widest window's draft count this engine's spec path can fill (DFlash2: its 7, else the MTP's)
+    int draft_cap() const { return df2_on ? 7 : mtp_d; }
+#ifdef STRATA_HAVE_DFLASH2
+    // ---- DFlash2 (--draft dflash2 --draft-model PATH, W3).  forward() copies the normed hidden its layer loop hands
+    // to `hout` after each of the pack's tap layers (the state a Flash-Next verifier's gather_taps would leave) into
+    // the landing zone tap_df2, row layout [tmax][n_taps][n_embd]; the decode / verify graphs capture those copies,
+    // so a round's taps land without a host round-trip.  spec_step_df2() drafts the window from them and, after the
+    // commit, hands the committed rows' taps to the drafter (draft() feeds its ring itself; a rejected row never
+    // reaches it).  The prompt feeds its last 2047 positions through context() chunk by chunk (the ring holds 2064).
+    strata::core::Dflash2Drafter df2;
+    float* tap_df2 = nullptr;   // [tmax][tap_row] landing zone, allocated by enable_df2() before the first forward()
+    int tap_row = 0;            // floats per row: n_taps * n_embd
+    double df2_conf = 0.35;     // --draft-conf P: the window ends where the draft probabilities' product falls below P
+    bool df2_have_draft = false;   // the last draft() round's picks are staged in df2_dd / df2_pp
+    int32_t df2_dd[7] = {};     // the staged drafts (Dflash2Drafter::kDrafts)
+    float df2_pp[7] = {};       // ... and their probabilities
+    int64_t df2_last_fed_pos = -1;   // the last committed row whose taps reached the ring, and which landing row holds them
+    int df2_last_tap_row = 0;
+    std::map<int, int> df2_tap_idx;   // target layer -> tap slot (the pack's tap_layers(), 0-based)
+#endif
 
     // ---- sessions: the conversation states.  One for a single-request engine; --batch N keeps N, each with its own
     // recurrent state and KV cache, so N requests run at once: their rows share one decode window (forward_rows).  The
@@ -2275,7 +2301,81 @@ struct Engine {
         s0.ckpts.clear();
         s0.ckpt_next = 0;
         s0.ckpt_last_k = -1;
+#ifdef STRATA_HAVE_DFLASH2
+        if (df2_on) {   // a new sequence: the drafter's ring starts over with this engine's rows
+            df2.reset();
+            df2_have_draft = false;
+            df2_last_fed_pos = -1;
+            df2_last_tap_row = 0;
+        }
+#endif
     }
+
+#ifdef STRATA_HAVE_DFLASH2
+    /// --draft dflash2 --draft-model PATH: read the DF2P pack (terminal/tools/dflash2_pack_q36.py) to the GPU, allocate
+    /// the tap landing zone, bind the target's embedding rows (iq_embed_rows over m->embd, the same rows forward()
+    /// embeds with) and its whole output head as raw rows (the pack's selector codebooks span the full vocabulary, so
+    /// the draft head runs over token ids 0 .. n_vocab - 1 with no pruned copy), and capture the eight round graphs on
+    /// the landing zone.  Call after init() and before the first forward() (the decode / verify graphs must capture
+    /// the tap copies).  The drafter's VRAM (pack + rings, ~0.8 GiB) plus the landing zone come out of the expert
+    /// room the chunk rule measured — enable it before place_experts() re-reads the free memory.
+    bool enable_df2(const std::string& pack, int device, double conf, std::string& err) {
+        if (!df2.load(pack, device, err)) return false;
+        const int N = (int) m->g.n_embd;
+        if (df2.n_embd() != N) {
+            err = "dflash2: the pack's hidden is " + std::to_string(df2.n_embd()) + ", the target's is " + std::to_string(N);
+            return false;
+        }
+        for (int l : df2.tap_layers())
+            if (l < 0 || l >= (int) m->layers.size()) {
+                err = "dflash2: tap layer " + std::to_string(l) + " is outside the target's " +
+                      std::to_string(m->layers.size()) + " layers";
+                return false;
+            }
+        if (m->head.type < 0 || m->head.n_out != (int) m->g.n_vocab) {
+            err = "dflash2: the drafter needs the full output head (rows = vocab)";
+            return false;
+        }
+        tap_row = df2.n_taps() * N;
+        CK(cudaMalloc((void**) &tap_df2, (size_t) tmax * (size_t) tap_row * 4));
+        CK(cudaMemset(tap_df2, 0, (size_t) tmax * (size_t) tap_row * 4));
+        for (int i = 0; i < df2.n_taps(); ++i) df2_tap_idx[df2.tap_layers()[i]] = i;
+        const Model* mm = m;
+        const int nrow = N;
+        auto embed = [mm, nrow](const int32_t* toks, int n, float* out, cudaStream_t cs) {
+            K::iq_embed_rows(mm->embd_type, mm->embd, mm->embd_row, toks, n, nrow, out, cs);
+        };
+        std::vector<int32_t> vocab((size_t) m->g.n_vocab);
+        for (int64_t i = 0; i < m->g.n_vocab; ++i) vocab[(size_t) i] = (int32_t) i;
+        if (!df2.bind_raw(std::move(embed), m->head.d, m->head.type, m->g.n_vocab, vocab, err)) return false;
+        if (!df2.prepare(tap_df2, err)) return false;
+        df2_conf = conf;
+        df2_on = true;
+        std::string taps;
+        for (int l : df2.tap_layers()) taps += (taps.empty() ? "" : ",") + std::to_string(l);
+        std::fprintf(stderr, "strata-q36: DFlash2 drafter bound: %d taps [%s], hidden %d, %.0f MiB drafter VRAM + %.1f "
+                     "MiB taps landing [%d rows], head over %lld vocab rows, draft-conf %.2f\n",
+                     df2.n_taps(), taps.c_str(), N, (double) df2.vram_bytes() / 1048576.0,
+                     (double) tmax * tap_row * 4 / 1048576.0, tmax, (long long) m->g.n_vocab, df2_conf);
+        return true;
+    }
+
+    /// Committed rows [pos0, pos0 + n): note their tokens (the drafter's lineage history), then push their taps
+    /// (landing rows tap_off .. tap_off + n - 1) into its ring.  context() is synchronous on the drafter's stream:
+    /// the next forward() rewrites the landing zone, so the rows must be consumed before this returns.
+    void df2_commit_rows(const int32_t* toks, int n, int64_t pos0, int tap_off) {
+        df2.note_rows(toks, n, pos0);
+        std::string derr;
+        if (!df2.context(tap_df2 + (size_t) tap_off * (size_t) tap_row, n, pos0, derr)) {
+            std::fprintf(stderr, "strata-q36: dflash2 context: %s (drafter off)\n", derr.c_str());
+            df2_on = false;
+            df2_have_draft = false;
+            return;
+        }
+        df2_last_fed_pos = pos0 + n - 1;
+        df2_last_tap_row = tap_off + n - 1;
+    }
+#endif
 
     /// The newest GDN checkpoint of session ss at or below `l` (its position), or -1.
     int64_t ckpt_at_or_below(const Sess& ss, size_t l) const {
@@ -3040,6 +3140,15 @@ struct Engine {
             const bool last = l + 1 == m->layers.size();
             layer(m->layers[l], l, T, p0, pos0, graph_mode, verify, last ? m->out_norm : m->layers[l + 1].attn_norm,
                   last ? hmain : h);
+#ifdef STRATA_HAVE_DFLASH2
+            if (df2_on) {   // the drafter reads the normed hidden after its tap layers: exactly the state layer()
+                const auto tap = df2_tap_idx.find((int) l);   // just wrote to hout (residual added, next norm applied),
+                if (tap != df2_tap_idx.end())                 // staged row-major so one strided copy takes every row
+                    CK(cudaMemcpy2DAsync(tap_df2 + (size_t) tap->second * (size_t) N, (size_t) tap_row * 4,
+                                         last ? hmain : h, (size_t) N * 4, (size_t) N * 4, T, cudaMemcpyDeviceToDevice,
+                                         st));
+            }
+#endif
         }
         if (heads > 0) head_rows(hmain + (size_t) (T - heads) * N, heads, logits, pick);
     }
@@ -3714,6 +3823,12 @@ struct Engine {
             pos += 1;
             after_rows(1);
             ckpt_maybe();   // (a decode step crossed a multiple of the checkpoint interval)
+#ifdef STRATA_HAVE_DFLASH2
+            if (df2_on) {   // the committed row's taps are in landing row 0: note and feed them (the drafter reads
+                CK(cudaStreamSynchronize(st));   // them on its own stream, so the graph must be done first
+                df2_commit_rows(toks, 1, pos - 1, 0);
+            }
+#endif
             on_chunk(1);
             return 1;
         }
@@ -3738,6 +3853,15 @@ struct Engine {
             pos += T;
             CK(cudaStreamSynchronize(st));
             ckpt_maybe();   // (a prompt chunk crossed a multiple of the checkpoint interval)
+#ifdef STRATA_HAVE_DFLASH2
+            if (df2_on) {   // the drafter's first window is the prompt's last 2047 positions: feed the chunk rows
+                const int64_t feed_from = std::max<int64_t>(0, n - 2047);   // inside it (the ring holds 2064 slots;
+                const int64_t f0 = std::max(pos - (int64_t) T, feed_from);  // rows below it would be overwritten)
+                if (pos > f0)
+                    df2_commit_rows(toks + i + (f0 - (pos - (int64_t) T)), (int) (pos - f0), f0,
+                                    (int) (f0 - (pos - (int64_t) T)));
+            }
+#endif
             mtab_now = nullptr;
             map_on = false;
             if (!on_chunk(i + T)) {
@@ -3950,6 +4074,97 @@ struct Engine {
     /// the MTP seed rows of a prompt chunk: a buffer the block's own forward does not use (`moe_out`, [tmax][N])
     float* mtp_seed() { return moe_out; }
 
+#ifdef STRATA_HAVE_DFLASH2
+    /// One speculative step drafted by DFlash2 (greedy): the window's drafts are the last round's picks (staged in
+    /// df2_dd); for the first round after the prompt, draft() runs once more over the prompt's last fed row (feeding a
+    /// ring row twice is idempotent: same slot, same bytes) with the new x as the block's anchor.  The window
+    /// [x, d1 .. dD] runs through the main model (graph gv[T]); its width comes from spec::choose_window with the
+    /// --draft-conf product rule over the selector's probabilities.  After the commit the drafter notes the committed
+    /// rows and drafts the next round from their taps — draft() feeds them into its ring itself, so nothing is fed
+    /// twice and a rejected row never reaches it.  Returns the accepted count a (row a's pick continues).
+    int spec_step_df2(int x_tok, int D_want, std::vector<int32_t>& drafts, int32_t* picks,
+                      const std::atomic<bool>* cancel) {
+        const int N = (int) m->g.n_embd;
+        const int64_t p = pos;
+        std::string derr;
+        if (!df2_have_draft) {   // the first drafted round after the prompt (or after plain decode rows)
+            if (df2_last_fed_pos < 0) {   // nothing to draft from yet: a plain single-token step, the drafter stays armed
+                process(&x_tok, 1, [](int64_t) {});
+                picks[0] = greedy();
+                drafts.clear();
+                last_offered = 0;
+                return 0;
+            }
+            if (df2_last_tap_row != 0) {   // the round graphs are captured on landing row 0: re-stage the row there
+                CK(cudaMemcpyAsync(tap_df2, tap_df2 + (size_t) df2_last_tap_row * (size_t) tap_row,
+                                   (size_t) tap_row * 4, cudaMemcpyDeviceToDevice, st));
+                CK(cudaStreamSynchronize(st));
+            }
+            if (!df2.draft(tap_df2, 1, df2_last_fed_pos, x_tok, df2_dd, df2_pp, derr)) {
+                std::fprintf(stderr, "strata-q36: dflash2 draft: %s (drafter off)\n", derr.c_str());
+                df2_on = false;
+                df2_have_draft = false;
+                drafts.clear();
+                last_offered = 0;
+                process(&x_tok, 1, [](int64_t) {});
+                picks[0] = greedy();
+                return 0;
+            }
+            df2_have_draft = true;
+        }
+        // the window: as wide as the context and the verify graphs allow, cut where the drafts' product falls below P
+        int cap = std::min({kVerify, (int) std::min<int64_t>(8, ctx - p), D_want + 1});
+        cap = std::max(1, cap);
+        strata::spec::WindowRuleIn win;
+        win.use_mtp = m->has_mtp && mtp_d > 0;   // the MTP beside it is only a fallback: its rules stay off
+        win.draft_on = true;
+        win.df2_active = true;
+        win.draft_conf = df2_conf;
+        win.dprob = df2_pp;
+        win.cap = cap;
+        win.start = cap;
+        const int T = std::clamp(strata::spec::choose_window(win), 1, cap);
+        const int D = T - 1;
+        drafts.assign((size_t) D, 0);
+        for (int d = 0; d < D; ++d) drafts[(size_t) d] = df2_dd[(size_t) d];
+        last_offered = D;
+        // the verify window [x, d1 .. dD] at positions p .. p + D
+        hpin[16] = x_tok;
+        for (int d = 0; d < D; ++d) hpin[17 + d] = drafts[(size_t) d];
+        hpin[1] = (int32_t) p;
+        CK(cudaMemcpyAsync(tok, hpin + 16, (size_t) T * 4, cudaMemcpyHostToDevice, st));
+        CK(cudaMemcpyAsync(pos0, hpin + 1, 4, cudaMemcpyHostToDevice, st));
+        rows_deferred = true;
+        graph_run(gs().gv[T], [&] { forward(T, p, T, use_graph, true); });
+        rows_deferred = false;
+        CK(cudaMemcpyAsync(hpin + 2, pick, (size_t) T * 4, cudaMemcpyHostToDevice, st));
+        CK(cudaStreamSynchronize(st));
+        int a = 0;
+        while (a < D && hpin[2 + a] == drafts[(size_t) a]) ++a;
+        if (cancel != nullptr && cancel->load()) a = 0;
+        for (int i = 0; i <= a; ++i) picks[i] = hpin[2 + i];
+        commit(a + 1);
+        // the window's first a + 1 tokens are in the session now (picks[a] is the next x, not yet one): note them,
+        // then let the drafter take their taps (landing rows 0 .. a) and draft the next round from picks[a]
+        df2.note_rows(hpin + 16, a + 1, p);
+        CK(cudaStreamSynchronize(st));   // the taps the verify window wrote into the landing zone are final
+        if (!df2.draft(tap_df2, a + 1, p, picks[a], df2_dd, df2_pp, derr)) {
+            std::fprintf(stderr, "strata-q36: dflash2 draft: %s (drafter off)\n", derr.c_str());
+            df2_on = false;
+            df2_have_draft = false;
+        } else {
+            df2_have_draft = true;
+            df2_last_fed_pos = p + a;   // draft() fed rows [p, p + a] into the ring
+            df2_last_tap_row = a;
+        }
+        CK(cudaMemcpyAsync(hlast, hmain + (size_t) a * N, (size_t) N * 4, cudaMemcpyDeviceToDevice, st));
+        pos = p + a + 1;
+        after_rows(a + 1);
+        ckpt_maybe();   // (a speculative step crossed a multiple of the checkpoint interval)
+        return a;
+    }
+#endif
+
     /// One speculative step with D MTP drafts (greedy): `x` is the next token (decided, not processed); `fix` the
     /// tokens of the rows the block must redo first (the drafts the last window accepted, seeded by hmain rows
     /// 0 .. fix.size() - 1 of that window).  Drafts d1 .. dD, then the window [x, d1 .. dD] through the main model;
@@ -3960,6 +4175,9 @@ struct Engine {
     int spec_step(int x_tok, const std::vector<int32_t>& fix, int D, std::vector<int32_t>& drafts, int32_t* picks,
                   const std::atomic<bool>* cancel = nullptr) {
         const int N = (int) m->g.n_embd;
+#ifdef STRATA_HAVE_DFLASH2
+        if (df2_on) return spec_step_df2(x_tok, D, drafts, picks, cancel);
+#endif
         if (main_hybrid) D = std::min<int>(D, (int) (kRebalanceEvery - pos % kRebalanceEvery) - 1);
         const int T0 = (int) fix.size() + 1;   // the redo rows and the row of x
         CK(cudaStreamSynchronize(st));
@@ -3976,6 +4194,7 @@ struct Engine {
         CK(cudaMemcpyAsync(seeds + fix.size() * (size_t) N, hlast, (size_t) N * 4, cudaMemcpyDeviceToDevice, st));
         forward_mtp(T0, pos - (int64_t) fix.size(), seeds, D > 0, false);
         drafts.assign((size_t) D, 0);
+        last_offered = D;
         if (D > 0) {
             CK(cudaMemcpyAsync(hpin + 2, pick_m, 4, cudaMemcpyDeviceToHost, st));
             CK(cudaStreamSynchronize(st));
@@ -4035,10 +4254,10 @@ struct Engine {
         reset();
         if (tmax > kGemmT + 1 && ctx > kGemmT + 1) process(toks.data(), kGemmT + 1, [](int64_t) {});   // the smallest GEMM chunk too
         process(&filler, 1, [](int64_t) {});
-        if (mtp_d > 0) {
+        if (mtp_d > 0 || df2_on) {
             std::vector<int32_t> fix, drafts;
             int32_t picks[16];
-            spec_step(filler, fix, mtp_d, drafts, picks);
+            spec_step(filler, fix, draft_cap(), drafts, picks);
         }
         CK(cudaStreamSynchronize(st));
         warming = false;
@@ -5178,7 +5397,7 @@ struct Serve {
         // text); sampled ones, and requests beside others, one token at a time
         // (STRATA_Q36_MTP_SAMPLED=1: opt-in toggle allowing sampled requests to utilize MTP speculative drafting)
         static const bool mtp_sampled = std::getenv("STRATA_Q36_MTP_SAMPLED") != nullptr && std::string(std::getenv("STRATA_Q36_MTP_SAMPLED")) != "0";
-        const bool spec = E.mtp_d > 0 && (!smp.needs_logits() || mtp_sampled) && !adm;
+        const bool spec = (E.mtp_d > 0 || E.df2_on) && (!smp.needs_logits() || mtp_sampled) && !adm;
         std::vector<int32_t> fix, drafts;
         int32_t picks[16];
         int nx = smp.needs_logits() ? -1 : E.greedy();
@@ -5235,9 +5454,9 @@ struct Serve {
             };
             if (!emit(nx)) break;
             if (n_active > 0) window();
-            if (spec && n_active == 0 && E.pos + E.mtp_d + 1 <= E.ctx) {
-                const int a = E.spec_step(nx, fix, E.mtp_d, drafts, picks, &stop);
-                offered += E.mtp_d;
+            if (spec && n_active == 0 && E.pos + E.draft_cap() + 1 <= E.ctx) {
+                const int a = E.spec_step(nx, fix, E.draft_cap(), drafts, picks, &stop);
+                offered += E.last_offered;
                 accepted += a;
                 // the state now holds x and every accepted draft, whether or not the answer ends inside them (an end of
                 // answer, max_new): the held tokens say so, so a later request that continues this conversation matches them
@@ -5343,6 +5562,8 @@ int strata::qwen35::run(int argc, char** argv) {
     double expert_vram = -1.0;
     bool warm = true;
     int expert_slots = 0, batch = 0, draft_vocab = -1;
+    std::string draft_rule = "mtp", draft_model, draft_fallback = "mtp";   // --draft dflash2|mtp|auto + --draft-model / --draft-conf / --draft-fallback
+    double draft_conf = 0.35;   // --draft-conf P (clamped 0..1): the DFlash2 window ends where the draft probabilities' product falls below P
     bool serve_mode = false, graph = true, vision = false, batch_mtp = false;
     int kv_mode = KV_FP32;   // --kv: fp32 (the default), fp16, fp8 (int8) or fp4 (q4_0, rotated)
     for (int i = 1; i < argc; ++i) {
@@ -5378,6 +5599,10 @@ int strata::qwen35::run(int argc, char** argv) {
                                       "drafts)\n", v.c_str());
         }
         else if (a == "--draft-vocab") draft_vocab = std::atoi(next().c_str());   // the MTP drafts pick among the first N token ids
+        else if (a == "--draft") draft_rule = next();                             // dflash2 | mtp | auto (auto: dflash2 when --draft-model is given)
+        else if (a == "--draft-model") draft_model = next();                      // the DFlash2 pack (terminal/tools/dflash2_pack_q36.py)
+        else if (a == "--draft-conf") draft_conf = std::clamp(std::atof(next().c_str()), 0.0, 1.0);   // the window's product threshold
+        else if (a == "--draft-fallback") draft_fallback = next();                // mtp: keep the MTP drafts when the drafter cannot load
         else if (a == "--vision") vision = true;                                  // pictures (GENI): the encoder is strata-vision's
         else if (a == "--batch" || a == "--slots") batch = std::atoi(next().c_str());   // sessions decoding together
         else if (a == "--batch-mtp") batch_mtp = true;                                  // ... each verifying an MTP proposal
@@ -5520,6 +5745,31 @@ int strata::qwen35::run(int argc, char** argv) {
                          fr / 1073741824.0, fr_raw / 1073741824.0, packed / 1073741824.0, experts / 1073741824.0, chunk);
     }
     E.init(m, ctx, chunk, batch, vision);
+    // --draft dflash2 --draft-model PATH: bind the drafter before place_experts(), so the placement sees the room it
+    // takes (pack + rings + taps landing, ~0.8 GiB) and gives back packed decode copies or goes hybrid around it.
+    // (The chunk rule above measured before it — sizing the chunk rule for the drafter is a follow-up.)
+    if (draft_rule == "dflash2" || draft_rule == "auto") {
+        if (!draft_model.empty()) {
+            std::string derr;
+            if (!E.enable_df2(draft_model, 0, draft_conf, derr)) {
+                if (draft_rule == "dflash2" && draft_fallback == "mtp")
+                    std::fprintf(stderr, "strata-q36: --draft dflash2: %s -- falling back to the MTP drafts "
+                                 "(--draft-fallback mtp)\n", derr.c_str());
+                else if (draft_rule == "dflash2") {
+                    std::fprintf(stderr, "strata-q36: %s\n", derr.c_str());
+                    return 1;
+                } else
+                    std::fprintf(stderr, "strata-q36: --draft auto: DFlash2 stays off (%s)\n", derr.c_str());
+            }
+        } else if (draft_rule == "dflash2") {
+            std::fprintf(stderr, "strata-q36: --draft dflash2 needs --draft-model PATH (the .df2p pack)\n");
+            return 2;
+        }
+    } else if (!draft_model.empty() && draft_rule != "mtp") {
+        std::fprintf(stderr, "strata-q36: --draft %s is not a draft rule of this engine (dflash2 | mtp | auto)\n",
+                     draft_rule.c_str());
+        return 2;
+    }
     if (!place_experts(m, E, expert_vram, cpu_threads, hybrid_rows, expert_slots, err)) {
         std::fprintf(stderr, "strata-q36: %s\n", err.c_str());
         return 1;
@@ -5611,7 +5861,7 @@ int strata::qwen35::run(int argc, char** argv) {
     E.process(prompt.data(), (int64_t) prompt.size(), [](int64_t) {});
     const double pp_ms = ms_since(t0);
     const auto t1 = Clock::now();
-    if (E.mtp_d > 0 && forced.empty() && !ff) {
+    if ((E.mtp_d > 0 || E.df2_on) && forced.empty() && !ff) {
         long long offered = 0, accepted = 0;
         std::vector<int32_t> fix, drafts;
         int32_t picks[16];
@@ -5619,8 +5869,8 @@ int strata::qwen35::run(int argc, char** argv) {
         while ((int) gen.size() < n_gen) {
             gen.push_back(nx);
             if ((int) gen.size() >= n_gen) break;
-            const int a = E.spec_step(nx, fix, E.mtp_d, drafts, picks);
-            offered += E.mtp_d;
+            const int a = E.spec_step(nx, fix, E.draft_cap(), drafts, picks);
+            offered += E.last_offered;
             accepted += a;
             fix.assign(drafts.begin(), drafts.begin() + a);
             for (int i = 0; i < a && (int) gen.size() < n_gen; ++i) gen.push_back(drafts[(size_t) i]);
@@ -5630,9 +5880,9 @@ int strata::qwen35::run(int argc, char** argv) {
         std::printf("gen:");
         for (int t : gen) std::printf(" %d", t);
         std::printf("\n");
-        std::fprintf(stderr, "strata-q36: prompt %zu tokens in %.1f ms, %zu generated in %.1f ms (%.1f tok/s), MTP %d drafts: "
+        std::fprintf(stderr, "strata-q36: prompt %zu tokens in %.1f ms, %zu generated in %.1f ms (%.1f tok/s), %s %d drafts: "
                      "%lld of %lld accepted (%.0f%%)\n", prompt.size(), pp_ms, gen.size(), ms_since(t1),
-                     gen.size() / (ms_since(t1) / 1000.0), E.mtp_d, accepted, offered,
+                     gen.size() / (ms_since(t1) / 1000.0), E.df2_on ? "DFlash2" : "MTP", E.draft_cap(), accepted, offered,
                      offered ? 100.0 * accepted / offered : 0.0);
         return 0;
     }
