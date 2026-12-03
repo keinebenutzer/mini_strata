@@ -44,18 +44,27 @@ struct Value {
     bool b = false;
     double n = 0.0;
     std::string s;
+    std::string k;                        // set on members of an object (the key)
     std::vector<Value> a;
-    std::vector<std::pair<std::string, Value>> o;
+    std::vector<Value> o;                 // object members; vector<Value> (not pair) so the
+                                          // recursive type stays legal for clang (P0448)
 
-    const Value* get(const std::string& key) const {
-        if (type != Object) return nullptr;
-        for (const auto& kv : o) if (kv.first == key) return &kv.second;
-        return nullptr;
-    }
-    double num_or(const std::string& key, double d) const { const Value* v = get(key); return v && v->type == Number ? v->n : d; }
-    bool bool_or(const std::string& key, bool d) const { const Value* v = get(key); return v && v->type == Bool ? v->b : d; }
-    std::string str_or(const std::string& key, const std::string& d) const { const Value* v = get(key); return v && v->type == String ? v->s : d; }
+    // defined after Value is complete: clang instantiates member bodies at class scope
+    // where a recursive element type is still incomplete.
+    const Value* get(const std::string& key) const;
+    double num_or(const std::string& key, double d) const;
+    bool bool_or(const std::string& key, bool d) const;
+    std::string str_or(const std::string& key, const std::string& d) const;
 };
+
+inline const Value* Value::get(const std::string& key) const {
+    if (type != Object) return nullptr;
+    for (const auto& m : o) if (m.k == key) return &m;
+    return nullptr;
+}
+inline double Value::num_or(const std::string& key, double d) const { const Value* v = get(key); return v && v->type == Number ? v->n : d; }
+inline bool Value::bool_or(const std::string& key, bool d) const { const Value* v = get(key); return v && v->type == Bool ? v->b : d; }
+inline std::string Value::str_or(const std::string& key, const std::string& d) const { const Value* v = get(key); return v && v->type == String ? v->s : d; }
 
 class Parser {
 public:
@@ -132,7 +141,8 @@ private:
                 ++p_;
                 Value child;
                 if (!value(child, depth + 1)) return false;
-                v.o.emplace_back(std::move(k), std::move(child));
+                child.k = std::move(k);
+                v.o.push_back(std::move(child));
                 ws();
                 if (p_ < t_.size() && t_[p_] == ',') { ++p_; continue; }
                 if (p_ < t_.size() && t_[p_] == '}') { ++p_; return true; }
