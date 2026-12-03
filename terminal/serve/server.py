@@ -4568,6 +4568,12 @@ class Service:
                         return True
                 else:
                     return True
+            # DFlash2 drafts greedy rounds exactly like the MTP does (q36's GREEDY_FOR_DRAFTS gate):
+            # a serve started with --draft dflash2 must keep no-sampling requests greedy.
+            if "--draft" in args:
+                idx = args.index("--draft")
+                if idx + 1 < len(args) and str(args[idx + 1]).lower() in ("dflash2", "auto"):
+                    return True
         info = getattr(self.engine, "info", None)
         if isinstance(info, dict) and info.get("has_mtp"):
             return True
