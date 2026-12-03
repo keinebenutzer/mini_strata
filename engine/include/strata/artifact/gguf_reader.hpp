@@ -776,6 +776,73 @@ inline std::string check_architecture_qwen35moe(const GgufFile& g) {
     return {};
 }
 
+/// Require the metadata keys used to construct the hy4-flash geometry.
+inline std::string check_architecture_hy4_flash(const GgufFile& g) {
+    static const char* const nums[] = {
+        "hy_v4_flash.block_count", "hy_v4_flash.embedding_length", "hy_v4_flash.attention.head_count_kv",
+        "hy_v4_flash.leading_dense_block_count", "hy_v4_flash.expert_count", "hy_v4_flash.expert_used_count",
+        "hy_v4_flash.expert_latent_length", "hy_v4_flash.expert_feed_forward_length",
+        "hy_v4_flash.expert_shared_count", "hy_v4_flash.expert_gating_func",
+        "hy_v4_flash.rope.dimension_count", "hy_v4_flash.nextn_predict_layers",
+        "hy_v4_flash.embedding_length_per_layer_input", "hy_v4_flash.ple.ngram_size",
+        "hy_v4_flash.ple.heads_per_ngram",
+    };
+    for (const char* k : nums) {
+        const MetaValue* v = g.get(k);
+        if (!v) return std::string("missing ") + k;
+        if (!v->is_num()) return std::string(k) + " is not a number";
+    }
+    // Read the full per-layer arrays. The metadata preview retains only the first 64 elements.
+    static const char* const arrays[] = {
+        "hy_v4_flash.attention.head_count", "hy_v4_flash.attention.sliding_window_pattern",
+        "hy_v4_flash.attention.indexer.types", "hy_v4_flash.ple.layers", "hy_v4_flash.ple.head_offsets",
+        "hy_v4_flash.ple.head_vocab_sizes", "hy_v4_flash.ple.layer_multipliers",
+    };
+    for (const char* k : arrays) {
+        const MetaValue* v = g.get(k);
+        if (!v) return std::string("missing ") + k;
+        if (v->type != MetaType::ARRAY) return std::string(k) + " is not an array";
+        if (v->count > v->items.size())
+            return std::string(k) + " has " + std::to_string(v->count) + " entries but this reader keeps " +
+                   std::to_string(v->items.size()) + "; raise the array sample cap in gguf_reader.hpp first";
+    }
+
+    // One attention head count per layer, including the draft block where present.
+    const uint64_t blocks = g.get("hy_v4_flash.block_count")->u;
+    const uint64_t mtp = g.get("hy_v4_flash.nextn_predict_layers")->u;
+    if (mtp >= blocks) return "hy_v4_flash.nextn_predict_layers is not smaller than hy_v4_flash.block_count";
+    const uint64_t columns = (g.get("hy_v4_flash.ple.ngram_size")->u - 1) *
+                             g.get("hy_v4_flash.ple.heads_per_ngram")->u;
+    if (columns == 0)
+        return "hy_v4_flash.ple.ngram_size and .heads_per_ngram give no lookup column (a hash needs a token, at "
+               "least one predecessor and at least one head)";
+    const uint64_t tables = g.get("hy_v4_flash.ple.layers")->count;
+    const struct {
+        const char* key;
+        uint64_t want;
+    } lengths[] = {
+        // Per block, the draft block included: its attention kind and head count.
+        {"hy_v4_flash.attention.head_count", blocks},
+        {"hy_v4_flash.attention.sliding_window_pattern", blocks},
+        // Compressed indexer flags cover trunk blocks only.
+        {"hy_v4_flash.attention.indexer.types", blocks - mtp},
+        {"hy_v4_flash.ple.head_vocab_sizes", tables * columns},
+        {"hy_v4_flash.ple.head_offsets", tables * columns},
+        {"hy_v4_flash.ple.layer_multipliers", tables * g.get("hy_v4_flash.ple.ngram_size")->u},
+    };
+    for (const auto& e : lengths)
+        if (g.get(e.key)->count != e.want)
+            return std::string(e.key) + " has " + std::to_string(g.get(e.key)->count) + " entries, not " +
+                   std::to_string(e.want);
+
+    // An Engram table on the MTP block would be a different hash contract (the draft block has no table).
+    for (const MetaValue& layer : g.get("hy_v4_flash.ple.layers")->items)
+        if (layer.u >= blocks - mtp)
+            return "hy_v4_flash.ple.layers names block " + std::to_string(layer.u) + ", past the " +
+                   std::to_string(blocks - mtp) + " trunk blocks";
+    return {};
+}
+
 // ---- the model's geometry from its metadata, and the architecture guard (P1.S2).  The engine runs ONE
 // architecture, qwen4exp.  Its dimensions are read from the file (llama.cpp's key names under the arch prefix)
 // and then checked against the shape the kernels are compiled for (core/geometry.hpp), so a file of another
