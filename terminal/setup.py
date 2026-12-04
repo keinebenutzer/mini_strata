@@ -10250,6 +10250,8 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         warn(f"--rope-scaling / --resident-budget-gib / --low-ram are Flash-Next settings: {fam['title']} "
              "does not use them")
     kv = a.kv if a.kv in ("fp32", "fp16", "fp8", "fp4", "turbo3") else None   # q36's own --kv widths; Flash-Next's int8/k8v4 do not apply here. turbo3 = the fork's 3-bit rotated KV (mini_strata)
+    if a.kv == "turbo3" and fam.get("arch") == "qwen35moe":   # live 04.12 on the A2000: turbo3 beside the drafter answered only garbage ('$成'), q4_0 clean; 27.11 already measured turbo3 catastrophic on q36 (14.6 t/s)
+        warn("--kv turbo3 on this engine path is known-broken (garbage answers beside the drafter, live 04.12): use q4_0")
     if a.kv and kv is None and a.kv not in ("int8", "q4_0"):   # int8/q4_0 reach the engine through the own-path args line below
         warn(f"--kv {a.kv} is a Flash-Next memory format: {fam['title']} takes fp32, fp16, fp8, fp4 or turbo3 - kept at its default (fp32)")
     drafter = None
