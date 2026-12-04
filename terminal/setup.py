@@ -8059,7 +8059,7 @@ def choices_from_config(cfg_path: Path) -> dict:
         vis = cfg.get("vision")
         kv = a[a.index("--kv") + 1] if "--kv" in a and a.index("--kv") + 1 < len(a) else None
         return {"family": own, "model": size, "context": int(ctx) if ctx and ctx.isdigit() else None,
-                "kv": kv if kv in ("fp16", "int8", "q4_0") else None,
+                "kv": kv if kv in ("fp16", "int8", "q4_0", "turbo3") else None,
                 "vision": ("yes" if ("--vision" in a or "--vision-shard" in a) else "none") if (d.get("hy4") or d.get("inkling") or d.get("ling32")) else (("gpu" if vis.get("gpu") else "cpu") if isinstance(vis, dict) else "none"),
                 "esp": "off", "host": cfg.get("host"), "api_key": cfg.get("api_key"),
                 "port": cfg.get("port"), "gpu": cfg.get("gpu"), "layer_split": None,
@@ -10208,9 +10208,9 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     tag = run_tag(a, family, fam, model)
     small_q36 = model == "UD-IQ2_XXS" and float(gpu.get("vram_gb", 0.0)) <= 6.5   # fork: the 4 GB recipe (mq8 hybrid, experts in RAM)
     if small_q36 and a.kv is None:
-        a.kv = "q4_0"      # the proved DFlash2 line on the A2000 (03.12 banner): --kv fp4 (q4_0, rotated). fp32 wants
-                           # 2.93 GiB at 64K and dies on 4 GB.  (turbo3 was this recipe's pick until 04.12: the same
-                           # binary answered a repetition-collapse with it and clean with q4_0 - it left the engine path.)
+        a.kv = "q4_0"      # the proved DFlash2 line on the A2000 (03.12 banner): --kv fp4 (q4_0, rotated). turbo3 rides q36 only since
+                           # the 0220 kernel and was only ever proved with MTP (24./25.11) - turbo3+DF2 has never ran end to end, and the
+                           # first live attempt (04.12) answered garbage. fp32 wants 2.93 GiB at 64K and dies on 4 GB.
     rec_ctx = 32768 if small_q36 and 32768 in own_path_contexts(fam) else own_path_context(fam, gpu.get("vram_gb", 0.0), model)   # 32K is the strict-proved 4 GB step (turbo3@32768 ran on the A2000 24.11.); 64K ran on 0.1.72 but 0.1.73 declined it beside the drafter (live 04.12) - it stays selectable
     if a.context:
         ctx = a.context
@@ -10228,7 +10228,7 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     if ctx > cap:
         warn(f"{ctx // 1024}K is past {fam['title']}'s trained 262,144 positions and this engine path has no rope "
              "scaling yet: kept as you chose, but answers past 256K are untested")
-    too_big = None if (small_q36 and a.kv == "q4_0") else own_path_context_warning(fam, model, float(gpu.get("vram_gb", 0.0)), ctx)   # the fit formula counts the fp32 KV; with the fork's rotated q4_0 the 32K step is the proved 4 GB setting
+    too_big = None if (small_q36 and a.kv in ("turbo3", "q4_0")) else own_path_context_warning(fam, model, float(gpu.get("vram_gb", 0.0)), ctx)   # the fit formula counts the fp32 KV; with the fork's rotated KV (turbo3/q4_0) 64K is the proved 4 GB setting
     if too_big:                                        # #5715: said before the start; the choice is kept (recommend, never force)
         warn(too_big)
     ok(f"context: {ctx} tokens")
@@ -10249,13 +10249,11 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     if a.rope_scaling or a.rope_scale or a.resident_budget_gib is not None or a.low_ram not in (None, "auto"):
         warn(f"--rope-scaling / --resident-budget-gib / --low-ram are Flash-Next settings: {fam['title']} "
              "does not use them")
-    kv = a.kv if a.kv in ("fp32", "fp16", "fp8", "fp4") else None   # q36's own --kv widths; Flash-Next's int8/k8v4 do not apply here
-    if a.kv == "turbo3" and fam.get("arch") == "qwen35moe":   # removed from this engine path 04.12: same binary, same config,
-        # only --kv differing - q4_0 answered clean, turbo3 a repetition-collapse ("the actual question is the actual
-        # question is ..."); mtp 0 and --no-graph rule out drafter and graph; the kernels themselves were parity-green.
-        fail("--kv turbo3 is not available on this engine path (it collapsed this family's answers, live 04.12): use --kv q4_0")
+    kv = a.kv if a.kv in ("fp32", "fp16", "fp8", "fp4", "turbo3") else None   # q36's own --kv widths; Flash-Next's int8/k8v4 do not apply here. turbo3 = the fork's 3-bit rotated KV (mini_strata)
+    if a.kv == "turbo3" and fam.get("arch") == "qwen35moe":   # live 04.12 on the A2000: turbo3 beside the drafter answered only garbage ('$成'), q4_0 clean; 27.11 already measured turbo3 catastrophic on q36 (14.6 t/s)
+        warn("--kv turbo3 on this engine path is known-broken (garbage answers beside the drafter, live 04.12): use q4_0")
     if a.kv and kv is None and a.kv not in ("int8", "q4_0"):   # int8/q4_0 reach the engine through the own-path args line below
-        warn(f"--kv {a.kv} is a Flash-Next memory format: {fam['title']} takes fp32, fp16, fp8 or fp4 - kept at its default (fp32)")
+        warn(f"--kv {a.kv} is a Flash-Next memory format: {fam['title']} takes fp32, fp16, fp8, fp4 or turbo3 - kept at its default (fp32)")
     drafter = None
     if fam.get("df2"):                             # DFlash2: this fork's drafter port to the q36 engine (the default)
         drafter = a.drafter or "dflash2"          # the flag itself is upstream's (--drafter); for q36 only dflash2/mtp/off apply
