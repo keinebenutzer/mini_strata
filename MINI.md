@@ -48,7 +48,11 @@ gibt sie an einen DFlash2-Drafter (`--draft dflash2 --draft-model <pfad>.df2p
 `terminal/tools/dflash2_pack_q36.py` wandelt einen llama.cpp-DFlash-GGUF in das
 DF2P-Format; `--q4_0` erzeugt die kleine Fassung (296 MB), die auf eine 4-GB-Karte
 passt (die Q8-Fassung mit 647 MB passt nicht). `--no-mtp-block` gibt das
-MTP-Block-VRAM für einen Solo-Drafter frei.
+MTP-Block-VRAM für einen Solo-Drafter frei. Auf Karten bis 6,5 GB setzt der
+Wizard für UD-IQ2_XXS außerdem `--kv q4_0` (rotiert, 0,56 KiB/Token/Ebene —
+der fp32-Standard braucht 2,93 GiB bei 64K und stirbt auf 4 GB) und
+empfiehlt 32K Kontext (bewiesener klapp-Schnitt: 52K mit q4_0 + Drafter,
+0,74 GiB frei).
 
 Gemessen (A4000 16 GB, sm_86, Build `build-df2`, IQ2_XXS.mq8, 128 Tokens,
 greedy): **MTP2 187,3 Token/s gegen DFlash2 243,0 Token/s (+30 %)**. Auf klapp

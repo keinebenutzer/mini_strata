@@ -10206,7 +10206,11 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         a.build = True        # the 2-bit experts run on this fork's engine only: the ready-made engine has no kernels for them
         say("  this fork runs the 2-bit experts: its engine is compiled here (a C++/CUDA compiler is needed)")
     tag = run_tag(a, family, fam, model)
-    rec_ctx = own_path_context(fam, gpu.get("vram_gb", 0.0), model)
+    small_q36 = model == "UD-IQ2_XXS" and float(gpu.get("vram_gb", 0.0)) <= 6.5   # fork: the 4 GB recipe (mq8 hybrid, experts in RAM)
+    if small_q36 and a.kv is None:
+        a.kv = "q4_0"      # measured 04.12 on the A2000: the engine's fp32 KV wants 2.93 GiB at 64K and the start dies;
+                           # the rotated q4_0 KV (0.56 KiB/token/layer) is what ran 52K there beside the drafter (03.12)
+    rec_ctx = 32768 if small_q36 and 32768 in own_path_contexts(fam) else own_path_context(fam, gpu.get("vram_gb", 0.0), model)
     if a.context:
         ctx = a.context
     else:
@@ -10245,7 +10249,7 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         warn(f"--rope-scaling / --resident-budget-gib / --low-ram are Flash-Next settings: {fam['title']} "
              "does not use them")
     kv = a.kv if a.kv in ("fp32", "fp16", "fp8", "fp4", "turbo3") else None   # q36's own --kv widths; Flash-Next's int8/k8v4 do not apply here. turbo3 = the fork's 3-bit rotated KV (mini_strata)
-    if a.kv and kv is None:
+    if a.kv and kv is None and a.kv not in ("int8", "q4_0"):   # int8/q4_0 reach the engine through the own-path args line below
         warn(f"--kv {a.kv} is a Flash-Next memory format: {fam['title']} takes fp32, fp16, fp8, fp4 or turbo3 - kept at its default (fp32)")
     drafter = None
     if fam.get("df2"):                             # DFlash2: this fork's drafter port to the q36 engine (the default)
@@ -10334,6 +10338,7 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
             if not df2.exists():
                 say("  packing the drafter (Q8_0 GGUF -> Q4_0 DF2P, ~300 MB) ...")
                 run([sys.executable, str(ROOT / "tools" / "dflash2_pack_q36.py"), "--q4_0", str(src), str(df2)])
+        draft = df2
         ok(f"drafter (DFlash2): {df2}")
     if vision != "none" and fam.get("mmproj"):         # the image encoder: Unsloth's mmproj, pinned, size + SHA-256 checked
         mmproj = folder / fam["mmproj"]
@@ -10373,7 +10378,8 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     prefill = "256" if vram_gb <= 6.5 else "auto"   # fork: 0.1.66 OOMs on 4 GB cards with auto (512): "not enough VRAM for the hybrid experts' buffers and slots" (measured on a 4 GB A2000); 256 is the working recipe
     args = ["--native", str(gguf), "--max-context", str(ctx), "--prefill", prefill]
     if drafter == "dflash2" and draft is not None:
-        args += ["--draft", "dflash2", "--draft-model", str(draft), "--draft-conf", "0.35", "--draft-fallback", "none"]
+        args += ["--draft", "dflash2", "--draft-model", str(draft), "--draft-conf", "0.35",
+                 "--draft-fallback", "none", "--no-mtp-block"]   # no-mtp-block: the MTP block's VRAM becomes the drafter's (measured klapp 03.12)
     elif fam.get("mtp") and drafter != "off":          # the MTP draft head: qwen36 has one
         args += ["--mtp", str(fam["mtp"])]
     if a.kv in ("int8", "q4_0"):                       # the own path's --kv (q36_engine): int8 / 4-bit rotated (fp16/fp8/fp4/turbo3 arrive via kv)
