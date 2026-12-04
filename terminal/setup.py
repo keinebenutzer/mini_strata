@@ -10249,7 +10249,10 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         warn(f"--kv {a.kv} is a Flash-Next memory format: {fam['title']} takes fp32, fp16, fp8, fp4 or turbo3 - kept at its default (fp32)")
     drafter = None
     if fam.get("df2"):                             # DFlash2: this fork's drafter port to the q36 engine (the default)
-        drafter = a.drafter or "dflash2"
+        drafter = a.drafter or "dflash2"          # the flag itself is upstream's (--drafter); for q36 only dflash2/mtp/off apply
+        if drafter not in ("dflash2", "mtp", "off"):
+            warn(f"--drafter {drafter} is not ported to the q36 engine: using the model file's MTP head")
+            drafter = "mtp"
         if drafter == "dflash2" and not a.yes and not a.drafter:
             say()
             say("  Drafter (the engine drafts ahead; both keep the model's exact greedy answers):")
@@ -10371,7 +10374,7 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     args = ["--native", str(gguf), "--max-context", str(ctx), "--prefill", prefill]
     if drafter == "dflash2" and draft is not None:
         args += ["--draft", "dflash2", "--draft-model", str(draft), "--draft-conf", "0.35", "--draft-fallback", "none"]
-    elif fam.get("mtp"):                               # the MTP draft head: qwen36 has one
+    elif fam.get("mtp") and drafter != "off":          # the MTP draft head: qwen36 has one
         args += ["--mtp", str(fam["mtp"])]
     if a.kv in ("int8", "q4_0"):                       # the own path's --kv (q36_engine): int8 / 4-bit rotated (fp16/fp8/fp4/turbo3 arrive via kv)
         args += ["--kv", a.kv]
@@ -12678,8 +12681,6 @@ def main() -> int:
                          "precise), turbo2 (2-bit Hadamard-rotated, 320 B/cell), turbo3 (3-bit Hadamard-rotated, "
                          "448 B/cell), k3v8 (asymmetric: rotated 3-bit K + rotated 8-bit V, 752 B/cell), "
                          "k8v4 (hybrid: INT8 K + 4-bit V, 816 B/cell), fp8, k8v8 or fp16 (16-bit, twice the memory of int8)")
-    ap.add_argument("--drafter", choices=["mtp", "dflash2"],
-                    help="qwen36 drafting: dflash2 (this fork's drafter port, measured +30% on 12-16 GB cards, on par with the MTP head on 4 GB cards; the default) or mtp (the model file's own draft head)")
     ap.add_argument("--vision", choices=["yes", "no", "none", "gpu", "cpu"],
                     help="let the model read images (on by default where the model can; yes = the best reader for this card: the CPU "
                          "under 24 GB of VRAM, the GPU from 24 GB, any make; gpu / cpu = that reader; no = text only)")
