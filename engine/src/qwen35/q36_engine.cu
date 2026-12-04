@@ -1032,13 +1032,17 @@ __global__ void k_attn_part_turbo3(const float* q, const uint8_t* kc, const uint
     const int n = min(kChunkCells, npos - p0);
     float acc = 0.f;
     const uint8_t* vp = vc + ((size_t) kvh * ctx + p0) * (size_t) (HD / 32) * 14;
-    const int byte = (3 * j) >> 3, shift = 3 * j - 8 * byte;
+    // value j lives in block j >> 5 of a 14-byte-block row (scale inline per block): byte AND scale
+    // must come from that block.  A flat (3*j)/8 walk reads the next block's scale byte as code -
+    // every value past 31 was wrong until 04.12 (the parity script did not cover the V side).
+    const int vb = j >> 5, vbit = 3 * (j & 31);
+    const int byte = vb * 14 + 2 + (vbit >> 3), shift = vbit & 7;
     for (int k = 0; k < n; ++k) {
         const uint8_t* blk = vp + (size_t) k * (HD / 32) * 14;
-        int code = blk[2 + byte] >> shift;
-        if (shift > 5) code |= blk[3 + byte] << (8 - shift);
+        int code = blk[byte] >> shift;
+        if (shift > 5) code |= blk[byte + 1] << (8 - shift);
         code &= 7;
-        const float vs = __half2float(*(const __half*) blk);
+        const float vs = __half2float(*(const __half*) (blk + vb * 14));
         acc += sc[k] * vs * ((float) code - 3.5f) * 0.25f;
     }
     ob[j] = acc;
