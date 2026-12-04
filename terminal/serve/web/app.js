@@ -720,7 +720,7 @@ function renderMonitor(live, hw, st, eng, h, last, requests, totals, kept) {
   $("mv-model").textContent = eng.model || "–";
   $("mv-model").title = eng.model || "";
   $("ms-model").textContent = [eng.max_context ? `${ctxfmt(eng.max_context)} context` : null,
-                               eng.version ? `engine v${eng.version}` : null].filter(Boolean).join(" · ");
+                               eng.version ? `engine v${eng.version}${eng.variant ? ` ${eng.variant}` : ""}` : null].filter(Boolean).join(" · ");
   $("ms-model").title = "The context window this model runs with, and the engine's version.";
   const avg = [];
   if (totals && totals.requests) {
@@ -805,7 +805,7 @@ function renderAbout(eng, hw, st) {
   const kv = kvWords[eng.kv || eng.kv_dtype] || eng.kv || eng.kv_dtype;
   facts($("facts-engine"), [
     ["Model", eng.model],
-    ["Engine", eng.version ? `v${eng.version}` : "built from source"],
+    ["Engine", eng.version ? `v${eng.version}${eng.variant ? ` ${eng.variant}` : ""}` : "built from source"],
     ["Context", eng.max_context ? `${fmt(eng.max_context)} tokens` : null],
     ["KV cache", kv ? `${kv}${eng.kv_resident ? `, streamed: ${fmt(eng.kv_resident)} positions per layer in VRAM, the rest in RAM` : ", all in VRAM"}` : null],
     ["CTk options", eng.kv_options && eng.kv_options.choices ? eng.kv_options.choices.join(" · ") : null],
