@@ -10208,9 +10208,9 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     tag = run_tag(a, family, fam, model)
     small_q36 = model == "UD-IQ2_XXS" and float(gpu.get("vram_gb", 0.0)) <= 6.5   # fork: the 4 GB recipe (mq8 hybrid, experts in RAM)
     if small_q36 and a.kv is None:
-        a.kv = "q4_0"      # measured 04.12 on the A2000: the engine's fp32 KV wants 2.93 GiB at 64K and the start dies;
-                           # the rotated q4_0 KV (0.56 KiB/token/layer) is what ran 52K there beside the drafter (03.12)
-    rec_ctx = 32768 if small_q36 and 32768 in own_path_contexts(fam) else own_path_context(fam, gpu.get("vram_gb", 0.0), model)
+        a.kv = "turbo3"      # live-proved on the A2000: --kv turbo3 at ctx 65536 runs on 4 GB (25.11 user test: 3675/4096 MiB);
+                             # the engine's fp32 default wants 2.93 GiB at 64K and dies, q4_0 (0.56 KiB/tok/layer) is the fallback
+    rec_ctx = 65536 if small_q36 and 65536 in own_path_contexts(fam) else own_path_context(fam, gpu.get("vram_gb", 0.0), model)
     if a.context:
         ctx = a.context
     else:
@@ -10227,7 +10227,7 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     if ctx > cap:
         warn(f"{ctx // 1024}K is past {fam['title']}'s trained 262,144 positions and this engine path has no rope "
              "scaling yet: kept as you chose, but answers past 256K are untested")
-    too_big = own_path_context_warning(fam, model, float(gpu.get("vram_gb", 0.0)), ctx)
+    too_big = None if (small_q36 and a.kv in ("turbo3", "q4_0")) else own_path_context_warning(fam, model, float(gpu.get("vram_gb", 0.0)), ctx)   # the fit formula counts the fp32 KV; with the fork's rotated KV (turbo3/q4_0) 64K is the proved 4 GB setting
     if too_big:                                        # #5715: said before the start; the choice is kept (recommend, never force)
         warn(too_big)
     ok(f"context: {ctx} tokens")
@@ -10385,7 +10385,8 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     if a.kv in ("int8", "q4_0"):                       # the own path's --kv (q36_engine): int8 / 4-bit rotated (fp16/fp8/fp4/turbo3 arrive via kv)
         args += ["--kv", a.kv]
     if model == "UD-IQ2_XXS" and vram_gb <= 6.5 and "--expert-vram" not in args:
-        args += ["--expert-vram", f"{max(vram_gb - 3.7, 0.3):.1f}"]   # the measured 4 GB recipe: the dense side keeps its room on the card, the experts run from RAM
+        ev = 0.0 if drafter == "dflash2" else max(vram_gb - 3.7, 0.3)   # DFlash2 on 4 GB: the card's room belongs to the drafter (measured klapp 03.12: hybrid experts 0 of 256 in VRAM, 0.74 GiB free); the MTP recipe keeps its 0.3 slice
+        args += ["--expert-vram", f"{ev:.1f}"]
     if kv:
         args += ["--kv", kv]
         ok(f"KV cache: --kv {kv}")
