@@ -88,15 +88,15 @@ nohup python3 terminal/serve/server.py --engine strata --config meine-config.jso
 Läuft es nicht: die Engine-Logdatei (Feld `log` in der Config) lesen — sie nennt
 die entscheidende Zeile, nicht der Wrapper-Traceback.
 
-## KV-Modus turbo3
+## KV-Modus turbo3 (entfernt 04.12.2026)
 
-Der Engine-Start kennt neben `q4_0` das 3-Bit-uniforme KV-Format `--kv turbo3`
-(8 Stufen, 14 Byte pro 32-Block, 448 Byte pro Zelle). Es senkt den KV-Speicher auf
-0,44 KiB/Token/Layer statt 0,56 bei `q4_0` (rund 21 % Ersparnis) und ist damit der
-Knopf für das maximale Kontextfenster. Auf klapp (RTX A2000 4 GB,
-Qwen3.6-35B-A3B-UD-IQ2_XXS, Kontext 32768) misst es ohne MTP 34,9 Token/s; mit MTP2
-ist es derzeit im Nachteil (17–20 Token/s). Produktivstandard bleibt daher
-`q4_0` mit MTP2.
+Der q36-Engine-Start nahm zeitweise `--kv turbo3` (3-Bit-uniform, 14 Byte pro
+32-Block, 0,44 KiB/Token/Layer statt 0,56 bei `q4_0`). Das Format ist für
+diese Familie zu grob: gleiches Binary, gleiche Config — q4_0 sauber, turbo3
+antwortete eine Wiederholungsschleife (live 04.12, mtp 0, no-graph); der
+Decode brach bei gefülltem Kontext auf 15 Token/s ein. Der Modus ist aus dem
+q36-Pfad entfernt (Parser lehnt jetzt mit Hinweis); Produktivstandard ist
+`q4_0`. Der turbo3 des Haupt-Engine-Zweigs (Flash-Next) bleibt bestehen.
 
 ## Upstream-Update
 
