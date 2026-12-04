@@ -10210,7 +10210,7 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     if small_q36 and a.kv is None:
         a.kv = "turbo3"      # live-proved on the A2000: --kv turbo3 at ctx 65536 runs on 4 GB (25.11 user test: 3675/4096 MiB);
                              # the engine's fp32 default wants 2.93 GiB at 64K and dies, q4_0 (0.56 KiB/tok/layer) is the fallback
-    rec_ctx = 65536 if small_q36 and 65536 in own_path_contexts(fam) else own_path_context(fam, gpu.get("vram_gb", 0.0), model)
+    rec_ctx = 32768 if small_q36 and 32768 in own_path_contexts(fam) else own_path_context(fam, gpu.get("vram_gb", 0.0), model)   # 32K is the strict-proved 4 GB step (turbo3@32768 ran on the A2000 24.11.); 64K ran on 0.1.72 but 0.1.73 declined it beside the drafter (live 04.12) - it stays selectable
     if a.context:
         ctx = a.context
     else:
