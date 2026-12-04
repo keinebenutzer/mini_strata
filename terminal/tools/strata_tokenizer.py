@@ -101,38 +101,6 @@ O200K_PATTERN = (
 O200K_PRES = ("o200k", "o200k_base", "gpt-4o", "inkling", "inkling2")
 
 
-# `merges.txt` is one merge rule per line, `left right`.  A pack's merge rules can hold a real
-# newline (the runs of newlines that a split hands to BPE) or a backslash in their parts,
-# so those characters are escaped on the way out and back in: backslash -> \\, newline -> \n,
-# carriage return -> \r.  The escape belongs to the PACK, not to the model: `Tokenizer.from_gguf` hands over
-# the GGUF's own strings as they are, and `tokenizer.json` records `"merges_escaped": true` so a reader knows which
-# form it is holding - a reader that forgot would fail on a merge name outside the vocabulary, not merge the wrong pair.
-_MERGE_ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r"}
-_MERGE_UNESCAPES = {"n": "\n", "r": "\r", "\\": "\\"}
-
-
-def escape_merge(merge: str) -> str:
-    """One merge rule as a `merges.txt` line (see the note above)."""
-    return "".join(_MERGE_ESCAPES.get(ch, ch) for ch in merge)
-
-
-def unescape_merge(line: str) -> str:
-    """The reverse - and loud about a line it cannot read, because a half-read merge merges a different pair."""
-    out = []
-    i = 0
-    while i < len(line):
-        ch = line[i]
-        if ch != "\\":
-            out.append(ch)
-            i += 1
-            continue
-        if i + 1 >= len(line) or line[i + 1] not in _MERGE_UNESCAPES:
-            raise ValueError("merge line has an unreadable escape at %d: %r" % (i, line))
-        out.append(_MERGE_UNESCAPES[line[i + 1]])
-        i += 2
-    return "".join(out)
-
-
 # The `qwen2` pre-tokenizer (Qwen2 / Qwen3-Next; llama.cpp LLAMA_VOCAB_PRE_TYPE_QWEN2,
 # `.ref`-equivalent src/llama-vocab.cpp L391-398, fetched master 2026-11-12).  It is the `qwen35` pattern
 # WITHOUT `p{M}`: same contraction classes, same digit/punctuation/whitespace arms.  The two families differ
@@ -148,6 +116,14 @@ QWEN2_PATTERN = (
     r"|\s*[\r\n]+"
     r"|\s+(?!\S)"
     r"|\s+"
+)
+
+
+# Ling-3.2-Air's pre-tokenizer: ONE Split, copied from the model's tokenizer.json (Section 0 of the .strata file).  It is the qwen2 rule spelled with possessive quantifiers
+# (`?+`, `++`) and a single `[\r\n]` after `\s*`: the same pieces (the possessive forms only forbid a backtrack that could not match anyway).  Checked piece for piece against
+# the Hugging Face `tokenizers` package (terminal/tools/test_ling32_tokenizer_convert.py).  The tokenizer.json's normalizer is NFC: Tokenizer(normalizer="nfc").
+LING32_PATTERN = (
+    r"'(?i:[sdmt]|ll|ve|re)|[^\r\n\p{L}\p{N}]?+\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]++[\r\n]*|\s*[\r\n]|\s+(?!\S)|\s+"
 )
 
 
@@ -182,6 +158,8 @@ def pre_tokenizer_kind(pre) -> str | None:
         return "qwen35"
     if p == "qwen2":
         return "qwen2"
+    if p == "ling32":
+        return "ling32"
     if p.startswith("deepseek") or p in DEEPSEEK3_PRES:
         return "deepseek3"
     if p in O200K_PRES:
@@ -191,12 +169,14 @@ def pre_tokenizer_kind(pre) -> str | None:
 
 class Tokenizer:
     def __init__(self, tokens: list[str], merges: list[str], token_types: list[int] | None = None,
-                 pre: str = "qwen35", special_ids: dict[str, int] | None = None,
-                 merges_escaped: bool = False):
+                 pre: str = "qwen35", special_ids: dict[str, int] | None = None, normalizer: str | None = None):
         self.tokens = tokens
         self.pre = pre
+        # the tokenizer.json's text normalizer: "nfc" (Ling-3.2-Air) composes the text between special tokens before it is split; None applies none
+        if normalizer not in (None, "", "nfc"):
+            raise ValueError("this tokenizer names a text normalizer Strata does not have (%r)" % (normalizer,))
+        self.nfc = normalizer == "nfc"
         self.ignore_merges = pre in O200K_PRES
-        self.add_bos = False                       # from_gguf fills it; the engine prepends bos when it is True
         if pre_tokenizer_kind(pre) is None:
             # Not a fallback: another model's pre-tokenizer splits text differently, so encoding with the qwen35 rule would
             # change every prompt without any error (llama.cpp has one rule per `tokenizer.ggml.pre` type for the same reason).
@@ -222,8 +202,6 @@ class Tokenizer:
         self.ranks: dict[tuple[str, str], int] = {}
         ids_get = self.ids.get
         for i, m in enumerate(merges):
-            if merges_escaped:
-                m = unescape_merge(m)          # a pack written by extract() for a model whose merges hold newlines
             parts = m.split(" ")
             if len(parts) != 2:
                 raise ValueError("merge %d is not a pair: %r" % (i, m))
@@ -243,6 +221,9 @@ class Tokenizer:
             self._split = self._re.findall
         elif pre_tokenizer_kind(pre) == "qwen2":
             self._re = regex.compile(QWEN2_PATTERN)
+            self._split = self._re.findall
+        elif pre_tokenizer_kind(pre) == "ling32":
+            self._re = regex.compile(LING32_PATTERN)
             self._split = self._re.findall
         elif pre_tokenizer_kind(pre) == "inkling2":
             self._re = regex.compile(O200K_PATTERN)
@@ -298,15 +279,12 @@ class Tokenizer:
             raise ValueError("GGUF is missing %s; it does not carry a tokenizer" % ", ".join(missing))
         model = md.get("tokenizer.ggml.model")
         if model != "gpt2":
-            raise ValueError("expected a BPE tokenizer (model 'gpt2'), got %r" % model)
+            raise ValueError("expected a byte-level BPE tokenizer (model 'gpt2'), got %r" % model)
         special = {k: int(md[k]) for k in md
                    if k.startswith("tokenizer.ggml.") and k.endswith("_token_id")}
-        pre = md.get("tokenizer.ggml.pre") or "qwen35"
-        tk = cls(list(md["tokenizer.ggml.tokens"]), list(md["tokenizer.ggml.merges"]),
-                 list(md.get("tokenizer.ggml.token_type") or []) or None,
-                 pre, special)
-        tk.add_bos = bool(md.get("tokenizer.ggml.add_bos_token", False))
-        return tk
+        return cls(list(md["tokenizer.ggml.tokens"]), list(md["tokenizer.ggml.merges"]),
+                   list(md.get("tokenizer.ggml.token_type") or []) or None,
+                   md.get("tokenizer.ggml.pre", "qwen35"), special)
 
     @classmethod
     def from_hf(cls, tokenizer_json, pre: str = "gpt-4o", special_ids: dict[str, int] | None = None) -> "Tokenizer":
@@ -425,6 +403,9 @@ class Tokenizer:
 
     def _encode_plain(self, text: str) -> list[int]:
         out: list[int] = []
+        if self.nfc:
+            import unicodedata
+            text = unicodedata.normalize("NFC", text)
         # A piece's ids depend on the piece alone, so repeated pieces (most of a resent conversation) are looked up
         # instead of merged again.  The ids are the ones _bpe gives: this only skips the work.
         cache = self._piece_ids
@@ -641,26 +622,22 @@ def extract(gguf_path, out_dir) -> dict:
     out = pathlib.Path(out_dir) / "tokenizer"
     out.mkdir(parents=True, exist_ok=True)
     tk = Tokenizer.from_gguf(gguf_path)
-    kind = pre_tokenizer_kind(tk.pre)
-    is_o200k = kind == "o200k"
+    is_o200k = pre_tokenizer_kind(tk.pre) == "o200k"
     cfg = {
         "model": "gpt2",
         "pre": tk.pre,
         "vocab_size": len(tk.tokens),
         "n_merges": len(tk.ranks),
         "special_ids": tk.special_ids,
-        "add_bos_token": bool(getattr(tk, "add_bos", False)),
+        "add_bos_token": False,
         "ignore_merges": bool(getattr(tk, "ignore_merges", False)),
         # The pattern is SHIPPED, not recomputed by the reader: it is transcribed from llama.cpp for the
         # declared `pre` type, and a C++ port that re-derived it would be free to get `\p{M}` wrong again.
-        "pre_pattern": (O200K_PATTERN if is_o200k else QWEN35_PATTERN),
-        "pre_pattern_source": (
-            "o200k / Inkling-2-Mini pre_tokenizer" if is_o200k else
-            ".ref/llama.cpp src/llama-vocab.cpp L396 (LLAMA_VOCAB_PRE_TYPE_QWEN35)"),
+        "pre_pattern": O200K_PATTERN if is_o200k else QWEN35_PATTERN,
+        "pre_pattern_source": "o200k / Inkling-2-Mini pre_tokenizer" if is_o200k else ".ref/llama.cpp src/llama-vocab.cpp L396 (LLAMA_VOCAB_PRE_TYPE_QWEN35)",
     }
-    esc = lambda m: m
     (out / "vocab.json").write_text(json.dumps(tk.ids, ensure_ascii=False), encoding="utf-8")
-    (out / "merges.txt").write_text("\n".join("%s %s" % (esc(k[0]), esc(k[1])) for k, _ in
+    (out / "merges.txt").write_text("\n".join("%s %s" % k for k, _ in
                                               sorted(tk.ranks.items(), key=lambda kv: kv[1])), encoding="utf-8")
     (out / "token_type.json").write_text(json.dumps(tk.token_types), encoding="utf-8")
     (out / "tokenizer.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
