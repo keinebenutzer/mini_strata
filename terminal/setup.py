@@ -13007,6 +13007,13 @@ def main() -> int:
         targets = calibration_targets(have, a.model, a.family)
         if not targets:                                # #2036: --model names a model that is not installed
             names = ", ".join(sorted({choices_from_config(c)["model"] or c.stem for c in have}))
+            own_fams = set(OWN_PATH_FAMILIES) | set(HY4_FAMILIES) | set(INKLING_FAMILIES) | set(LING32_FAMILIES)
+            installed_own = sorted({choices_from_config(c)["family"] for c in have} & own_fams)
+            own_models = {m for f in own_fams for m in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES}[f].get("models", {})}
+            asked_own = a.family in own_fams or str(a.model or "").upper() in own_models
+            if installed_own and (asked_own or not (a.model or a.family)):   # fork (mini_strata): qwen36/Inkling ARE installed — calibration just does not apply to their engine path
+                fail(f"--calibrate: {' or '.join(installed_own)} runs on its own engine path: --calibrate tunes the Flash-Next engine settings and has nothing to measure here",
+                     "start this model with ./setup.sh (without --calibrate) - it needs no tuning pass")
             fail(f"--calibrate: {a.model or a.family} is not installed (installed: {names})",
                  "calibrate an installed model, or set this one up first without --calibrate")
         have = targets
