@@ -1,7 +1,7 @@
 """The Monitor's CTk row must list only the --kv widths the running engine's own parser takes.
 
 The menu in terminal/setup.py is the MAIN tree's whole set; the q36 runner of the small machines
-refuses four of them.  This test reads the engine's --kv block and compares it with the table in
+refuses five of them.  This test reads the engine's --kv block and compares it with the table in
 serve/kv_options.py, so a new engine width or a renamed word shows up here instead of as a row in
 the WebGUI that the engine answers with exit 2.
 
@@ -41,7 +41,7 @@ def shown_for(arch: str | None) -> list:
 class KvOptionsEngineFilter(unittest.TestCase):
     def test_table_covers_every_branch_of_the_engine_parser(self):
         branches = parser_branches()
-        self.assertGreaterEqual(len(branches), 5, "the --kv block was not found in the engine source")
+        self.assertGreaterEqual(len(branches), 4, "the --kv block was not found in the engine source")
         taken = kv_options.ENGINE_KV_TAKEN["qwen35moe"]
         for mode, words in branches:
             self.assertTrue(any(w in taken for w in words),
