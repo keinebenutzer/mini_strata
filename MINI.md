@@ -35,8 +35,13 @@ Die Experten liegen komplett im Arbeitsspeicher; die Karte hält Dichte
 
 ## Der Drafter: DFlash2 statt MTP (neu auf 0.2.24)
 
-Der q36-Pfad kennt zwei Draft-Wege. Standard bleibt die MTP-Kette (`--mtp 2`);
-seit dem Port von `agent/hermes-dflash2-q36` zieht der q36-Ebenenloop an den
+Der q36-Pfad kennt zwei Draft-Wege. **setup.sh fragt und wählt standardmäßig
+DFlash2** (`--drafter dflash2`; `--drafter mtp` fällt auf die MTP-Kette des
+Modellfiles zurück, `--mtp 2`); das Draft-File ist pinned (570.468.544 B,
+SHA-256 `986b8f24…`, ethanwtodd's GGUF-Build von incoai's DFlash2) — ein
+liegender `*.df2p` im Modellordner wird wiederverwendet, sonst lädt setup
+das GGUF und packt es selbst. Seit dem Port von `agent/hermes-dflash2-q36`
+zieht der q36-Ebenenloop an den
 Blöcken 2, 7, 12, 17, 23, 28, 33, 38 die hidden-Zustände aus dem Modell und
 gibt sie an einen DFlash2-Drafter (`--draft dflash2 --draft-model <pfad>.df2p
 --draft-conf 0.35`), der das Verify-Fenster aus den Taps baut. Das Pack-Werkzeug
@@ -161,6 +166,11 @@ erwartete Stelle kopieren.
 - Identische Dateinamen existieren in mehreren HF-Repos mit unterschiedlichem
   Inhalt — vor dem Akzeptieren Header-Scan (Größe + MTP-Zahl) laufen lassen.
 
+## Engine-Kennung
+
+Die Engine meldet `variant=mini` in ihrer INFO-Zeile; Monitor-Reiter und
+About-Seite des Terminals zeigen damit `engine v0.1.73 mini`.
+
 ## Stand halten
 
 Der Fork steht auf `v0.2.25` (Engine 0.1.73). Für ein Update: Upstream-Zweig aktualisieren,
@@ -168,7 +178,11 @@ dann die Fork-Stellen nachtragen — `STRATA_D_FMTS` in
 `engine/src/kernels/cuda/iq_kernels.cu` (Typ-Liste, beide `#ifdef`-Zweige), die
 Handoff-Zeile (`hand_host`) in `engine/src/program/generate.cpp` falls Upstream die
 Region umschreibt, und die Setup-Automatik: `QWEN36_FILES` + `models` (UD-IQ2_XXS)
-und die mq8-Bau-/`--expert-vram`-Blöcke in `terminal/setup.py`,
+und die mq8-Bau-/`--expert-vram`-Blöcke in `terminal/setup.py`, die
+`DF2_Q36_FILES`-Pinung und die Drafter-Blöcke (`--drafter`, df2p-Packung,
+`--draft`-Argumente) ebenda, der `has_mtp`-Block für `--draft` in
+`terminal/serve/server.py`, der `STRATA_VARIANT`-Marker (`engine/CMakeLists.txt`,
+INFO-Zeile und Manifest in `generate.cpp`, `terminal/serve/web/app.js`),
 `BASE_GIB_MODEL`/`HYBRID_MIN_GIB` in `terminal/strata_control/own_path_fit.py`,
-die Werkzeuge unter `tools/` (`build_mq8.py`, `mtp_requant.cpp`, `mtp_splice.py`,
-`gguf_hdr.py`).
+die Werkzeuge unter `tools/` (`build_mq8.py`, `dflash2_pack_q36.py`,
+`mtp_requant.cpp`, `mtp_splice.py`, `gguf_hdr.py`).

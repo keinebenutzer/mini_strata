@@ -36,6 +36,10 @@ if(STRATA_ENABLE_SYCL)
 endif()
 add_compile_definitions(STRATA_VERSION="${PROJECT_VERSION}")
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/strata_symbols.cmake)   # -DSTRATA_KEEP_SYMBOLS=ON: host debug information, same machine code (release scripts keep the symbol files)
+# mini_strata marker: the Terminal shows it beside the engine version (INFO variant=, Monitor tab).
+# The version string itself stays bare X.Y.Z so setup.py's engine= regex and the stale-binary check keep working.
+set(STRATA_VARIANT "mini" CACHE STRING "Variant marker shown beside the engine version (empty for plain strata)")
+add_compile_definitions(STRATA_VARIANT="${STRATA_VARIANT}")
 # issue #31: release builds keep a PDB beside the exe (not shipped in it), so a minidump from a stalled engine can
 # be read back to the exact source line
 if(MSVC AND CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT STRATA_KEEP_SYMBOLS)   # (STRATA_KEEP_SYMBOLS has its own /Z7 + /DEBUG, cmake/strata_symbols.cmake)

@@ -120,6 +120,7 @@ HF_REVISIONS = {
     "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF": "bba88856f8c3c0c9e40e45f82d05e228b814ac43",  # 2026-10-19 (the new expert-pruned shard 1)
     "unsloth/Qwen3.8-Flash-Next-GGUF": "38bb39ee97821de2c9009abb7e93950eec396e66",                   # 2026-09-30
     "unsloth/Qwen3.6-35B-A3B-MTP-GGUF": "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d",                  # 2026-10-12
+    "ethanwtodd/Qwen3.6-35B-A3B-DFlash2-Q8_0-GGUF": "65aaab9513e9c6608ada7c7d16e6532c198a2296",      # the DFlash2 drafter GGUF (incoai's drafter, ethanwtodd's GGUF build)
     "agentionai/Qwen3.8-Flash-Next-Gyro-GGUF": "1ada08422e404aca51ab9df665f089f34c419c6b",           # 2026-10-13
     "ornith-ai/Ornith-1.5-35B-A3B-GGUF": "12393612fd4f730ff5aadc23e9b8f9648aa49ceb",                 # 2026-08-24
 }
@@ -799,6 +800,7 @@ ORNITH_FILES = {
     "Ornith-1.5-35B-Q8_0.gguf": (37802149280, "de46c4baf4b4dd85ea438bb0f757f21c38841a353506579979bba114311658c3"),
     "mmproj-Ornith-1.5-35B-BF16.gguf": (902822240, "1921a36a85aee56cd2abd27f46701802c9d85a33474792e600df6c3b282a135d"),
 }
+DF2_Q36_FILES = {"Qwen3.6-35B-A3B-DFlash2-Q8_0.gguf": (570468544, "986b8f24ac3469ed122946fb5be5b1fbe186467f2573f84e48bdbf7db278b327")}   # the drafter source; tools/dflash2_pack_q36.py packs it to .df2p (Q4_0: ~300 MB)
 OWN_PATH_FAMILIES = {
     "qwen36": {"title": "Qwen3.6-35B-A3B", "by": "Qwen; GGUFs with the MTP layer by Unsloth", "arch": "qwen35moe",
                "about": "35B mixture of experts with 3B active (256 experts, top-8): a smaller cousin of "
@@ -821,7 +823,11 @@ OWN_PATH_FAMILIES = {
                # pictures: Unsloth's mmproj (the same projector family as Flash-Next's: qwen3vl_merger) through
                # strata-vision; a parallel slot's session: its KV cache (kv_bytes_per_token) and the recurrent state of
                # the 30 GDN layers (state_gb)
-               "vision": True, "state_gb": 0.07},
+               "vision": True, "state_gb": 0.07,
+               # DFlash2: this fork ports the drafter to the q36 engine (measured: +30% on 12-16 GB cards,
+               # on par with the file's MTP head on 4 GB cards); the setup asks and packs the draft file
+               "df2": {"hf": hf("ethanwtodd/Qwen3.6-35B-A3B-DFlash2-Q8_0-GGUF"),
+                       "file": "Qwen3.6-35B-A3B-DFlash2-Q8_0.gguf", "sha256": DF2_Q36_FILES}},
     # Ornith-1.5-35B-A3B: the same engine path as qwen36 above (identical architecture, tensor layout, tokenizer and MTP
     # block), so the KV, MTP and picture figures are the same; only the files, the names and the RAM figures are its own.
     "ornith": {"title": "Ornith-1.5-35B-A3B", "by": "Ornith AI; GGUFs with the MTP layer", "arch": "qwen35moe",
@@ -10241,6 +10247,19 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     kv = a.kv if a.kv in ("fp32", "fp16", "fp8", "fp4", "turbo3") else None   # q36's own --kv widths; Flash-Next's int8/k8v4 do not apply here. turbo3 = the fork's 3-bit rotated KV (mini_strata)
     if a.kv and kv is None:
         warn(f"--kv {a.kv} is a Flash-Next memory format: {fam['title']} takes fp32, fp16, fp8, fp4 or turbo3 - kept at its default (fp32)")
+    drafter = None
+    if fam.get("df2"):                             # DFlash2: this fork's drafter port to the q36 engine (the default)
+        drafter = a.drafter or "dflash2"
+        if drafter == "dflash2" and not a.yes and not a.drafter:
+            say()
+            say("  Drafter (the engine drafts ahead; both keep the model's exact greedy answers):")
+            say("  1) DFlash2   this fork's drafter port: measured +30% on 12-16 GB cards, on par with the")
+            say("               MTP head on 4 GB cards; a 545 MB draft file, packed to ~300 MB")
+            say("  2) MTP       the model file's own draft head (no extra file)")
+            drafter = ["dflash2", "mtp"][int(ask("Drafter?", ["1", "2"], "1", a.yes)) - 1]
+        if drafter == "dflash2" and not a.build:
+            a.build = True      # the q36 --draft wiring lives in this fork's engine: the ready-made engine's q36 path does not have it
+            say("  DFlash2 drafts on this fork's engine: its engine is compiled here (a C++/CUDA compiler is needed)")
     folder = Path(a.gguf_dir) if a.gguf_dir else Path(a.models_dir) / tag
     published = fam["file"].format(q=model)           # the published file's name: its pinned size and SHA-256
     gguf = folder / published
@@ -10300,6 +10319,19 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
             run([sys.executable, str(ROOT / "tools" / "build_mq8.py"), str(gguf), str(mq8)])
         gguf = mq8
         ok(f"model file (mq8): {gguf}")
+    draft = None
+    if drafter == "dflash2":
+        df2 = next((p for p in sorted(folder.glob("*.df2p")) if "dflash2" in p.name.lower()), None)
+        if df2 is None:
+            src = folder / fam["df2"]["file"]
+            if not have(src):
+                download(fam["df2"]["hf"] + src.name, src, "drafter")
+            verify_sha256(src, *fam["df2"]["sha256"][src.name], own=bool(a.gguf_dir))
+            df2 = src.with_name(src.name[:-5] + ".df2p")
+            if not df2.exists():
+                say("  packing the drafter (Q8_0 GGUF -> Q4_0 DF2P, ~300 MB) ...")
+                run([sys.executable, str(ROOT / "tools" / "dflash2_pack_q36.py"), "--q4_0", str(src), str(df2)])
+        ok(f"drafter (DFlash2): {df2}")
     if vision != "none" and fam.get("mmproj"):         # the image encoder: Unsloth's mmproj, pinned, size + SHA-256 checked
         mmproj = folder / fam["mmproj"]
         mmproj_own = bool(a.gguf_dir)
@@ -10337,7 +10369,9 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     step(7, "writing the start script")
     prefill = "256" if vram_gb <= 6.5 else "auto"   # fork: 0.1.66 OOMs on 4 GB cards with auto (512): "not enough VRAM for the hybrid experts' buffers and slots" (measured on a 4 GB A2000); 256 is the working recipe
     args = ["--native", str(gguf), "--max-context", str(ctx), "--prefill", prefill]
-    if fam.get("mtp"):                                 # the MTP draft head: qwen36 has one
+    if drafter == "dflash2" and draft is not None:
+        args += ["--draft", "dflash2", "--draft-model", str(draft), "--draft-conf", "0.35", "--draft-fallback", "none"]
+    elif fam.get("mtp"):                               # the MTP draft head: qwen36 has one
         args += ["--mtp", str(fam["mtp"])]
     if a.kv in ("int8", "q4_0"):                       # the own path's --kv (q36_engine): int8 / 4-bit rotated (fp16/fp8/fp4/turbo3 arrive via kv)
         args += ["--kv", a.kv]
@@ -12644,6 +12678,8 @@ def main() -> int:
                          "precise), turbo2 (2-bit Hadamard-rotated, 320 B/cell), turbo3 (3-bit Hadamard-rotated, "
                          "448 B/cell), k3v8 (asymmetric: rotated 3-bit K + rotated 8-bit V, 752 B/cell), "
                          "k8v4 (hybrid: INT8 K + 4-bit V, 816 B/cell), fp8, k8v8 or fp16 (16-bit, twice the memory of int8)")
+    ap.add_argument("--drafter", choices=["mtp", "dflash2"],
+                    help="qwen36 drafting: dflash2 (this fork's drafter port, measured +30% on 12-16 GB cards, on par with the MTP head on 4 GB cards; the default) or mtp (the model file's own draft head)")
     ap.add_argument("--vision", choices=["yes", "no", "none", "gpu", "cpu"],
                     help="let the model read images (on by default where the model can; yes = the best reader for this card: the CPU "
                          "under 24 GB of VRAM, the GPU from 24 GB, any make; gpu / cpu = that reader; no = text only)")
