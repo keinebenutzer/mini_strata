@@ -10208,8 +10208,9 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     tag = run_tag(a, family, fam, model)
     small_q36 = model == "UD-IQ2_XXS" and float(gpu.get("vram_gb", 0.0)) <= 6.5   # fork: the 4 GB recipe (mq8 hybrid, experts in RAM)
     if small_q36 and a.kv is None:
-        a.kv = "turbo3"      # live-proved on the A2000: --kv turbo3 at ctx 65536 runs on 4 GB (25.11 user test: 3675/4096 MiB);
-                             # the engine's fp32 default wants 2.93 GiB at 64K and dies, q4_0 (0.56 KiB/tok/layer) is the fallback
+        a.kv = "q4_0"      # the proved DFlash2 line on the A2000 (03.12 banner): --kv fp4 (q4_0, rotated). turbo3 rides q36 only since
+                           # the 0220 kernel and was only ever proved with MTP (24./25.11) - turbo3+DF2 has never ran end to end, and the
+                           # first live attempt (04.12) answered garbage. fp32 wants 2.93 GiB at 64K and dies on 4 GB.
     rec_ctx = 32768 if small_q36 and 32768 in own_path_contexts(fam) else own_path_context(fam, gpu.get("vram_gb", 0.0), model)   # 32K is the strict-proved 4 GB step (turbo3@32768 ran on the A2000 24.11.); 64K ran on 0.1.72 but 0.1.73 declined it beside the drafter (live 04.12) - it stays selectable
     if a.context:
         ctx = a.context
@@ -10375,7 +10376,7 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     ok(f"tokenizer: {pack / 'tokenizer'}")
 
     step(7, "writing the start script")
-    prefill = "256" if vram_gb <= 6.5 else "auto"   # fork: 0.1.66 OOMs on 4 GB cards with auto (512): "not enough VRAM for the hybrid experts' buffers and slots" (measured on a 4 GB A2000); 256 is the working recipe
+    prefill = "128" if (drafter == "dflash2" and vram_gb <= 6.5) else ("256" if vram_gb <= 6.5 else "auto")   # fork: 0.1.66 OOMs on 4 GB cards with auto (512): "not enough VRAM for the hybrid experts' buffers and slots" (measured on a 4 GB A2000); the proved DFlash2 line ran --prefill 128 (03.12), the MTP line 256
     args = ["--native", str(gguf), "--max-context", str(ctx), "--prefill", prefill]
     if drafter == "dflash2" and draft is not None:
         args += ["--draft", "dflash2", "--draft-model", str(draft), "--draft-conf", "0.35",
