@@ -49,34 +49,29 @@ gibt sie an einen DFlash2-Drafter (`--draft dflash2 --draft-model <pfad>.df2p
 DF2P-Format; `--q4_0` erzeugt die kleine Fassung (296 MB), die auf eine 4-GB-Karte
 passt (die Q8-Fassung mit 647 MB passt nicht). `--no-mtp-block` gibt das
 MTP-Block-VRAM für einen Solo-Drafter frei. Auf Karten bis 6,5 GB setzt der
-Wizard für UD-IQ2_XXS `--kv q4_0` (Hadamard-rotiert, 0,56 KiB/Token/Ebene —
-der fp32-Standard braucht 2,93 GiB bei 64K und stirbt auf 4 GB; der frühere
-turbo3-Knopf mit 0,44 ist am 04.12. entfernt, siehe unten) und empfiehlt
-32K Kontext (64K bleibt wählbar; 0.1.73 lehnte ihn neben dem Drafter ab); er
-gibt dem Drafter `--expert-vram 0.0` (bewiesener klapp-Schnitt DFlash2@52K
-no-mtp-block 03.12 mit 0,74 GiB frei).
+Wizard für UD-IQ2_XXS außerdem `--kv turbo3` (Hadamard-rotiert, 0,44
+KiB/Token/Ebene — der fp32-Standard braucht 2,93 GiB bei 64K und stirbt auf
+4 GB; q4_0 mit 0,56 ist die Fallback-Stufe), empfiehlt 64K Kontext und gibt
+dem Drafter `--expert-vram 0.0` (bewiesene klapp-Schnitte: turbo3@64K
+25.11. mit 3675/4096 MiB; DFlash2@52K turbo3 no-mtp-block 03.12 mit 0,74
+GiB frei).
 
 Gemessen (A4000 16 GB, sm_86, Build `build-df2`, IQ2_XXS.mq8, 128 Tokens,
 greedy): **MTP2 187,3 Token/s gegen DFlash2 243,0 Token/s (+30 %)**. Auf klapp
 (4 GB) ist der Lauf mit `--kv turbo3 --draft dflash2` noch nicht nachgemessen.
 
-## KV-Modus turbo3 auf dem q36-Pfad: entfernt am 04.12.2026
+## KV-Modus turbo3 auf dem q36-Pfad
 
-Der q36-Pfad hatte seit dem 24.11. (Ast `agent/hermes-mini-turbo3-0220`) ein
-3-Bit-uniformes KV-Format `--kv turbo3` (8 Stufen, 14 Byte pro 32-Block,
-0,44 KiB/Token/Layer statt 0,56 bei q4_0). Es ist ** ersatzlos entfernt**: die
-Kernel waren bitgleich korrekt (Parity: Bitstream, Gather, Dot — grün), aber
-das Format selbst ist für diese Familie zu grob. Beweis am 04.12. auf klapp
-(gleiches Binary 0.1.73, gleiche Config, nur `--kv` verschieden, `--mtp 0`,
-zusätzlich `--no-graph`): q4_0 antwortet sauber, turbo3 zerfällt in eine
-Wiederholungsschleife („the actual question is the actual question is …“),
-schon bei ~200 Token Kontext. Dazu der Decode-Pfad: die Bitstrom-Leser
-(K-Schleife 256 unaligned Byte-Lesungen pro Position gegen 16 bei q4_0)
-ließen den Durchsatz bei gefülltem Kontext auf 15 Token/s einbrechen (25.11.,
-27.11. unabhängig gemessen). Der Turbo3 des HAUPT-Engine-Zweigs
-(`engine/src/kernels/cuda/kv_turbo3.cu`, Flash-Next) bleibt unberührt — dort
-läuft er kohärent. Produktivstandard auf 4 GB: **q4_0** (32K Schritt, mit
-Drafter `--prefill 128 --expert-vram 0`).
+
+Der q36-Pfad kennt neben q4_0 jetzt ein 3-Bit-uniformes KV-Format, wählbar beim
+Engine-Start mit `--kv turbo3` (8 Stufen, 14 Byte pro 32-Block, 448 Byte pro Zelle).
+Es senkt den KV-Speicher auf **0,44 KiB/Token/Layer** statt 0,56 bei q4_0
+(rund 21 % Ersparnis) — der Knopf für das maximale Kontextfenster.
+
+Gemessen auf klapp (RTX A2000 4 GB, Qwen3.6-35B-A3B-UD-IQ2_XXS, Kontext 32768):
+Decode ohne MTP 34,9 Token/s. Mit MTP2 ist turbo3 derzeit im Nachteil
+(17–20 Token/s). **Produktivstandard bleibt daher q4_0 mit MTP2**; turbo3 ist die
+Wahl, wenn das Kontextfenster wichtiger ist als der letzte Durchsatz.
 
 ## Voraussetzungen
 
