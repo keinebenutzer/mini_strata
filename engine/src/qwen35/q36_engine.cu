@@ -2210,6 +2210,16 @@ struct Engine {
             std::fprintf(stderr, "strata-q36: cuBLAS handle failed\n");
             std::exit(1);
         }
+        // Opt-in low-VRAM profile: use the existing sliced prompt attention path.
+        if (const char* low = std::getenv("STRATA_Q36_LOW_VRAM")) {
+            if (std::string(low) == "1") {
+                // At least one query across all heads must fit at maximum context.
+                const size_t min_scores = (size_t) g.n_head * (((size_t) ctx + 7) / 8 * 8);
+                kAttScoreFloats = std::max((size_t) 16 << 20, min_scores);
+                std::fprintf(stderr, "strata-q36: low-VRAM attention scores + probabilities: %.1f MiB\n",
+                             (double) kAttScoreFloats * 6 / (1 << 20));
+            }
+        }
         att_s = dalloc(kAttScoreFloats);
         sk_part = dalloc((size_t) kSplitK * T * (g.n_expert + 1));
         att_p16 = dalloc_t<__half>(kAttScoreFloats);
@@ -4798,6 +4808,17 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
     // Account for H.slot_of_d tables, streams/events, allocator granularity, and pinned-host page-table overhead on
     // card 0 (which increases when --peer-device enables portable pinned mappings, #6425).
     hin.headroom = E.peer_device >= 1 ? ((size_t) 192 << 20) : ((size_t) 96 << 20);
+    // Optional explicit override in MiB; retain the original reserve by default.
+    if (const char* value = std::getenv("STRATA_Q36_HEADROOM_MIB")) {
+        char* end = nullptr;
+        const long mib = std::strtol(value, &end, 10);
+        if (*value < '0' || *value > '9' || end == value || *end != '\0' || mib < 0 || mib > 4096) {
+            err = "STRATA_Q36_HEADROOM_MIB must be an integer between 0 and 4096";
+            return false;
+        }
+        hin.headroom = (size_t) mib << 20;
+    }
+    std::fprintf(stderr, "strata-q36: hybrid VRAM headroom: %zu MiB\n", hin.headroom >> 20);
     strata::qwen35::HybridPlan plan = strata::qwen35::hybrid_plan(hin);
     if (plan.dropped_staging) {
         E.use_pf = false;                 // no streamed prompt path: every batch on slots + the pool, as for a layer set with no fast prompt route
