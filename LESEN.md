@@ -90,13 +90,14 @@ die entscheidende Zeile, nicht der Wrapper-Traceback.
 
 ## KV-Modus turbo3
 
-Der Engine-Start kennt neben `q4_0` das 3-Bit-uniforme KV-Format `--kv turbo3`
+Der q36-Engine-Start kennt neben `q4_0` das 3-Bit-uniforme KV-Format `--kv turbo3`
 (8 Stufen, 14 Byte pro 32-Block, 448 Byte pro Zelle). Es senkt den KV-Speicher auf
 0,44 KiB/Token/Layer statt 0,56 bei `q4_0` (rund 21 % Ersparnis) und ist damit der
-Knopf für das maximale Kontextfenster. Auf klapp (RTX A2000 4 GB,
-Qwen3.6-35B-A3B-UD-IQ2_XXS, Kontext 32768) misst es ohne MTP 34,9 Token/s; mit MTP2
-ist es derzeit im Nachteil (17–20 Token/s). Produktivstandard bleibt daher
-`q4_0` mit MTP2.
+Knopf für das maximale Kontextfenster. Am 04.12. wurde ein Adressierungsfehler im
+V-Leser des Decode-Kernels behoben (flache Byte-Rechnung über Blockzeilen; deshalb
+waren die Antworten vorher kollabiert) — der Modus ist seither wieder brauchbar,
+die Parity deckt die V-Seite ab. Produktivstandard bleibt `q4_0`; turbo3 wählt man
+für Kontextbreite.
 
 ## Upstream-Update
 
