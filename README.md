@@ -40,6 +40,16 @@ zeigt, was jede Stufe gebracht hat.
 Kombination: `SPLIT_PREFILL_ATT=1` verdrängt `ATT_SCORE_MIB` (dann entfallen die Puffer ganz).
 `LOW_VRAM` ist die ältere Stufe; die V3-Variablen überschreiben sie unabhängig.
 
+### Mehr frei: GSP-Reserve der GPU zurückholen (`tools/NVIDIA-speicher_fresser.sh`)
+
+Der NVIDIA-Treiber hält auf vielen GPUs (ab Turing) einen Teil des VRAM als GSP-Firmware-Arbeitsspeicher
+reserviert — auf 4-GB-Karten fehlt dieser Betrag für KV-Cache und Puffer. Das Skript misst die Reserve
+pro GPU (Schwelle: 200 MiB) und schreibt — nur bei freigegebener Architektur (Turing/Ampere/Ada) und
+NVIDIA-Kernelmodul — `options nvidia NVreg_EnableGpuFirmware=0` nach `/etc/modprobe.d/nvidia-gsp.conf`
+und aktualisiert das Initramfs. Es fragt vor jeder Änderung, überschreibt keine bestehende Konfiguration,
+führt **keinen** Neustart aus und wirkt erst nach einem manuellen Neustart. Aufruf:
+`bash tools/NVIDIA-speicher_fresser.sh`
+
 
 <p align="center">
   <picture>
