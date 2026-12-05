@@ -2,6 +2,7 @@
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/kernels/kv_turbo.hpp"
 #include "strata/kernels/kv_turbo3.hpp"
+#include "strata/kernels/kv_fp8.hpp"
 #include "conversation_checked.hpp"
 #include "conversation_copy.hpp"
 #include "conversation_trace.hpp"
@@ -73,7 +74,13 @@ bool layout(const QsaState& st, const ModelGeometry& g, int64_t upto, bool index
     // (Q4_0, turbo2 and turbo3 are always rotated: nothing to tell apart; without the rotation the format is the
     // one it always was.)
     const int rotated = st.kv_rot && !st.kv_q4 && !st.kv_turbo2 && !st.kv_turbo3 && !st.kv_k3v8 && !st.kv_hybrid ? 16 : 0;
-    l = {(st.kv_hybrid ? 3 : qsa_kv_format(st)) + rotated, cells, pooled, s.page_size, 0, 0, 0, 0, 0};
+#if defined(STRATA_KV_FP8)
+    // --kv fp8 (E4M3 bytes in the INT8 layout) is a format of its own (+32): an INT8 state never restores an FP8 image, nor the reverse
+    const int fp8 = st.kv_int8 && strata::kernels::kv_fp8_enabled() ? 32 : 0;
+#else
+    const int fp8 = 0;
+#endif
+    l = {(st.kv_hybrid ? 3 : qsa_kv_format(st)) + rotated + fp8, cells, pooled, s.page_size, 0, 0, 0, 0, 0};
     using conversation_detail::product;
     if (!product(l.data, {(uint64_t) cells, (uint64_t) g.n_head_kv, per}) ||
         !product(l.scales, {(uint64_t) cells, (uint64_t) g.n_head_kv,
