@@ -17,6 +17,26 @@
 > apt-Quelle deaktiviert (`/etc/apt/sources.list.d/cuda-*.list.distUpgrade` nach einem Dist-Upgrade):
 > das vorhandene Toolkit per `CUDA_HOME` zu nennen ist dann der kürzere Weg.
 
+## VRAM sparen über Umgebungsvariablen (q36-Pfad)
+
+Diese Variablen setzt man **vor dem Start** des Modells (gleiche Shell oder im Startskript).
+Sie sind abgestuft: erst `LOW_VRAM`, dann `ATT_SCORE_MIB` enger, dann `SPLIT_PREFILL_ATT` —
+jede Stufe spart mehr, kostet aber Prompt-Durchsatz. Die Zeile `V3 ... MiB` im Startprotokoll
+zeigt, was jede Stufe gebracht hat.
+
+| Variable | Wert | Wirkung |
+|---|---|---|
+| `STRATA_Q36_LOW_VRAM` | `1` | Attention-Puffer auf ihr Minimum schrumpfen (mindestens ein Query über alle Köpfe passt in den vollen Kontext) |
+| `STRATA_Q36_ATT_SCORE_MIB` | 1–384 | Attention-Scores + Wahrscheinlichkeiten exakt diese Größe in MiB statt 256 |
+| `STRATA_Q36_SPLIT_PREFILL_ATT` | `1` | Prompt-Attention ganz über split-K; die GEMM-Attention-Puffer (Scores, K/V-FP16-Kopien) werden gar nicht erst angelegt — größte Ersparnis |
+| `STRATA_Q36_SPLIT_ATT_ROWS` | 1–64 | Query-Tokens pro split-K-Batch (kleiner = kleinere Teilpuffer, Standard 64) |
+| `STRATA_Q36_HEADROOM_MIB` | MiB-Zahl | Reserve für Tabellen/Streams/Allocator selbst setzen statt 96 (192 mit Peer-Karte) |
+| `STRATA_Q36_VRAM_TRACE` | `1` | meldet freien VRAM vor und nach der Experten-Zuteilung — zum Kalibrieren der anderen Stufen |
+
+Kombination: `SPLIT_PREFILL_ATT=1` verdrängt `ATT_SCORE_MIB` (dann entfallen die Puffer ganz).
+`LOW_VRAM` ist die ältere Stufe; die V3-Variablen überschreiben sie unabhängig.
+
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="app/host/public/brand/strata-lockup-dark.svg">
