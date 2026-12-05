@@ -41,6 +41,7 @@ td.log
 /terminal/run-*.bat
 /run-*.bat
 /terminal/run-*.sh
+!/terminal/run-qwen36-ud-iq2_xxs_DUMMY.sh
 /run-*.sh
 /terminal/strata-*.json
 /strata-*.json

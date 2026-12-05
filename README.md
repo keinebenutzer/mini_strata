@@ -32,6 +32,10 @@ zeigt, was jede Stufe gebracht hat.
 | `STRATA_Q36_SPLIT_ATT_ROWS` | 1–64 | Query-Tokens pro split-K-Batch (kleiner = kleinere Teilpuffer, Standard 64) |
 | `STRATA_Q36_HEADROOM_MIB` | MiB-Zahl | Reserve für Tabellen/Streams/Allocator selbst setzen statt 96 (192 mit Peer-Karte) |
 | `STRATA_Q36_VRAM_TRACE` | `1` | meldet freien VRAM vor und nach der Experten-Zuteilung — zum Kalibrieren der anderen Stufen |
+| `STRATA_Q8_PACKED` | `0` | Q8-Gewichtskopien deaktivieren — spart Speicher für die Gewichte |
+| `STRATA_Q36_PLACE_DEBUG` | `1` | protokolliert die Expertenplatzierung (Diagnose) |
+| `STRATA_Q36_NO_MMQ` | `1` | MMQ-Kernel deaktivieren (Verhalten/Vergleichstests) |
+| `STRATA_Q36_KEEP_STAGING` | `1` | Experten-Staging-Puffer erzwingen, kein CPU-Pool-Fallback — auf 4 GB VRAM nicht empfohlen |
 
 Kombination: `SPLIT_PREFILL_ATT=1` verdrängt `ATT_SCORE_MIB` (dann entfallen die Puffer ganz).
 `LOW_VRAM` ist die ältere Stufe; die V3-Variablen überschreiben sie unabhängig.
