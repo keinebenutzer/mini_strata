@@ -1858,6 +1858,23 @@ struct Engine {
     __half* att_p16 = nullptr;         // the probabilities in FP16 (kAttScoreFloats halves)
     __half *k16 = nullptr, *v16 = nullptr, *q16 = nullptr;   // the prompt attention's FP16 operands
     size_t kAttScoreFloats = (size_t) 64 << 20;   // 256 MB (16 M floats when the experts' fit is close)
+    bool split_prefill_att = false;   // opt-in: reuse the existing split-K attention for prompt chunks
+    static long low_vram_env(const char* name, long lo, long hi, long fallback) {
+        const char* v = std::getenv(name);
+        if (!v) return fallback;
+        char* end = nullptr;
+        const long n = std::strtol(v, &end, 10);
+        if (*v < '0' || *v > '9' || end == v || *end != '\0' || n < lo || n > hi) {
+            std::fprintf(stderr, "strata-q36: %s must be an integer between %ld and %ld\n", name, lo, hi);
+            std::exit(1);
+        }
+        return n;
+    }
+    size_t reclaimable_att() const {
+        const size_t floor = std::max((size_t) 16 << 20,
+            (size_t) m->g.n_head * (((size_t) ctx + 7) / 8 * 8));
+        return kAttScoreFloats > floor ? (kAttScoreFloats - floor) * 6 : 0;
+    }
     // the prompt's experts on Strata's fused int8 kernels (moe_fused_iq_q36.cu, CUDA): per layer (fused_on), the rest on MMQ
     // where it has a tile, else the native grouped kernels.  use_pf: every layer's prompt chunks have one of the two, so the
     // hybrid mode streams each layer's experts for a chunk (the strategy MMQ had alone before)
@@ -2220,12 +2237,30 @@ struct Engine {
                              (double) kAttScoreFloats * 6 / (1 << 20));
             }
         }
-        att_s = dalloc(kAttScoreFloats);
+        // V3: independent overrides; absent variables retain the V2 allocation path.
+        const long score_mib = low_vram_env("STRATA_Q36_ATT_SCORE_MIB", 1, 384, 0);
+        split_prefill_att = low_vram_env("STRATA_Q36_SPLIT_PREFILL_ATT", 0, 1, 0) == 1;
+        if (score_mib && !split_prefill_att) {
+            const size_t minimum = (size_t) g.n_head * (((size_t) ctx + 7) / 8 * 8);
+            kAttScoreFloats = std::max(minimum, ((size_t) score_mib << 20) / 6);
+            std::fprintf(stderr, "strata-q36: V3 GEMM attention scores + probabilities: %.2f MiB (requested %ld MiB)\n",
+                         (double) kAttScoreFloats * 6 / (1 << 20), score_mib);
+        }
+        if (!split_prefill_att) att_s = dalloc(kAttScoreFloats);
         sk_part = dalloc((size_t) kSplitK * T * (g.n_expert + 1));
-        att_p16 = dalloc_t<__half>(kAttScoreFloats);
-        k16 = dalloc_t<__half>((size_t) g.n_head_kv * ctx * g.head_dim);
-        v16 = dalloc_t<__half>((size_t) g.n_head_kv * ctx * g.head_dim);
-        q16 = dalloc_t<__half>(T * g.n_head * g.head_dim);
+        if (!split_prefill_att) {
+            att_p16 = dalloc_t<__half>(kAttScoreFloats);
+            k16 = dalloc_t<__half>((size_t) g.n_head_kv * ctx * g.head_dim);
+            v16 = dalloc_t<__half>((size_t) g.n_head_kv * ctx * g.head_dim);
+            q16 = dalloc_t<__half>(T * g.n_head * g.head_dim);
+        } else {
+            // No GEMM attention operands are referenced in split-only mode.
+            const size_t avoided = kAttScoreFloats * 6 + (size_t) g.n_head_kv * ctx * g.head_dim * 4
+                                 + T * g.n_head * g.head_dim * 2;
+            kAttScoreFloats = 0;
+            std::fprintf(stderr, "strata-q36: V3 split-K prompt attention: no GEMM attention buffers (%.2f MiB avoided)\n",
+                         (double) avoided / (1 << 20));
+        }
         const bool mmq_avail = MMQ::built() && std::getenv("STRATA_Q36_NO_MMQ") == nullptr;
         auto mmq_ok = [&](const Layer& L) {
             return MMQ::supported(L.L.gu_type) && MMQ::supported(L.L.d_type) && MMQ::fits(L.L.gu_type, 2 * g.n_ff) &&
@@ -2348,7 +2383,11 @@ struct Engine {
         ami = dalloc_t<int32_t>((size_t) kArgBlocks * kVerify);
         CK(cudaHostAlloc((void**) &hpin, 64 * sizeof(int32_t), cudaHostAllocDefault));
         n_chunk = (ctx + kChunkCells - 1) / kChunkCells;
-        att_rows = (int) (g.n_head * std::min<int64_t>((int64_t) T, 64));   // 64 query tokens per attention batch
+        const long split_rows = low_vram_env("STRATA_Q36_SPLIT_ATT_ROWS", 1, 64, 64);
+        att_rows = (int) (g.n_head * std::min<int64_t>((int64_t) T, split_rows));
+        if (std::getenv("STRATA_Q36_SPLIT_ATT_ROWS"))
+            std::fprintf(stderr, "strata-q36: V3 split-K attention: %d query tokens, %.2f MiB partial buffers\n",
+                         (int) (att_rows / g.n_head), (double) att_rows * n_chunk * (g.head_dim + 2) * 4 / (1 << 20));
         pacc = dalloc((size_t) att_rows * n_chunk * g.head_dim);
         pm = dalloc((size_t) att_rows * n_chunk);
         pl = dalloc((size_t) att_rows * n_chunk);
@@ -2392,7 +2431,7 @@ struct Engine {
                 std::exit(1);
             }
             if (n_sess == 1) {   // #5715: one session whose context cannot fit, said in words before the allocation fails
-                const size_t shared_tok = (size_t) g.n_head_kv * g.head_dim * 2 * 2;   // the fp16 K / V copy (k16 / v16 above)
+                const size_t shared_tok = split_prefill_att ? 0 : (size_t) g.n_head_kv * g.head_dim * 2 * 2;   // the fp16 K / V copy (k16 / v16 above)
                 const size_t kv_tok = kv_tok_1;
                 const size_t ne = (size_t) g.n_expert;
                 size_t total_main = 0, max_layer = 0, packed = 0;
@@ -2405,7 +2444,7 @@ struct Engine {
                 const size_t peer_headroom = peer_device >= 1 ? ((size_t) 192 << 20) : 0;
                 const strata::qwen35::OneSessionFit f = strata::qwen35::one_session_fit(
                     {(size_t) ctx, kv_tok, shared_tok, per - kv_tok * (size_t) ctx, fr0, total_main, packed,
-                     kAttScoreFloats > ((size_t) 16 << 20) ? (kAttScoreFloats - ((size_t) 16 << 20)) * 6 : 0,
+                     reclaimable_att(),
                      strata::qwen35::one_session_staging_counted(use_mmq, n_i8 > 0, use_pf, MMQ::built())
                          ? 2 * (max_layer + kMmqTail) : 0, T * Kp * N * 4 + T * Kp * 4, peer_headroom});
                 if (f.refuse) {   // the old ending: the bare cudaMalloc line in alloc_session, or the hybrid buffers' text in place_experts
@@ -3111,7 +3150,7 @@ struct Engine {
                                                                       rows_mode ? nullptr : (__half*) vsc[li], H, HKV, HD,
                                                                       m->n_rot, dpos, ctx, m->rope_base, m->eps, d_delta,
                                                                       mtab_now, rs);
-            if (T > kGemmT) {
+            if (T > kGemmT && !split_prefill_att) {
                 // a prompt chunk: scores = Q K^T and out = P V as FP16 GEMMs (FP32 accumulation, FP32 scores) per KV
                 // head (its query heads one strided batch over the shared K / V), the causal softmax in between writing
                 // FP16 probabilities; the queries in slices whose scores fit
@@ -3920,6 +3959,10 @@ struct Engine {
     }
 
     void shrink_att(size_t floats) {
+        if (split_prefill_att) return;
+        const size_t minimum = (size_t) m->g.n_head * (((size_t) ctx + 7) / 8 * 8);
+        floats = std::max(floats, minimum);
+        if (floats >= kAttScoreFloats) return;
         CK(cudaDeviceSynchronize());
         CK(cudaFree(att_s));
         CK(cudaFree(att_p16));
@@ -4713,7 +4756,7 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
     for (const auto& pk : m.packed) packed_bytes += std::get<2>(pk);
     size_t main_need = 0;   // the main layers' experts (the MTP block's can go to the CPU, see below)
     for (Layer& L : m.layers) main_need += L.stride * (size_t) ne + kMmqTail;
-    const size_t slack = ((size_t) 512 << 20) + (E.kAttScoreFloats - ((size_t) 16 << 20)) * 6;   // reserve + scores
+    const size_t slack = ((size_t) 512 << 20) + E.reclaimable_att();   // reserve + scores
     const bool mtp_cpu_ok = m.has_mtp && std::getenv("STRATA_Q36_NO_MTP_CPU") == nullptr;
     if (slots <= 0 && vram_gib < 0 && total > budget && packed_bytes > 0 &&
         (total <= budget + packed_bytes || (mtp_cpu_ok && main_need <= budget + packed_bytes + slack)) &&
@@ -4740,7 +4783,7 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
     for (Layer& L : m.layers) total_main += L.stride * (size_t) ne + kMmqTail;
     bool mtp_only = false;
     if (slots <= 0 && vram_gib < 0 && m.has_mtp && total > budget2 && std::getenv("STRATA_Q36_NO_MTP_CPU") == nullptr) {
-        const size_t att_save = (E.kAttScoreFloats - ((size_t) 16 << 20)) * 6;   // att_s (4 B) + att_p16 (2 B)
+        const size_t att_save = E.reclaimable_att();   // att_s (4 B) + att_p16 (2 B)
         const size_t small_reserve = (size_t) 256 << 20;
         const size_t room = fr + att_save > small_reserve ? fr + att_save - small_reserve : 0;
         if (total_main + ((size_t) 64 << 20) <= budget2) {
@@ -4859,6 +4902,13 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
             err = "no host memory for the experts (" + std::to_string(host >> 20) + " MiB)";
             return false;
         }
+    }
+    if (Engine::low_vram_env("STRATA_Q36_VRAM_TRACE", 0, 1, 0)) {
+        size_t after_pin = 0, total_vram = 0;
+        CK(cudaMemGetInfo(&after_pin, &total_vram));
+        std::fprintf(stderr, "strata-q36: V3 expert allocation: before plan %.2f MiB free, after host arena %.2f MiB free, host %.2f MiB, slots %d, per slot %.2f MiB\n",
+                     (double) fr / (1 << 20), (double) after_pin / (1 << 20), (double) host / (1 << 20), S,
+                     (double) per_slot / (1 << 20));
     }
     size_t off = 0;
     const size_t T = (size_t) E.tmax, N = (size_t) g.n_embd, Kp = (size_t) m.top_k;
