@@ -70,6 +70,7 @@ for flavor in $(echo "$flavor_list" | tr ',' ' '); do
   $PY "$here/fetch-engines.py" --out "$work" --skip-missing --flavors "$flavor" $src_arg > "$work/.fetch.out"
   line=$(tail -1 "$work/.fetch.out")
   bflavor=$(echo "$line" | cut -f2); folder=$(echo "$line" | cut -f3); hy4_folder=$(echo "$line" | cut -f4)
+  ling_folder=$(echo "$line" | cut -f5); q4_folder=$(echo "$line" | cut -f6)
   if [ "$folder" = "SKIP" ] || [ -z "$folder" ]; then echo "$flavor: no package in this release, skipped"; continue; fi
   img="$image:$version-$flavor"
   if [ -n "$hy4_folder" ] && [ -d "$hy4_folder" ]; then
@@ -77,11 +78,20 @@ for flavor in $(echo "$flavor_list" | tr ',' ' '); do
   else
     "$here/build.sh" --flavor "$bflavor" --engine "$folder" --tag "$img" --version "$version" --repo "$repo"
   fi
+  if [ -n "$ling_folder" ] && [ -d "$ling_folder" ]; then
+    set -- "$@" --shape-engine "ling32:$ling_folder"
+  fi
+  if [ -n "$q4_folder" ] && [ -d "$q4_folder" ]; then
+    set -- "$@" --shape-engine "q4_lite:$q4_folder"          # Qwen4-35B-A3B: strata-q4-lite + strata + strata-vision (0.2.26)
+  fi
+  "$here/build.sh" "$@"
   [ -n "$latest" ] && docker tag "$img" "$image:latest-$flavor"
   # the image starts and its Terminal runs (no GPU needed for this)
   docker run --rm --entrypoint /opt/strata/terminal/bin/strata "$img" --version
   rm -rf "$folder"
   [ -n "$hy4_folder" ] && rm -rf "$hy4_folder"
+  [ -n "$ling_folder" ] && rm -rf "$ling_folder"
+  [ -n "$q4_folder" ] && rm -rf "$q4_folder"
   if [ -n "$push" ]; then
     docker push "$img"
     [ -n "$latest" ] && docker push "$image:latest-$flavor"
