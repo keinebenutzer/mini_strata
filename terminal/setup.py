@@ -11611,6 +11611,178 @@ def install_ling32_air(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adop
     return start(cfg_path, port)
 
 
+#: OpenBMB MiniCPM5-15B-A2.5B: the first family whose engine is llama.cpp itself. The engine component is llama.cpp's
+#: daily CUDA release pack (strata_control/llama_engine.py fetches it into the shape folder and writes the manifest:
+#: `local: true`, no signature), and the program serve starts is the protocol wrapper `strata-minicpm5`
+#: (terminal/tools/strata-minicpm5): READY / GEN / T / DONE in, llama.cpp's own /detokenize and /completion stream out.
+#: The model is one GGUF off Hugging Face; DSpark is llama.cpp's speculative drafter (measured on klapp's A2000:
+#: ~49-55 t/s decode, against ~33-37 for qwen36 under Strata on the same card).
+MINICPM5_FILES = {
+    "MiniCPM5-15B-A2.5B-Q4_K_M.gguf": (9115883936, "658e7b698a9ad0a7bd061b9a676a48c5c6acc0cf8bb98e327d6b3c8b306cf523"),
+    "MiniCPM5-15B-A2.5B-Q8_0.gguf": (15971711008, "ae49af3be3980a40dd8761b9674e73b1324ff1e51afe25044ae3480eb2180f03"),
+}
+DF_MINICPM5_FILES = {"MiniCPM5-15B-A2.5B-DSpark.gguf": (862445472, "13841d58795d722acfe260b30f8ef2bcd7dfa83709309287d399bb7ecd46df9e")}
+MINICPM5_CONTEXTS = (8192, 16384, 32768)
+MINICPM5_DEFAULT_CONTEXT = 8192                        # klapp's proved line (-c 8096); the model itself was trained for far more
+
+MINICPM5_FAMILIES = {
+    "minicpm5": {"title": "MiniCPM5-15B-A2.5B", "by": "OpenBMB; GGUFs on Hugging Face", "arch": "minicpm5_moe",
+                 "about": "15B mixture of experts with 2.5B active (160 experts, top-16 plus one shared): this fork runs it on llama.cpp's engine",
+                 "hf": hf("openbmb/MiniCPM5-15B-A2.5B-GGUF"), "file": "MiniCPM5-15B-A2.5B-{q}.gguf", "tag": "minicpm5-",
+                 "name": "minicpm5-15b-a2.5b", "license": "the model card names the licence: https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B",
+                 "models": {"Q4_K_M": {"about": "4-bit, the size measured on klapp (~49-55 t/s with DSpark)", "ram_gb": 16},
+                            "Q8_0": {"about": "8-bit, closer to the full model", "ram_gb": 24}},
+                 "sha256": MINICPM5_FILES,
+                 # llama.cpp's KV cache per context token: 28 layers, 2 KV heads x 128, K and V in fp16 (-ctk/-ctv q4_0 cuts it to a quarter)
+                 "kv_bytes_per_token": 28 * 2 * 128 * 2 * 2,
+                 # DSpark: llama.cpp's drafter (the klapp line runs it: --spec-type draft-dspark, acceptance 59-66%)
+                 "draft": {"hf": hf("openbmb/MiniCPM5-15B-A2.5B-DSpark-GGUF"),
+                           "file": "MiniCPM5-15B-A2.5B-DSpark.gguf", "sha256": DF_MINICPM5_FILES}}
+}
+
+
+def minicpm5_folder(a) -> Path:
+    """Where the MiniCPM5 files live: --gguf-dir (the person's own folder or file), else <models>/minicpm5-15b-a2.5b."""
+    if getattr(a, "gguf_dir", None):
+        p = Path(a.gguf_dir)
+        return p.parent if p.is_file() else p
+    return Path(getattr(a, "models_dir", None) or (home() / "models")) / "minicpm5-15b-a2.5b"
+
+
+def minicpm5_offered(a=None) -> bool:
+    """Offered everywhere: the engine is llama.cpp's CUDA pack, which needs nothing but an NVIDIA card (checked in the installer)."""
+    return True
+
+
+def minicpm5_have(a, dst: Path) -> bool:
+    if not dst.is_file():
+        return False
+    if done(dst) or bool(getattr(a, "gguf_dir", None)):
+        return True
+    pin = MINICPM5_FILES.get(dst.name) or DF_MINICPM5_FILES.get(dst.name)
+    return bool(pin and dst.stat().st_size == pin[0] and not dst.with_name(dst.name + ".part").exists())
+
+
+def minicpm5_fetch(a, table: dict, name: str, folder: Path, own: bool) -> Path:
+    """One MiniCPM5 file in `folder`, whole and checked: already there, or downloaded from Hugging Face and verified
+    against its pinned size and SHA-256 (MINICPM5_FILES / DF_MINICPM5_FILES)."""
+    dst = folder / name
+    if minicpm5_have(a, dst):
+        ok(f"{name} already downloaded")
+        verify_sha256(dst, *table["sha256"][name], own=own)
+        return dst
+    if own:
+        fail(f"{dst} is missing", f"put {name} in {folder}, or drop --gguf-dir to download it")
+    download(table["hf"] + name, dst, name)
+    verify_sha256(dst, *table["sha256"][name], own=own)
+    return dst
+
+
+def install_minicpm5(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
+    """Steps 2-7 for MiniCPM5-15B-A2.5B (MINICPM5_FAMILIES): the size, the context, the engine (llama.cpp's daily CUDA
+    release pack as a local component of the shape minicpm5, fetched by strata_control/llama_engine.py), the model file
+    (pinned size and SHA-256), the DSpark drafter (on by default like klapp's line; --drafter off leaves it out), the
+    tokenizer from the model file, the config and the start script."""
+    fam = MINICPM5_FAMILIES[family]
+    say()
+    say(f"  {fam['title']} - {fam['by']}: {fam['about']}")
+    ok(f"model: {fam['title']}")
+    say(f"  Its license: {fam['license']}")
+    if hip or amd:
+        fail(f"{fam['title']} runs on NVIDIA for now (llama.cpp's CUDA pack)", "choose another family for this card")
+    model = a.model or "Q4_K_M"
+    if model not in fam["models"]:
+        fail(f"{fam['title']} has no {model} model file", "choose: " + ", ".join(fam["models"]))
+    ok(f"size: {model}")
+    ctx = a.context or MINICPM5_DEFAULT_CONTEXT
+    if not a.context:
+        say()
+        say("  Context length = how much text the model can see at once (8K by default; klapp's proved line).")
+        for i, c in enumerate(MINICPM5_CONTEXTS, 1):
+            say(f"  {i}) {c // 1024}K tokens" + ("   (recommended)" if c == MINICPM5_DEFAULT_CONTEXT else ""))
+        ctx = MINICPM5_CONTEXTS[int(ask("Context?", [str(i) for i in range(1, len(MINICPM5_CONTEXTS) + 1)],
+                                        str(MINICPM5_CONTEXTS.index(MINICPM5_DEFAULT_CONTEXT) + 1), a.yes)) - 1]
+    ok(f"context: {ctx} tokens")
+    drafter = getattr(a, "drafter", None) or "dspark"           # llama.cpp's DSpark by default (the klapp line); --drafter off leaves it out
+    if drafter not in ("dspark", "off"):
+        warn(f"--drafter {drafter} is not a MiniCPM5 drafter: DSpark it is (or --drafter off)")
+        drafter = "dspark"
+    tag = run_tag(a, family, fam, model)
+    folder = minicpm5_folder(a)
+    own = bool(getattr(a, "gguf_dir", None))
+    gguf_name = fam["file"].format(q=model)
+    draft_name = fam["draft"]["file"]
+    left = 0.0 if minicpm5_have(a, folder / gguf_name) else fam["sha256"][gguf_name][0] / 1e9
+    if drafter == "dspark" and not minicpm5_have(a, folder / draft_name):
+        left += fam["draft"]["sha256"][draft_name][0] / 1e9
+    free = free_gb(folder) if folder.exists() or folder.parent.exists() else None
+    if left and free is not None and free < left:
+        fail(f"not enough free disk space in {folder}: need ~{left:.0f} GB, {free:.0f} GB free",
+             ("use --data-dir on a bigger drive" if CONTROL else "use --models-dir on a bigger drive"))
+    if left and free is not None and free < left + 1:
+        warn(f"little free disk space in {folder}: {free:.1f} GB free for about {left:.1f} GB. Setup goes on and should fit")
+
+    step(3, "Python packages")
+    pip_install(runtime_packages(), "numpy, jinja2, regex, pyyaml, tqdm, requests, cmake, ninja, pillow, psutil, textual (the screens)")
+
+    step(4, "the llama.cpp engine (strata-minicpm5)")
+    from strata_control import llama_engine, shape_engine
+    SHAPE_ENGINE.clear()
+    SHAPE_ENGINE["shape"], SHAPE_ENGINE["title"] = shape_engine.MINICPM5_SHAPE, fam["title"]
+    try:
+        eng = llama_engine.ensure(shape_engine.MINICPM5_SHAPE, say=say)
+    except OSError as exc:
+        fail(f"the llama.cpp engine could not be fetched: {exc}", "check the internet connection and run this again (nothing is downloaded twice)")
+    lib_dirs = [str(eng)]
+    ok(f"engine: {eng / shape_engine.exe_name(shape_engine.MINICPM5_SHAPE)}")
+
+    step(5, f"downloading {fam['title']} {model}")
+    folder.mkdir(parents=True, exist_ok=True)
+    gguf = minicpm5_fetch(a, fam, gguf_name, folder, own)
+    ok(f"model file: {gguf}")
+    draft = None
+    if drafter == "dspark":
+        try:
+            draft = minicpm5_fetch(a, fam["draft"], draft_name, folder, own)
+            ok(f"drafter: {draft}")
+        except SystemExit:                            # a drafter that cannot be fetched never stops the model's install
+            warn(f"the DSpark drafter could not be fetched or checked: MiniCPM5 starts without it (run this again when it can, or put the file in {folder})")
+
+    step(6, "preparing the model for Strata")
+    data, _ = data_folder_for(a)
+    pack = data / "packs" / tag.lower()            # only the tokenizer: llama.cpp reads the GGUF itself
+    if not (pack / "tokenizer" / "vocab.json").exists():
+        run([sys.executable, str(ROOT / "tools" / "strata_tokenizer.py"), "--gguf", str(gguf), "--out", str(pack)],
+            env=dict(os.environ))
+    ok(f"tokenizer: {pack / 'tokenizer'}")
+
+    step(7, "writing the start script")
+    args = ["--model", str(gguf), "--max-context", str(ctx)]
+    if draft is not None:
+        args += ["--draft-model", str(draft)]
+    cfg = {"exe": engine_exe(eng), "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
+           "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"],
+           "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port, "drafting": "off"}
+    if a.host:
+        cfg["host"] = a.host
+    if a.api_key:
+        cfg["api_key"] = a.api_key
+    if a.browser is not None:
+        cfg["open_browser"] = a.browser
+    cfg_path = home() / f"strata-{tag.lower()}.json"
+    write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, explicit_args(a))
+    script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
+    ok(f"start script: {script.name}")
+    say()
+    say("All set.")
+    say(f"  API (OpenAI):     http://127.0.0.1:{port}/v1   (any API key; model name: {fam['name']})")
+    say(f"  API (Anthropic):  http://127.0.0.1:{port}/v1/messages")
+    say(f"  Next time:        just run {'START-HERE.bat' if WIN else './setup.sh'} (or {script.name}) - it starts right away")
+    if a.no_start:
+        return 0
+    return start(cfg_path, port)
+
+
 #: Qwen Qwen4-35B-A3B (`.strata` v1.2, three builds Compact / Balanced / Ultra + a PLE n-gram GGUF + optional Vision, MTP and Loop): the engine is the shape engine of the q4_lite geometry
 #: (component strata-q4-lite, a compile of the Strata engine program; strata_control/shape_engine.py).  Its own installer, install_qwen4; files, sizes, the build rule and the engine-pick
 #: table are strata_control/qwen4_family.py and qwen4_fit.py.  The command line the engine takes is qwen4_family.ENGINE_FILE_FLAGS (provisional until Q4-CORE's CORE-API.md).
@@ -14930,9 +15102,10 @@ def main() -> int:
                 *(f for f in HY4_FAMILIES if hy4_offered(a)),
                 *(f for f in INKLING_FAMILIES if inkling_offered(a)),
                 *(f for f in LING32_FAMILIES if ling32_offered(a)),
-                *(f for f in QWEN4_FAMILIES if qwen4_offered(a))]
+                *(f for f in QWEN4_FAMILIES if qwen4_offered(a)),
+                *(f for f in MINICPM5_FAMILIES if minicpm5_offered(a))]
         for j, f in enumerate(rest, len(fams) + 1):    # families with an engine path of their own
-            d = {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **QWEN4_FAMILIES}[f]
+            d = {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **QWEN4_FAMILIES, **MINICPM5_FAMILIES}[f]
             say(f"  {j}) {cyan}{d['title']:20s}{reset} {d['by']} - {d['about']}   [new]" + (f"   ({FEED_UNAVAILABLE[f]['reason']})" if f in FEED_UNAVAILABLE else "")
                 + ("   (recommended for this PC)" if f == rec_fam else ""))
         for u in FEED_UNAVAILABLE.values():            # a feed model this engine does not run: said, never offered (unless the owner's rule allows it, above)
@@ -14951,6 +15124,8 @@ def main() -> int:
         return install_inkling2(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in LING32_FAMILIES:                      # Ling-3.2-Air: its own engine program (strata-ling32), one file, the memory tier by the PC, its own steps 2-7
         return install_ling32_air(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
+    if family in MINICPM5_FAMILIES:                    # MiniCPM5: llama.cpp's engine (the daily CUDA pack as a local component) behind the strata-minicpm5 wrapper, its own steps 2-7
+        return install_minicpm5(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in QWEN4_FAMILIES:                       # Qwen4-35B-A3B: the engine of the shape q4_lite (strata-q4-lite), the build by the PC, its own steps 2-7
         return install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     fam = FAMILIES[family]

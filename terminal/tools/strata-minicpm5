@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""strata-minicpm5: serve's engine protocol (READY / GEN / T / DONE) in front of llama.cpp's llama-server.
+
+serve starts it as `strata-minicpm5 --serve <args>` (terminal/serve/server.py) and feeds it
+`GEN <max_new> [key=value ...] <id,id,...>` lines; this answers `T <id>` lines and one `DONE ...` line, exactly
+like Strata's own engines.  The model itself runs in a `llama-server` from the same component folder (the daily
+CUDA pack that strata_control/llama_engine.py fetched): the request's token ids go over llama.cpp's own
+`/detokenize` (special tokens as literals) into `/completion` with `parse_special`, and every streamed chunk
+carries the sampled token id (`tokens: [id]`), so the ids back to serve are llama.cpp's, not a re-encoding.
+
+One request at a time (serve's FIFO serializes them anyway).  No STOP: llama.cpp's HTTP API has no way to
+cancel one running completion, so READY names no flags and serve waits for DONE like it does for every engine
+without `stop`.
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+LOAD_TIMEOUT_S = 900.0
+
+#: llama.cpp sampling keys per serve GEN key (the rest of serve's keys are ignored: llama.cpp has no counterpart).
+SAMPLING = {"temperature": "temperature", "top_p": "top_p", "top_k": "top_k", "min_p": "min_p",
+            "penalty_repeat": "repeat_penalty", "penalty_freq": "frequency_penalty",
+            "penalty_present": "presence_penalty", "seed": "seed"}
+
+
+def say(msg: str) -> None:
+    print(f"[strata-minicpm5] {msg}", file=sys.stderr, flush=True)
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Engine:
+    def __init__(self, args) -> None:
+        self.ctx = args.max_context
+        self.port = free_port()
+        cmd = [str(HERE / "llama-server"), "-m", str(args.model), "-c", str(self.ctx),
+               "-ngl", "99", "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0",
+               "--cpu-moe", "--moe-cache-mib", str(args.moe_cache_mib), "--moe-cache-cpu-share", "1.0",
+               "--reasoning-effort", args.reasoning_effort, "--reasoning-budget", str(args.reasoning_budget),
+               "--host", "127.0.0.1", "--port", str(self.port)]
+        if args.draft_model:
+            cmd += ["-md", str(args.draft_model), "--spec-type", "draft-dspark",
+                    "--spec-draft-n-max", str(args.spec_draft_n_max), "--spec-draft-p-min", "0"]
+        cmd += list(args.llama_arg or [])
+        env = dict(os.environ)
+        env["LD_LIBRARY_PATH"] = str(HERE) + os.pathsep + env.get("LD_LIBRARY_PATH", "")
+        say("starting: " + " ".join(cmd))
+        self.proc = subprocess.Popen(cmd, cwd=str(HERE), env=env)   # stderr stays with serve's log: llama.cpp's lines belong there
+        self.deadline = time.monotonic() + LOAD_TIMEOUT_S
+
+    def wait_ready(self) -> str:
+        while time.monotonic() < self.deadline:
+            if self.proc.poll() is not None:
+                raise SystemExit(f"llama-server exited with {self.proc.returncode} while loading")
+            try:
+                status, body = self._call("GET", "/health")
+                if status == 200:
+                    return body
+            except (OSError, http.client.HTTPException, ValueError):
+                pass
+            time.sleep(2.0)
+        raise SystemExit("llama-server did not become healthy in time")
+
+    def _call(self, method: str, path: str, payload=None, timeout: float = 3600.0):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+        try:
+            body = json.dumps(payload) if payload is not None else None
+            conn.request(method, path, body=body, headers={"Content-Type": "application/json"} if body else {})
+            resp = conn.getresponse()
+            return resp.status, resp.read().decode("utf-8", "replace")
+        finally:
+            conn.close()
+
+    def post_stream(self, payload):
+        """POST /completion with stream=true; yield each SSE data object until the connection ends."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3600.0)
+        conn.request("POST", "/completion", body=json.dumps(payload),
+                     headers={"Content-Type": "application/json", "Accept": "text/event-stream"})
+        resp = conn.getresponse()
+        if resp.status != 200:
+            raise RuntimeError(f"llama-server /completion answered {resp.status}: {resp.read().decode('utf-8', 'replace')[:300]}")
+        try:
+            while True:
+                line = resp.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", "replace").strip()
+                if not text.startswith("data:"):
+                    continue
+                try:
+                    yield json.loads(text[5:].strip())
+                except ValueError:
+                    continue
+        finally:
+            conn.close()
+
+    def shutdown(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+
+def parse_gen(line: str):
+    """`GEN <max_new> [key=value ...] <id,id,...>` -> (max_new, {llama sampling keys}, [ids]).  Same grammar as
+    the q36 engine's request() (engine/src/qwen35/q36_engine.cu): keys before the id list, ids comma-separated."""
+    p = line.split()
+    if len(p) < 3:
+        return None
+    try:
+        max_new = int(p[1])
+    except ValueError:
+        return None
+    keys, ids_field = {}, None
+    for tok in p[2:]:
+        if "," in tok or tok.lstrip("-").isdigit():
+            ids_field = tok
+            break
+        key, sep, value = tok.partition("=")
+        if sep and key in SAMPLING:
+            keys[SAMPLING[key]] = float(value) if key not in ("top_k", "seed") else int(float(value))
+    if ids_field is None or max_new < 1:
+        return None
+    try:
+        ids = [int(t) for t in ids_field.split(",") if t != ""]
+    except ValueError:
+        return None
+    return max_new, keys, ids
+
+
+def request(eng: Engine, max_new: int, keys: dict, ids: list) -> None:
+    t0 = time.monotonic()
+    status, body = eng._call("POST", "/detokenize", {"tokens": ids, "special": True})
+    if status != 200:
+        print(f"ERR the llama-server refused the prompt ({status})", flush=True)
+        return
+    prompt = json.loads(body).get("content", "")
+    payload = {"prompt": prompt, "n_predict": max_new, "stream": True, "parse_special": True, "cache_prompt": True}
+    payload.update(keys)
+    produced, first_ms, finish = 0, None, "length"
+    prompt_n, reused = len(ids), 0
+    for chunk in eng.post_stream(payload):
+        for tok in chunk.get("tokens") or []:
+            if isinstance(tok, int):
+                produced += 1
+                print(f"T {tok}", flush=True)
+        if first_ms is None and produced:
+            first_ms = (time.monotonic() - t0) * 1000.0
+        stop_type = chunk.get("stop_type")
+        if stop_type:
+            finish = {"eos": "stop", "limit": "length", "timeout": "length"}.get(stop_type, stop_type)
+        if chunk.get("timing"):
+            prompt_n = int(chunk.get("n_prompt_tokens") or prompt_n)
+            reused = int(chunk.get("n_prompt_tokens_cached") or 0)
+    total_ms = (time.monotonic() - t0) * 1000.0
+    prompt_ms = first_ms if first_ms is not None else total_ms
+    decode_ms = total_ms - prompt_ms
+    read = max(prompt_n - reused, 0)
+    # the DONE fields as serve reads them (serve/server.py _parse_done): drafts stay 0 (llama.cpp's speculative
+    # counters are not in the stream), the trailing zeros are the expert tiers a llama.cpp engine never has
+    print(f"DONE {produced} {prompt_n} {prompt_ms:.1f} {decode_ms:.1f} {finish} 0 0 {reused} 0 0 0 0 0.0 {read} 0", flush=True)
+
+
+def main() -> int:
+    import argparse
+    ap = argparse.ArgumentParser(prog="strata-minicpm5", description="serve protocol in front of llama.cpp (MiniCPM5)")
+    ap.add_argument("--serve", action="store_true", help="the mode serve starts the engine in (this program only ever serves)")
+    ap.add_argument("--model", required=True, type=Path)
+    ap.add_argument("--max-context", type=int, default=8192)
+    ap.add_argument("--draft-model", type=Path, default=None)
+    ap.add_argument("--moe-cache-mib", type=int, default=2404)
+    ap.add_argument("--reasoning-effort", default="low", choices=("low", "medium", "high"))
+    ap.add_argument("--reasoning-budget", type=int, default=128)
+    ap.add_argument("--spec-draft-n-max", type=int, default=2)
+    ap.add_argument("--llama-arg", action="append", default=[], help="one extra llama-server argument (repeatable)")
+    ap.add_argument("--version", action="store_true", help="name this engine (the shape check serve runs on a component)")
+    a = ap.parse_args()
+    if a.version:
+        build = ""
+        try:
+            build = json.loads((HERE / "BUILD.json").read_text(encoding="utf-8-sig")).get("source", "")
+        except (OSError, ValueError):
+            pass
+        print(f"strata-minicpm5 minicpm5 {build or '(llama.cpp component)'}")
+        return 0
+    if not a.serve:
+        print("strata-minicpm5 runs as serve's engine: --serve (see terminal/serve/server.py)", file=sys.stderr)
+        return 2
+    eng = Engine(a)
+    eng.wait_ready()
+    print("INFO variant=minicpm5-llama", flush=True)
+    print(f"INFO llama_port={eng.port}", flush=True)
+    print(f"INFO model={a.model.name}", flush=True)
+    print(f"READY {a.max_context}", flush=True)
+    try:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            if line == "BYE" or line.startswith("QUIT"):
+                break
+            if line.startswith("STOP"):
+                continue                       # READY named no `stop`: serve does not send it; ignore it if it ever does
+            parsed = parse_gen(line)
+            if parsed is None:
+                print("ERR expected: GEN <max_new> [key=value ...] <id,id,...>", flush=True)
+                continue
+            try:
+                request(eng, *parsed)
+            except (OSError, http.client.HTTPException, RuntimeError, ValueError) as exc:
+                say(f"request failed: {exc}")
+                print(f"ERR llama.cpp request failed: {exc}", flush=True)
+                if eng.proc.poll() is not None:
+                    break
+    finally:
+        eng.shutdown()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

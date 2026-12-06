@@ -131,7 +131,11 @@ HY4_SHAPE = "hy4"
 INKLING_SHAPE = "inkling2"
 #: inclusionAI Ling-3.2-Air is the third one (`strata-ling32`, component id strata-ling32 by the general rule): own program, no Qwen geometry, `--version` names it.
 LING32_SHAPE = "ling32"
-CUSTOM_SHAPES = frozenset({HY4_SHAPE, INKLING_SHAPE, LING32_SHAPE})
+#: MiniCPM5-15B-A2.5B (OpenBMB) is the fourth: its engine is llama.cpp's `llama-server` (the daily CUDA build, fetched by
+#: strata_control/llama_engine.py into this shape's component folder) behind the `strata-minicpm5` protocol wrapper
+#: (terminal/tools/strata-minicpm5): the wrapper speaks serve's READY/GEN/T/DONE lines and drives llama-server's HTTP API.
+MINICPM5_SHAPE = "minicpm5"
+CUSTOM_SHAPES = frozenset({HY4_SHAPE, INKLING_SHAPE, LING32_SHAPE, MINICPM5_SHAPE})
 
 
 def exe_name(shape: str | None = None, *, target: str | None = None) -> str:
@@ -141,6 +145,8 @@ def exe_name(shape: str | None = None, *, target: str | None = None) -> str:
         base = "strata-inkling"
     elif shape == LING32_SHAPE:
         base = "strata-ling32"
+    elif shape == MINICPM5_SHAPE:
+        base = "strata-minicpm5"
     else:
         base = "strata"
     win = target.startswith("windows") if target else (os.name == "nt")
@@ -271,6 +277,10 @@ def _test_start(exe: Path, timeout: float = 120.0, shape: str | None = None) -> 
     elif shape == LING32_SHAPE:
         # Ling-3.2-Air's engine has no Qwen geometry either: `strata-ling32 --version` names it ("strata-ling32 <version>")
         if not first.startswith("strata-ling32"):
+            return False, NO_SHAPE_ANSWER
+    elif shape == MINICPM5_SHAPE:
+        # MiniCPM5's engine is llama.cpp behind a protocol wrapper: `strata-minicpm5 --version` names it, no geometry to check
+        if not first.startswith("strata-minicpm5"):
             return False, NO_SHAPE_ANSWER
     elif shape:
         ok, why = check_geometry(exe, shape, env, timeout)

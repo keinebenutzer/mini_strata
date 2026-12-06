@@ -129,6 +129,16 @@ LING32_PATTERN = (
 )
 
 
+# The `minicpm5` pre-tokenizer (MiniCPM5-15B-A2.5B; llama.cpp LLAMA_VOCAB_PRE_TYPE_MINICPM5,
+# src/llama-vocab.cpp @7f6ead10d, fetched 2026-12-06). Like deepseek3 it is a SEQUENCE: runs of 1..3 digits are
+# cut out first, the general word / punctuation / whitespace rule then sees the rest (and carries `\p{N}+` for
+# digit runs longer than 3 that the first pattern left in pieces). byte-level BPE stays on (byte_encode true).
+MINICPM5_PATTERNS = (
+    r"\p{N}{1,3}",
+    r"(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}+| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+",
+)
+
+
 def _sequence_findall(patterns, text: str) -> list[str]:
     """llama.cpp's unicode_regex_split: the pieces of `text` after each pattern in turn splits every piece into its
     matches and the unmatched spans between them."""
@@ -166,6 +176,8 @@ def pre_tokenizer_kind(pre) -> str | None:
         return "ling32"
     if p.startswith("deepseek") or p in DEEPSEEK3_PRES:
         return "deepseek3"
+    if p == "minicpm5":
+        return "minicpm5"
     if p in O200K_PRES:
         return "o200k"
     return None
@@ -221,6 +233,9 @@ class Tokenizer:
             self.ranks[(p0, p1)] = i
         if pre_tokenizer_kind(pre) == "deepseek3":
             seq = [regex.compile(x) for x in DEEPSEEK3_PATTERNS]
+            self._split = lambda text: _sequence_findall(seq, text)
+        elif pre_tokenizer_kind(pre) == "minicpm5":
+            seq = [regex.compile(x) for x in MINICPM5_PATTERNS]
             self._split = lambda text: _sequence_findall(seq, text)
         elif pre_tokenizer_kind(pre) == "o200k":
             self._re = regex.compile(O200K_PATTERN)
