@@ -57,9 +57,13 @@ class Engine:
                # sample neutrally unless the request asks otherwise.  A GEN key still overrides each of these.
                "--temp", "0.0", "--top-k", "0", "--top-p", "1.0", "--min-p", "0.0", "--repeat-penalty", "1.0",
                "--no-context-shift", "--cache-ram", str(self.ctx),
+               # -fit off: with --cpu-moe the experts live in RAM on purpose (the proven klapp line);
+               # llama.cpp's fit-params would otherwise rewrite -ngl around that design.
+               "-fit", "off",
                "--host", "127.0.0.1", "--port", str(self.port)]
         if args.draft_model:
-            cmd += ["-md", str(args.draft_model), "--spec-type", "draft-dspark",
+            cmd += ["-md", str(args.draft_model), "--n-gpu-layers-draft", "99",
+                    "--spec-type", "draft-dspark",
                     "--spec-draft-n-max", str(args.spec_draft_n_max), "--spec-draft-p-min", "0"]
         cmd += list(args.llama_arg or [])
         env = dict(os.environ)
