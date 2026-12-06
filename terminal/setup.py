@@ -130,6 +130,7 @@ HF_REVISIONS = {
     "ornith-ai/Ornith-1.5-35B-A3B-GGUF": "12393612fd4f730ff5aadc23e9b8f9648aa49ceb",                 # 2026-08-24
     "openbmb/MiniCPM5-15B-A2.5B-GGUF": "9f0e57b2c67d789c4d746ea10090653fa37886c9",                   # 2026-12-06 (Q4_K_M / Q8_0)
     "openbmb/MiniCPM5-15B-A2.5B-DSpark-GGUF": "fbb7871fae0a29ca526185497e6aafe15e024e99",            # 2026-12-06 (llama.cpp's DSpark drafter)
+    "keinebenutzer/MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf": "5e50db3e507e7f5906d036596357a26a56c62184", # 2026-12-06 (the user's Q4_K_M DSpark drafter, the size klapp's line runs)
 }
 
 
@@ -11623,7 +11624,8 @@ MINICPM5_FILES = {
     "MiniCPM5-15B-A2.5B-Q4_K_M.gguf": (9115883936, "658e7b698a9ad0a7bd061b9a676a48c5c6acc0cf8bb98e327d6b3c8b306cf523"),
     "MiniCPM5-15B-A2.5B-Q8_0.gguf": (15971711008, "ae49af3be3980a40dd8761b9674e73b1324ff1e51afe25044ae3480eb2180f03"),
 }
-DF_MINICPM5_FILES = {"MiniCPM5-15B-A2.5B-DSpark.gguf": (862445472, "13841d58795d722acfe260b30f8ef2bcd7dfa83709309287d399bb7ecd46df9e")}
+DF_MINICPM5_FILES = {"MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf": (255246240, "05bf547d6b2087ac3db22e15cf1cfcd3fc772d9c6018e382b6816dd527f5ce84"),  # the user's Q4_K_M drafter (measured on 8gb), the size klapp's line runs
+                     "MiniCPM5-15B-A2.5B-DSpark.gguf": (862445472, "13841d58795d722acfe260b30f8ef2bcd7dfa83709309287d399bb7ecd46df9e")}
 MINICPM5_CONTEXTS = (8192, 16384, 32768)
 MINICPM5_DEFAULT_CONTEXT = 8192                        # klapp's proved line (-c 8096); the model itself was trained for far more
 
@@ -11637,18 +11639,23 @@ MINICPM5_FAMILIES = {
                  "sha256": MINICPM5_FILES,
                  # llama.cpp's KV cache per context token: 28 layers, 2 KV heads x 128, K and V in fp16 (-ctk/-ctv q4_0 cuts it to a quarter)
                  "kv_bytes_per_token": 28 * 2 * 128 * 2 * 2,
-                 # DSpark: llama.cpp's drafter (the klapp line runs it: --spec-type draft-dspark, acceptance 59-66%)
-                 "draft": {"hf": hf("openbmb/MiniCPM5-15B-A2.5B-DSpark-GGUF"),
-                           "file": "MiniCPM5-15B-A2.5B-DSpark.gguf", "sha256": DF_MINICPM5_FILES}}
+                 # DSpark: llama.cpp's drafter (the klapp line runs it: --spec-type draft-dspark, acceptance 59-66%);
+                 # the user's Q4_K_M copy (keinebenutzer on HF) is the default drafter - the size the klapp line proved
+                 "draft": {"hf": hf("keinebenutzer/MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf"),
+                           "file": "MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf", "sha256": DF_MINICPM5_FILES}}
 }
 
 
 def minicpm5_folder(a) -> Path:
-    """Where the MiniCPM5 files live: --gguf-dir (the person's own folder or file), else <models>/minicpm5-15b-a2.5b."""
+    """Where the MiniCPM5 files live: --gguf-dir (the person's own folder or file), else the family's usual place -
+    Strata-data/models/minicpm5 beside the install (the data folder every other family's models live in)."""
     if getattr(a, "gguf_dir", None):
         p = Path(a.gguf_dir)
         return p.parent if p.is_file() else p
-    return Path(getattr(a, "models_dir", None) or (home() / "models")) / "minicpm5-15b-a2.5b"
+    if getattr(a, "models_dir", None):
+        return Path(a.models_dir) / "minicpm5"
+    data, _ = data_folder_for(a)
+    return data / "models" / "minicpm5"
 
 
 def minicpm5_offered(a=None) -> bool:
