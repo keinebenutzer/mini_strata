@@ -99,14 +99,21 @@ def _sha256(path: Path) -> str:
 
 
 def _extract(url: str, into: Path, say) -> None:
-    """Download one tar.gz and unpack it into `into` (the packs hold one top folder: stripped)."""
+    """Download one tar.gz and unpack it into `into`.  Both packs hold one top folder (`llama-bNNNN/`,
+    `cudart-llama-bNNNN-.../`): it is flattened away so llama-server and the .so files sit at the component root."""
     say(f"  downloading {url.rsplit('/', 1)[-1]} ...")
     tmp = Path(tempfile.mkdtemp(prefix="llama-dl-", dir=str(into.parent)))
     try:
         with _get(url, timeout=120.0) as resp, (tmp / "pack.tar.gz").open("wb") as out:
             shutil.copyfileobj(resp, out, 1 << 20)
         with tarfile.open(tmp / "pack.tar.gz") as tf:
-            tf.extractall(into)          # the packs are plain files under one top folder; no links, no absolute paths
+            tf.extractall(tmp / "x")     # plain files under one top folder; no links, no absolute paths
+        root = tmp / "x"
+        entries = list(root.iterdir())
+        if len(entries) == 1 and entries[0].is_dir():
+            root = entries[0]
+        for child in root.iterdir():
+            shutil.move(str(child), str(into / child.name))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

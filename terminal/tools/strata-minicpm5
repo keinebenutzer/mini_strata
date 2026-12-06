@@ -52,6 +52,11 @@ class Engine:
                "-ngl", "99", "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0",
                "--cpu-moe", "--moe-cache-mib", str(args.moe_cache_mib), "--moe-cache-cpu-share", "1.0",
                "--reasoning-effort", args.reasoning_effort, "--reasoning-budget", str(args.reasoning_budget),
+               # NEUTRAL sampling defaults: llama.cpp's server would otherwise fill in repeat_penalty 1.1,
+               # temp 0.8, top_k 40, top_p 0.8, min_p 0.0 for a request that names no key — serve's engines all
+               # sample neutrally unless the request asks otherwise.  A GEN key still overrides each of these.
+               "--temp", "0.0", "--top-k", "0", "--top-p", "1.0", "--min-p", "0.0", "--repeat-penalty", "1.0",
+               "--no-context-shift", "--cache-ram", str(self.ctx),
                "--host", "127.0.0.1", "--port", str(self.port)]
         if args.draft_model:
             cmd += ["-md", str(args.draft_model), "--spec-type", "draft-dspark",
@@ -175,14 +180,14 @@ def request(eng: Engine, max_new: int, keys: dict, ids: list) -> None:
     read = max(prompt_n - reused, 0)
     # the DONE fields as serve reads them (serve/server.py _parse_done): drafts stay 0 (llama.cpp's speculative
     # counters are not in the stream), the trailing zeros are the expert tiers a llama.cpp engine never has
-    print(f"DONE {produced} {prompt_n} {prompt_ms:.1f} {decode_ms:.1f} {finish} 0 0 {reused} 0 0 0 0 0.0 {read} 0", flush=True)
+    print(f"DONE {produced} {prompt_n} {prompt_ms:.1f} {decode_ms:.1f} {finish} 0 0 {reused} 0 0 0 0 0.0 {read} 0 0", flush=True)
 
 
 def main() -> int:
     import argparse
     ap = argparse.ArgumentParser(prog="strata-minicpm5", description="serve protocol in front of llama.cpp (MiniCPM5)")
     ap.add_argument("--serve", action="store_true", help="the mode serve starts the engine in (this program only ever serves)")
-    ap.add_argument("--model", required=True, type=Path)
+    ap.add_argument("--model", type=Path, default=None)
     ap.add_argument("--max-context", type=int, default=8192)
     ap.add_argument("--draft-model", type=Path, default=None)
     ap.add_argument("--moe-cache-mib", type=int, default=2404)
@@ -202,6 +207,9 @@ def main() -> int:
         return 0
     if not a.serve:
         print("strata-minicpm5 runs as serve's engine: --serve (see terminal/serve/server.py)", file=sys.stderr)
+        return 2
+    if a.model is None:
+        print("strata-minicpm5 --serve needs --model <MiniCPM5 GGUF>", file=sys.stderr)
         return 2
     eng = Engine(a)
     eng.wait_ready()
