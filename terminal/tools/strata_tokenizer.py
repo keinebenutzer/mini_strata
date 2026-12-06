@@ -647,6 +647,7 @@ def extract(gguf_path, out_dir) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     tk = Tokenizer.from_gguf(gguf_path)
     is_o200k = pre_tokenizer_kind(tk.pre) == "o200k"
+    is_minicpm5 = pre_tokenizer_kind(tk.pre) == "minicpm5"
     cfg = {
         "model": "gpt2",
         "pre": tk.pre,
@@ -657,8 +658,11 @@ def extract(gguf_path, out_dir) -> dict:
         "ignore_merges": bool(getattr(tk, "ignore_merges", False)),
         # The pattern is SHIPPED, not recomputed by the reader: it is transcribed from llama.cpp for the
         # declared `pre` type, and a C++ port that re-derived it would be free to get `\p{M}` wrong again.
-        "pre_pattern": O200K_PATTERN if is_o200k else QWEN35_PATTERN,
-        "pre_pattern_source": "o200k / Inkling-2-Mini pre_tokenizer" if is_o200k else ".ref/llama.cpp src/llama-vocab.cpp L396 (LLAMA_VOCAB_PRE_TYPE_QWEN35)",
+        # (minicpm5 is a two-pattern SEQUENCE; a reader that takes one pattern ships both, in order.)
+        "pre_pattern": O200K_PATTERN if is_o200k else (list(MINICPM5_PATTERNS) if is_minicpm5 else QWEN35_PATTERN),
+        "pre_pattern_source": "o200k / Inkling-2-Mini pre_tokenizer" if is_o200k else
+                              ("minicpm5 / llama.cpp src/llama-vocab.cpp L580 (LLAMA_VOCAB_PRE_TYPE_MINICPM5)" if is_minicpm5 else
+                               ".ref/llama.cpp src/llama-vocab.cpp L396 (LLAMA_VOCAB_PRE_TYPE_QWEN35)"),
     }
     (out / "vocab.json").write_text(json.dumps(tk.ids, ensure_ascii=False), encoding="utf-8")
     (out / "merges.txt").write_text("\n".join("%s %s" % k for k, _ in

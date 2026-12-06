@@ -128,6 +128,8 @@ HF_REVISIONS = {
     "ethanwtodd/Qwen3.6-35B-A3B-DFlash2-Q8_0-GGUF": "65aaab9513e9c6608ada7c7d16e6532c198a2296",      # the DFlash2 drafter GGUF (incoai's drafter, ethanwtodd's GGUF build)
     "agentionai/Qwen3.8-Flash-Next-Gyro-GGUF": "1ada08422e404aca51ab9df665f089f34c419c6b",           # 2026-10-13
     "ornith-ai/Ornith-1.5-35B-A3B-GGUF": "12393612fd4f730ff5aadc23e9b8f9648aa49ceb",                 # 2026-08-24
+    "openbmb/MiniCPM5-15B-A2.5B-GGUF": "9f0e57b2c67d789c4d746ea10090653fa37886c9",                   # 2026-12-06 (Q4_K_M / Q8_0)
+    "openbmb/MiniCPM5-15B-A2.5B-DSpark-GGUF": "fbb7871fae0a29ca526185497e6aafe15e024e99",            # 2026-12-06 (llama.cpp's DSpark drafter)
 }
 
 
