@@ -114,6 +114,16 @@ def _extract(url: str, into: Path, say) -> None:
             root = entries[0]
         for child in root.iterdir():
             shutil.move(str(child), str(into / child.name))
+        # the packs ship SONAME symlinks (libggml-base.so -> ...so.1.2.0); serve's integrity check only accepts
+        # regular files, and a hardlink is one with the same bytes on the same filesystem
+        for path in into.rglob("*"):
+            if path.is_symlink():
+                target = path.resolve()
+                path.unlink()
+                try:
+                    os.link(target, path)
+                except OSError:
+                    shutil.copyfile(target, path)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
