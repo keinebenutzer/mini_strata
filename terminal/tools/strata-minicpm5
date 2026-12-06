@@ -145,7 +145,7 @@ def parse_gen(line: str):
         key, sep, value = tok.partition("=")
         if sep and key in SAMPLING:
             keys[SAMPLING[key]] = float(value) if key not in ("top_k", "seed") else int(float(value))
-    if ids_field is None or max_new < 1:
+    if ids_field is None or max_new < 0:
         return None
     try:
         ids = [int(t) for t in ids_field.split(",") if t != ""]
