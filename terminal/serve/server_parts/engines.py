@@ -1145,7 +1145,10 @@ def engine_arch_note(cfg: dict, cards: dict[int, int] | None = None, built: dict
             exe = cfg.get("exe")
             if not isinstance(exe, str) or engine_component.is_reference(exe):
                 return None
-            built = json.loads((Path(exe).parent / "BUILD.json").read_text(encoding="utf-8-sig"))
+            stamp = Path(exe).parent / "BUILD.json"
+            if cfg.get("arch") == "minicpm5_moe" and "--native" in cfg.get("args", []):
+                stamp = Path(exe).with_name("strata-minicpm.BUILD.json")
+            built = json.loads(stamp.read_text(encoding="utf-8-sig"))
         archs = build_arch_numbers(built.get("archs"))
         if not archs:
             return None

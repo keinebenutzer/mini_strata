@@ -2748,7 +2748,7 @@ def recommend_remote_expert_opt(cfg: dict, off: bool = False) -> None:
 def offer_together(cfg_path: Path, cfg: dict, yes: bool) -> dict:
     """Starting a model set up for one card on a PC with two or more that can share it: asked once (the answer is
     saved in its config)."""
-    if isinstance(cfg.get("gpu"), list) or cfg.get("gpus_asked"):
+    if cfg.get("arch") == "minicpm5_moe" or isinstance(cfg.get("gpu"), list) or cfg.get("gpus_asked"):
         return cfg
     found = gpus()
     can = together_ok(found)
@@ -8421,20 +8421,28 @@ def choices_from_config(cfg_path: Path) -> dict:
     own = next((f for f, d in special_fams.items() if tag.startswith(d["tag"])), None)
     if own is not None:                                # Qwen3.6 / Hy4-Flash / Inkling-2-Mini: own sizes; no Flash-Next KV / projection settings
         d = special_fams[own]
-        size = next((m for m in sizes_of_family(d) if m.lower() == tag[len(d["tag"]):].lower()), None)
+        size_tag = tag[len(d["tag"]):].lower()
+        if own == "minicpm5":
+            for suffix in ("-native", "-llamacpp"):
+                if size_tag.endswith(suffix):
+                    size_tag = size_tag[:-len(suffix)]
+                    break
+        size = next((m for m in sizes_of_family(d) if m.lower() == size_tag), None)
         a = cfg.get("args", [])
         ctx_flag = "--context" if (cfg.get("arch") == "hy4-flash" and "--context" in a) else ("--max-context" if "--max-context" in a else "--ctx")        # the Hy4-Flash GGUF engine's own spelling; Ling-3.2-Air's engine calls it --ctx
         ctx = a[a.index(ctx_flag) + 1] if ctx_flag in a and a.index(ctx_flag) + 1 < len(a) else None
         vis = cfg.get("vision")
         kv = a[a.index("--kv") + 1] if "--kv" in a and a.index("--kv") + 1 < len(a) else None
         return {"family": own, "model": size, "context": int(ctx) if ctx and ctx.isdigit() else None,
-                "kv": kv if kv in ("fp16", "int8", "q4_0", "turbo2", "turbo3", "k3v8") else None,
+                "kv": "fp16" if own == "minicpm5" and kv == "f16" else kv if kv in ("fp16", "int8", "q4_0", "turbo2", "turbo3", "k3v8") else None,
                 "vision": ("yes" if ("--vision" in a or "--vision-shard" in a) else "none") if (d.get("hy4") or d.get("inkling") or d.get("ling32") or d.get("qwen4")) else (("gpu" if vis.get("gpu") else "cpu") if isinstance(vis, dict) else "none"),
                 "esp": "off", "host": cfg.get("host"), "api_key": cfg.get("api_key"),
                 "port": cfg.get("port"), "gpu": cfg.get("gpu"), "layer_split": None,
                 "cuda": 12 if config_toolkit(cfg) == 12 else None, "vram_reserve_mib": None,
                 **({"mtp": "on" if cfg.get(ling32_family.MTP_CONFIG_KEY) else "off"} if d.get("ling32") else {}),
-                **({"mtp": "on" if cfg.get(qwen4_family.MTP_CONFIG_KEY) else "off"} if d.get("qwen4") else {})}
+                **({"mtp": "on" if cfg.get(qwen4_family.MTP_CONFIG_KEY) else "off"} if d.get("qwen4") else {}),
+                **({"minicpm_engine": "native" if "--native" in a else "llamacpp",
+                    "drafter": "dspark" if "--draft" in a or "--draft-model" in a else "off"} if own == "minicpm5" else {})}
     family = next((f for f, d in FAMILIES.items() if d["tag"] and tag.startswith(d["tag"])), "qwen")
     model = (tag[len(FAMILIES[family]["tag"]):] if tag.startswith(FAMILIES[family]["tag"]) else tag).upper()
     model = next((m for m in MODELS if m.upper() == model), model)       # (the catalog's spelling: UD-IQ4_XS-v31 has a lower-case v)
@@ -8735,6 +8743,10 @@ def config_engine_version(cfg: dict) -> tuple:
     was NOT updated"): the folder setup_intel.py stamps (engine-sycl/BUILD.json) says it, else the binary the launcher runs
     (STRATA_SYCL_BIN from the config's env or this environment, default build-sycl-aot/strata).  Nothing readable: () = unknown."""
     exe = Path(str(cfg.get("exe") or ""))
+    if cfg.get("arch") == "minicpm5_moe":
+        # b2 and the llama.cpp component have their own version spaces; the
+        # neighboring main engine BUILD.json is not their version.
+        return ()
     if cfg.get("backend") != "sycl" and exe.name != "strata-sycl.sh":
         return engine_version(exe)
     stamped = engine_version_of(ROOT / "engine-sycl")
@@ -9146,6 +9158,9 @@ def update_install(have: list, a) -> int:
     mtp_done: set = set()
     for cfg_path in have:
         cfg = upgrade_config(cfg_path, json.loads(cfg_path.read_text(encoding="utf-8-sig")))
+        if cfg.get("arch") == "minicpm5_moe" and "--native" in cfg.get("args", []):
+            say(f"  {cfg_path.name}: native MiniCPM5 is built separately; rerun setup with --family minicpm5 --minicpm-engine native to rebuild it.")
+            continue
         if not own_path_config(cfg):
             refresh_shared_draft_vocab(cfg, mtp_done)
         if cfg.get("backend") == "hip" and WIN:
@@ -9210,6 +9225,12 @@ def _start(cfg_path: Path, port: int | None, gpu: int | list | None = None, open
     --vram-reserve-mib)."""
     cfg = upgrade_config(cfg_path, json.loads(cfg_path.read_text(encoding="utf-8-sig")))
     component = engine_component.is_reference(cfg["exe"])
+    if cfg.get("arch") == "minicpm5_moe":
+        selected = gpu if gpu is not None else cfg.get("gpu")
+        if len(gpu_sel(selected)) > 1:
+            fail("MiniCPM5 requires one GPU", "choose a single GPU with --gpu N")
+        if isinstance(gpu, list):
+            gpu = gpu[0] if gpu else None
     # The server resolves and verifies component engines; the reference itself is not a file.
     files = ([] if component else [cfg["exe"]]) + [a for a in cfg["args"] if a.endswith(".gguf")]
     missing = [p for p in files if not Path(p).exists()]
@@ -9219,11 +9240,16 @@ def _start(cfg_path: Path, port: int | None, gpu: int | list | None = None, open
     reserve = keep.pop("vram_reserve_mib", None)       # #493: an engine argument, kept in the config's args
     if reserve is not None:
         args = cfg["args"]
-        if "--vram-reserve-mib" in args[:-1]:
-            args[args.index("--vram-reserve-mib") + 1] = str(reserve)
+        flag = "--vram-reserve-mib"
+        if cfg.get("arch") == "minicpm5_moe":
+            if "--native" not in args:
+                fail("--vram-reserve-mib is not a llama.cpp wrapper option", "set --moe-cache-mib in its run config")
+            flag = "--vram-headroom-mib"
+        if flag in args[:-1]:
+            args[args.index(flag) + 1] = str(reserve)
         else:
-            args += ["--vram-reserve-mib", str(reserve)]
-        cfg[user_args.USER_KEY] = user_args.set_flag(user_args.capture(cfg), "--vram-reserve-mib", reserve)   # the person's own value: kept by every later setup run and start
+            args += [flag, str(reserve)]
+        cfg[user_args.USER_KEY] = user_args.set_flag(user_args.capture(cfg), flag, reserve)   # kept by later setup runs
         if user_args.WRITTEN_KEY in cfg:
             cfg[user_args.WRITTEN_KEY] = list(cfg["args"])
         write_config(cfg_path, cfg)
@@ -9805,6 +9831,20 @@ def ensure_engine_for(cards, cfg_path: Path, cfg: dict, yes: bool) -> dict:
     older or newer generation, #128) or a new GPU in the PC otherwise stops the start with 'no kernel image'.  Such a
     card gets the engine compiled for all of them, before the start.  A Pascal / Volta card added to a model on the
     CUDA 13 engine moves the model to the experimental CUDA 12 engine (CUDA 13 has no code for it)."""
+    if cfg.get("arch") == "minicpm5_moe":
+        if len(cards) != 1:
+            fail("MiniCPM5 requires one GPU", "choose a single GPU with --gpu N")
+        from strata_control import minicpm5_family as mcp
+        if mcp.is_native(cfg) and Path(str(cfg["exe"])).name == mcp.BINARY:
+            stamp = Path(str(cfg["exe"])).with_name(f"{mcp.BINARY}.BUILD.json")
+            try:
+                meta = json.loads(stamp.read_text(encoding="utf-8"))
+                if int(cards[0]["arch"]) not in arch_numbers(meta.get("archs")):
+                    fail("the native MiniCPM5 binary has no code for this GPU",
+                         "run ./setup.sh --setup --family minicpm5 --minicpm-engine native --gpu N")
+            except (OSError, ValueError):
+                fail("the native MiniCPM5 build stamp is missing or invalid", "run setup for the native engine again")
+        return cfg
     if engine_component.is_reference(cfg.get("exe")):
         return cfg                                    # the server checks the installed component, not ROOT/engine
     tk = config_toolkit(cfg)
@@ -11614,33 +11654,29 @@ def install_ling32_air(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adop
     return start(cfg_path, port)
 
 
-#: OpenBMB MiniCPM5-15B-A2.5B: the first family whose engine is llama.cpp itself. The engine component is llama.cpp's
-#: daily CUDA release pack (strata_control/llama_engine.py fetches it into the shape folder and writes the manifest:
-#: `local: true`, no signature), and the program serve starts is the protocol wrapper `strata-minicpm5`
-#: (terminal/tools/strata-minicpm5): READY / GEN / T / DONE in, llama.cpp's own /detokenize and /completion stream out.
-#: The model is one GGUF off Hugging Face; DSpark is llama.cpp's speculative drafter (measured on klapp's A2000:
-#: ~49-55 t/s decode, against ~33-37 for qwen36 under Strata on the same card).
+#: OpenBMB MiniCPM5-15B-A2.5B: two independent engines, one model download.
+#: The native b2 engine is compiled from this checkout; the existing llama.cpp component
+#: is fetched by strata_control/llama_engine.py. Both speak Strata's server protocol.
 MINICPM5_FILES = {
     "MiniCPM5-15B-A2.5B-Q4_K_M.gguf": (9115883936, "658e7b698a9ad0a7bd061b9a676a48c5c6acc0cf8bb98e327d6b3c8b306cf523"),
     "MiniCPM5-15B-A2.5B-Q8_0.gguf": (15971711008, "ae49af3be3980a40dd8761b9674e73b1324ff1e51afe25044ae3480eb2180f03"),
 }
 DF_MINICPM5_FILES = {"MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf": (255246240, "05bf547d6b2087ac3db22e15cf1cfcd3fc772d9c6018e382b6816dd527f5ce84"),  # the user's Q4_K_M drafter (measured on 8gb), the size klapp's line runs
                      "MiniCPM5-15B-A2.5B-DSpark.gguf": (862445472, "13841d58795d722acfe260b30f8ef2bcd7dfa83709309287d399bb7ecd46df9e")}
-MINICPM5_CONTEXTS = (8192, 16384, 32768)
-MINICPM5_DEFAULT_CONTEXT = 8192                        # klapp's proved line (-c 8096); the model itself was trained for far more
+MINICPM5_CONTEXTS = (8192, 16384, 32768, 65536)
+MINICPM5_DEFAULT_CONTEXT = 8192
 
 MINICPM5_FAMILIES = {
     "minicpm5": {"title": "MiniCPM5-15B-A2.5B", "by": "OpenBMB; GGUFs on Hugging Face", "arch": "minicpm5_moe",
-                 "about": "15B mixture of experts with 2.5B active (160 experts, top-16 plus one shared): this fork runs it on llama.cpp's engine",
+                 "about": "15B mixture of experts with 2.5B active (160 experts, top-16 plus one shared): native Mini-Strata or llama.cpp",
                  "hf": hf("openbmb/MiniCPM5-15B-A2.5B-GGUF"), "file": "MiniCPM5-15B-A2.5B-{q}.gguf", "tag": "minicpm5-",
                  "name": "minicpm5-15b-a2.5b", "license": "the model card names the licence: https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B",
-                 "models": {"Q4_K_M": {"about": "4-bit, the size measured on klapp (~49-55 t/s with DSpark)", "ram_gb": 16},
+                 "models": {"Q4_K_M": {"about": "4-bit, recommended for the native engine", "ram_gb": 16},
                             "Q8_0": {"about": "8-bit, closer to the full model", "ram_gb": 24}},
                  "sha256": MINICPM5_FILES,
                  # llama.cpp's KV cache per context token: 28 layers, 2 KV heads x 128, K and V in fp16 (-ctk/-ctv q4_0 cuts it to a quarter)
                  "kv_bytes_per_token": 28 * 2 * 128 * 2 * 2,
-                 # DSpark: llama.cpp's drafter (the klapp line runs it: --spec-type draft-dspark, acceptance 59-66%);
-                 # the user's Q4_K_M copy (keinebenutzer on HF) is the default drafter - the size the klapp line proved
+                 # DSpark: the same optional Q4_K_M GGUF for either engine.
                  "draft": {"hf": hf("keinebenutzer/MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf"),
                            "file": "MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf", "sha256": DF_MINICPM5_FILES}}
 }
@@ -11659,7 +11695,7 @@ def minicpm5_folder(a) -> Path:
 
 
 def minicpm5_offered(a=None) -> bool:
-    """Offered everywhere: the engine is llama.cpp's CUDA pack, which needs nothing but an NVIDIA card (checked in the installer)."""
+    """The family remains available; engine/platform checks happen in its installer."""
     return True
 
 
@@ -11687,36 +11723,145 @@ def minicpm5_fetch(a, table: dict, name: str, folder: Path, own: bool) -> Path:
     return dst
 
 
+def minicpm5_native_available(gpu: dict, hip: bool = False) -> bool:
+    """b2 source setup targets Linux x86-64/NVIDIA; no ready-made native component yet."""
+    return (not CONTROL and not hip and sys.platform.startswith("linux")
+            and platform.machine().lower() in ("x86_64", "amd64")
+            and int(gpu.get("arch", 0)) >= 75
+            and (engine_src() / "src" / "minicpm5" / "CMakeLists.txt").is_file())
+
+
+def minicpm5_engine_choice(a, gpu: dict, hip: bool = False) -> str:
+    available = minicpm5_native_available(gpu, hip)
+    selected = getattr(a, "minicpm_engine", None)
+    if selected == "native" and not available:
+        fail("MiniCPM5 native b2 needs the Linux x86-64 source checkout and an NVIDIA GPU (sm_75 or newer)",
+             "use --minicpm-engine llamacpp for the existing CUDA component")
+    if selected:
+        return selected
+    if not available:
+        say("  MiniCPM5 native b2 source build is not available here; using the existing llama.cpp component.")
+        return "llamacpp"
+    say()
+    say("  MiniCPM5 - engine selection")
+    say("  1) Mini-Strata Native Engine (b2; compile from source)")
+    say("  2) llama.cpp Engine (existing CUDA component)")
+    # Existing unattended installs keep the old engine unless explicitly asked to build.
+    default = "2" if a.yes and not getattr(a, "build", False) else "1"
+    return "native" if ask("Which engine?", ["1", "2"], default, a.yes) == "1" else "llamacpp"
+
+
+def build_minicpm5_native(a, gpu: dict, cuda_tk) -> tuple[Path, list[str], int]:
+    """Build only the native MiniCPM5 target, using setup's CUDA/toolchain helpers.
+
+    Keep its binary and build stamp separate from the main Strata engine.
+    CMake/Ninja reuse previous objects. Publish only after a successful build
+    and executable smoke check; never overwrite a working binary in place.
+    """
+    from strata_control import minicpm5_family as mcp
+    acquisition.require("a MiniCPM5 native engine build")
+    src = engine_src()
+    toolkit = int(cuda_tk or 12)
+    archs = [x for x in local_build_archs([gpu["arch"]], gpus()) if int(x) >= 75]
+    nvcc, vcvars = install_build_tools({**gpu, "archs": archs, "toolkit": toolkit}, a.yes)
+    # The existing helper may accept a CUDA 12 toolkit on a newer driver.
+    # Record the compiler actually used, rather than the driver's default.
+    version = subprocess.run([str(nvcc), "--version"], capture_output=True, text=True, check=True).stdout
+    match = re.search(r"release (\d+)\.", version)
+    actual = int(match.group(1)) if match else toolkit
+    out_dir = home() / "engine"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dst = out_dir / mcp.BINARY
+    bdir = home() / f"build-minicpm-cuda{actual}"
+    defs = ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_ENABLE_HIP=OFF", "-DSTRATA_BUILD_MINICPM5=ON",
+            "-DSTRATA_MCP5_CUDA=ON", "-DSTRATA_MCP5_NATIVE_CPU=ON", "-DSTRATA_MCP5_STRATA_MMVQ=ON",
+            "-DSTRATA_MCP5_TESTS=OFF", "-DSTRATA_MCP5_GPU_TESTS=OFF", "-DSTRATA_BUILD_TESTS=OFF",
+            "-DSTRATA_BUILD_INKLING=OFF", "-DSTRATA_BUILD_INKLING2=OFF", "-DSTRATA_BUILD_SPLIT=OFF",
+            "-DSTRATA_BUILD_LING32=OFF", "-DSTRATA_BUILD_HY4=OFF", "-DSTRATA_Q6K_EXPERTS=ON",
+            "-DCMAKE_CUDA_RUNTIME_LIBRARY=Shared", f"-DCMAKE_CUDA_ARCHITECTURES={';'.join(map(str, archs))}",
+            f"-DCMAKE_CUDA_COMPILER={nvcc}", *toolkit_root_defs(nvcc), *host_compiler_defs(True),
+            *engine_defs(archs, actual)]
+    say(f"  compiling MiniCPM5 native {mcp.VERSION} for " + ", ".join(f"sm_{x}" for x in archs))
+    cmake_build(src, bdir, "strata-minicpm5", defs, vcvars, "build-minicpm.bat")
+    built = bdir / "src" / "minicpm5" / "strata-minicpm5"
+    if not built.is_file():
+        fail(f"native engine build finished without {built}")
+    bindir = Path(nvcc).resolve().parent
+    lib_dirs = [str(d) for d in (bindir, bindir.parent / "lib64", bindir.parent / "targets" / "x86_64-linux" / "lib") if d.is_dir()]
+    lib_dirs += [d for d in cuda_lib_dirs(actual) if d not in lib_dirs]
+    env = dict(os.environ)
+    env["LD_LIBRARY_PATH"] = os.pathsep.join([*lib_dirs, *filter(None, [env.get("LD_LIBRARY_PATH", "")])])
+    check = subprocess.run([str(built), "--version"], capture_output=True, text=True, env=env, timeout=60)
+    if check.returncode or not check.stdout.startswith(f"{mcp.BINARY} {mcp.VERSION} "):
+        fail(f"the native binary failed its version check: {(check.stderr or check.stdout).strip()}")
+    meta = {"version": mcp.VERSION, "source": "local", "backend": "cuda", "shape": mcp.FAMILY,
+            "entrypoint": mcp.BINARY, "archs": archs, "toolkit": actual, "cuda_dirs": lib_dirs,
+            "src": source_hash(ENGINE_SOURCES)}
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix=".minicpm-install-", dir=out_dir) as tmp:
+        staged = Path(tmp) / mcp.BINARY
+        shutil.copy2(built, staged)
+        staged.chmod(staged.stat().st_mode | 0o755)
+        stamp = Path(tmp) / f"{mcp.BINARY}.BUILD.json"
+        stamp.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        os.replace(staged, dst)
+        os.replace(stamp, out_dir / stamp.name)
+    ok(f"built {mcp.BINARY} locally: {dst}")
+    return dst, lib_dirs, actual
+
+
 def install_minicpm5(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
-    """Steps 2-7 for MiniCPM5-15B-A2.5B (MINICPM5_FAMILIES): the size, the context, the engine (llama.cpp's daily CUDA
-    release pack as a local component of the shape minicpm5, fetched by strata_control/llama_engine.py), the model file
-    (pinned size and SHA-256), the DSpark drafter (on by default like klapp's line; --drafter off leaves it out), the
-    tokenizer from the model file, the config and the start script."""
+    """Steps 2-7: choose an engine, reuse the same pinned GGUFs, prepare and write a run config."""
+    from strata_control import llama_engine, minicpm5_family as mcp, shape_engine
     fam = MINICPM5_FAMILIES[family]
     say()
     say(f"  {fam['title']} - {fam['by']}: {fam['about']}")
     ok(f"model: {fam['title']}")
     say(f"  Its license: {fam['license']}")
-    if hip or amd:
-        fail(f"{fam['title']} runs on NVIDIA for now (llama.cpp's CUDA pack)", "choose another family for this card")
+    if hip:
+        fail(f"{fam['title']} runs on NVIDIA for now", "choose another family for this card")
+    if multi or (getattr(a, "parallel", None) or 1) != 1 or (getattr(a, "replicas", None) or 1) != 1:
+        fail("MiniCPM5 currently runs on one GPU with one inference slot", "choose one GPU with --gpu N")
+    selected = minicpm5_engine_choice(a, gpu, hip)
+    native = selected == "native"
+    ok(f"engine: {'Mini-Strata native b2' if native else 'llama.cpp'}")
     model = a.model or "Q4_K_M"
     if model not in fam["models"]:
         fail(f"{fam['title']} has no {model} model file", "choose: " + ", ".join(fam["models"]))
+    if native and model != "Q4_K_M":
+        warn("native b2 has been tested with Q4_K_M; other quantizations still need model validation")
     ok(f"size: {model}")
     ctx = a.context or MINICPM5_DEFAULT_CONTEXT
     if not a.context:
         say()
-        say("  Context length = how much text the model can see at once (8K by default; klapp's proved line).")
+        say("  Context length = how much text the model can see at once (8K by default).")
         for i, c in enumerate(MINICPM5_CONTEXTS, 1):
             say(f"  {i}) {c // 1024}K tokens" + ("   (recommended)" if c == MINICPM5_DEFAULT_CONTEXT else ""))
         ctx = MINICPM5_CONTEXTS[int(ask("Context?", [str(i) for i in range(1, len(MINICPM5_CONTEXTS) + 1)],
                                         str(MINICPM5_CONTEXTS.index(MINICPM5_DEFAULT_CONTEXT) + 1), a.yes)) - 1]
+    if not 1 <= ctx <= 524288:
+        fail("MiniCPM5 context must be between 1 and 524288 tokens")
     ok(f"context: {ctx} tokens")
-    drafter = getattr(a, "drafter", None) or "dspark"           # llama.cpp's DSpark by default (the klapp line); --drafter off leaves it out
+    kv = getattr(a, "kv", None) or "q4_0"
+    if kv != "q4_0" and not (native and kv == "fp16"):
+        if native:
+            fail("MiniCPM5 native setup supports q4_0 or fp16 KV")
+        warn("the existing MiniCPM5 llama.cpp wrapper uses q4_0 KV; other KV choices are not supported here")
+        kv = "q4_0"
+    drafter = getattr(a, "drafter", None)
+    if drafter is None:
+        drafter = ask("Use the optional DSpark drafter (dspark/off)?", ["dspark", "off"], "dspark", a.yes)
     if drafter not in ("dspark", "off"):
-        warn(f"--drafter {drafter} is not a MiniCPM5 drafter: DSpark it is (or --drafter off)")
+        if native:
+            fail(f"--drafter {drafter} is not a MiniCPM5 drafter", "choose --drafter dspark or --drafter off")
+        warn(f"--drafter {drafter} is not a MiniCPM5 drafter: using DSpark as before")
         drafter = "dspark"
-    tag = run_tag(a, family, fam, model)
+    # Explicit/source-interactive installs have their own engine-suffixed names.
+    # Keep the original llama.cpp tag for old unattended/Control installs: the
+    # launcher looks up that exact name and must not silently switch engines.
+    base_tag = run_tag(a, family, fam, model)
+    legacy = not native and (CONTROL or (a.yes and not getattr(a, "minicpm_engine", None)))
+    tag = base_tag if legacy else base_tag + "-" + selected
     folder = minicpm5_folder(a)
     own = bool(getattr(a, "gguf_dir", None))
     gguf_name = fam["file"].format(q=model)
@@ -11734,44 +11879,69 @@ def install_minicpm5(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     step(3, "Python packages")
     pip_install(runtime_packages(), "numpy, jinja2, regex, pyyaml, tqdm, requests, cmake, ninja, pillow, psutil, textual (the screens)")
 
-    step(4, "the llama.cpp engine (strata-minicpm5)")
-    from strata_control import llama_engine, shape_engine
     SHAPE_ENGINE.clear()
-    SHAPE_ENGINE["shape"], SHAPE_ENGINE["title"] = shape_engine.MINICPM5_SHAPE, fam["title"]
-    try:
-        eng = llama_engine.ensure(shape_engine.MINICPM5_SHAPE, say=say)
-    except OSError as exc:
-        fail(f"the llama.cpp engine could not be fetched: {exc}", "check the internet connection and run this again (nothing is downloaded twice)")
-    lib_dirs = [str(eng)]
-    ok(f"engine: {eng / shape_engine.exe_name(shape_engine.MINICPM5_SHAPE)}")
+    if native:
+        step(4, "the Mini-Strata native engine (strata-minicpm)")
+        exe, lib_dirs, actual_cuda = build_minicpm5_native(a, gpu, cuda_tk)
+        exe = str(exe)
+    else:
+        step(4, "the llama.cpp engine (strata-minicpm5)")
+        SHAPE_ENGINE["shape"], SHAPE_ENGINE["title"] = shape_engine.MINICPM5_SHAPE, fam["title"]
+        try:
+            eng = llama_engine.ensure(shape_engine.MINICPM5_SHAPE, say=say)
+        except OSError as exc:
+            fail(f"the llama.cpp engine could not be fetched: {exc}", "check the internet connection and run this again (nothing is downloaded twice)")
+        lib_dirs = [str(eng)]
+        exe = engine_exe(eng)
+        actual_cuda = None
+        ok(f"engine: {eng / shape_engine.exe_name(shape_engine.MINICPM5_SHAPE)}")
 
     step(5, f"downloading {fam['title']} {model}")
     folder.mkdir(parents=True, exist_ok=True)
-    gguf = minicpm5_fetch(a, fam, gguf_name, folder, own)
+    gguf = minicpm5_fetch(a, fam, gguf_name, folder, own).resolve()
     ok(f"model file: {gguf}")
+    from gguf_reader import GGUFFile
+    md = GGUFFile(gguf).metadata
+    if md.get("general.architecture") != mcp.ARCH or md.get("tokenizer.ggml.pre") != mcp.FAMILY or not md.get("tokenizer.chat_template"):
+        fail("expected a MiniCPM5 MoE GGUF with its original tokenizer and chat template")
+    if ctx > int(md.get("minicpm5_moe.context_length", 0)):
+        fail("requested context exceeds the MiniCPM5 model's context length")
     draft = None
     if drafter == "dspark":
         try:
-            draft = minicpm5_fetch(a, fam["draft"], draft_name, folder, own)
+            draft = minicpm5_fetch(a, fam["draft"], draft_name, folder, own).resolve()
             ok(f"drafter: {draft}")
-        except SystemExit:                            # a drafter that cannot be fetched never stops the model's install
+        except SystemExit:
             warn(f"the DSpark drafter could not be fetched or checked: MiniCPM5 starts without it (run this again when it can, or put the file in {folder})")
 
     step(6, "preparing the model for Strata")
     data, _ = data_folder_for(a)
-    pack = data / "packs" / tag.lower()            # only the tokenizer: llama.cpp reads the GGUF itself
-    if not (pack / "tokenizer" / "vocab.json").exists():
-        run([sys.executable, str(ROOT / "tools" / "strata_tokenizer.py"), "--gguf", str(gguf), "--out", str(pack)],
-            env=dict(os.environ))
+    pack = data / "packs" / tag.lower()
+    # Always extract from the actual GGUF: old pre-b2 exports may have the wrong
+    # BOS/ignore_merges/template metadata. This writes only the small tokenizer.
+    run([sys.executable, str(ROOT / "tools" / "strata_tokenizer.py"), "--gguf", str(gguf), "--out", str(pack)],
+        env=dict(os.environ))
     ok(f"tokenizer: {pack / 'tokenizer'}")
 
     step(7, "writing the start script")
-    args = ["--model", str(gguf), "--max-context", str(ctx)]
-    if draft is not None:
-        args += ["--draft-model", str(draft)]
-    cfg = {"exe": engine_exe(eng), "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
-           "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"],
+    if native:
+        logical, cores = cpu_core_layout()
+        defaults = mcp.defaults(gpu, logical, cores)
+        if getattr(a, "vram_reserve_mib", None) is not None:
+            defaults["vram_headroom_mib"] = a.vram_reserve_mib
+        args = mcp.make_args(gguf, draft=draft, ctx=ctx, kv="f16" if kv == "fp16" else kv, **defaults)
+    else:
+        args = ["--model", str(gguf), "--max-context", str(ctx)]
+        if draft is not None:
+            args += ["--draft-model", str(draft)]
+    cfg = {"exe": exe, "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
+           "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"], "minicpm_engine": selected,
+           "backend": "cuda", "gpu": gpu["index"], "gpus_asked": True, "parallel": 1,
            "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port, "drafting": "off"}
+    if native:
+        cfg.update(cuda=actual_cuda, reasoning_effort="low", reasoning_budget_tokens=128,
+                   sampling={"temperature": 0.0, "top_k": 1, "top_p": 1.0, "min_p": 0.0,
+                             "repetition_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0})
     if a.host:
         cfg["host"] = a.host
     if a.api_key:
@@ -11779,12 +11949,18 @@ def install_minicpm5(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     if a.browser is not None:
         cfg["open_browser"] = a.browser
     cfg_path = home() / f"strata-{tag.lower()}.json"
-    write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, explicit_args(a))
+    explicit = (["--vram-headroom-mib", str(a.vram_reserve_mib)] if native and getattr(a, "vram_reserve_mib", None) is not None else [])
+    def clean_native(written):
+        dropped = mcp.clean_setup_args(written, args)
+        if dropped:
+            warn("not carried to the native engine: " + ", ".join(dropped))
+    write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None,
+                       explicit, after_carry=clean_native if native else None)
     script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
     ok(f"start script: {script.name}")
     say()
     say("All set.")
-    say(f"  API (OpenAI):     http://127.0.0.1:{port}/v1   (any API key; model name: {fam['name']})")
+    say(f"  API (OpenAI):     http://127.0.0.1:{port}/v1   (model name: {cfg['model_name']})")
     say(f"  API (Anthropic):  http://127.0.0.1:{port}/v1/messages")
     say(f"  Next time:        just run {'START-HERE.bat' if WIN else './setup.sh'} (or {script.name}) - it starts right away")
     if a.no_start:
@@ -14612,6 +14788,8 @@ def main() -> int:
                     help="the draft layer (MTP): off starts the model without it, which frees about 1 GB of graphics memory "
                          "for the expert cache and takes less RAM, at the price of speed; it is kept in the run config "
                          "(\"mtp\": false) and a later setup run does not undo it. on: back to the default")
+    ap.add_argument("--minicpm-engine", choices=["native", "llamacpp"],
+                    help="MiniCPM5 only: compile the native b2 engine or use the existing llama.cpp CUDA component")
     ap.add_argument("--drafter", choices=["mtp", "dflash2", "dfly2", "dspark", "off"],
                     help="which drafter this model will use. dflash2: the MTP draft layer's ~5 GB are not downloaded (the DFlash2 drafter is fetched by `strata drafting fetch`); "
                          "the arguments keep the --mtp folder so a later switch to the MTP works. mtp (the default): the draft layer is fetched as before. Nothing is written about it "
@@ -14637,6 +14815,10 @@ def main() -> int:
                          "sycl = Intel Arc, EXPERIMENTAL: Linux, built from source (docs/INTEL_ARC.md)")
     ap.add_argument("--skip-build", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
+    if a.minicpm_engine:
+        if a.family not in (None, "minicpm5"):
+            ap.error("--minicpm-engine is only for --family minicpm5")
+        a.family = "minicpm5"
     if a.output == "jsonl":
         jsonl_start()
     move_over_old_layout()                             # a clone's first run after its pull to the 0.2.16 layout (Q7)
@@ -14768,6 +14950,11 @@ def main() -> int:
                 say(f"  Found your earlier install in {prev.parent} ({prev.stem[len('strata-'):]}): setting up this "
                     "copy the same way - the model files are reused, nothing big is downloaded.")
                 a.family, a.model, a.context = ch["family"], ch["model"], a.context or ch["context"]
+                if a.family == "minicpm5":
+                    # Unsuffixed legacy profiles keep their original install path.
+                    if ch.get("minicpm_engine") == "native" or prev.stem.endswith("-llamacpp"):
+                        a.minicpm_engine = a.minicpm_engine or ch.get("minicpm_engine")
+                    a.drafter = a.drafter or ch.get("drafter")
                 adopted = prev
                 a.kv = a.kv or ch["kv"]
                 a.vision = a.vision or ch["vision"]
@@ -15134,7 +15321,7 @@ def main() -> int:
         return install_inkling2(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in LING32_FAMILIES:                      # Ling-3.2-Air: its own engine program (strata-ling32), one file, the memory tier by the PC, its own steps 2-7
         return install_ling32_air(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
-    if family in MINICPM5_FAMILIES:                    # MiniCPM5: llama.cpp's engine (the daily CUDA pack as a local component) behind the strata-minicpm5 wrapper, its own steps 2-7
+    if family in MINICPM5_FAMILIES:                    # MiniCPM5: choose native b2 or llama.cpp, its own steps 2-7
         return install_minicpm5(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in QWEN4_FAMILIES:                       # Qwen4-35B-A3B: the engine of the shape q4_lite (strata-q4-lite), the build by the PC, its own steps 2-7
         return install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)

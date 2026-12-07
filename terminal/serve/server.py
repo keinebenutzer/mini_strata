@@ -4016,8 +4016,9 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
     and without leaving a note for the next engine start (the retry arguments of mtp_retry_args)."""
     if cfg.get("arch") == "minicpm5_moe":
         if cfg.get("parallel", 1) != 1 or cfg.get("vision") or len(gpu_list(cfg)) > 1:
-            raise ValueError("MiniCPM5 stage6 supports one GPU, one inference slot and text only")
-        return list(cfg["args"])  # native MiniCPM5 flags, not Qwen drafting/VRAM-fit flags
+            raise ValueError("MiniCPM5 supports one GPU, one inference slot and text only")
+        from strata_control import minicpm5_family
+        return minicpm5_family.launch_args(cfg)  # never inject Qwen flags into the native engine or legacy wrapper
     if qwen4_kind.is_strata_build(cfg) and not cfg.get(qwen4_kind.SPLIT_MARK):        # a .strata build runs on the standalone strata-q4-lite: its own, short flag list (an unknown flag is exit 2)
         return qwen4_kind.strata_engine_args(cfg, exe, announce=announce)
     if qwen4_kind.is_qwen4(cfg) and not cfg.get(qwen4_kind.SPLIT_MARK):    # Qwen4-35B-A3B runs on the Strata engine program: the generic start, then its sidecar / Loop / picture flags (serve/qwen4_kind.py)
