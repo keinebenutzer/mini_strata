@@ -217,14 +217,19 @@ public:
             require(t.name.find("rope_freqs") == std::string::npos && t.name.find("rope_factors") == std::string::npos,
                     "explicit RoPE factors not implemented: " + t.name);
         }
-        if (const auto* v = file.meta().get("tokenizer.ggml.eos_token_id")) {
-            require(v->is_num() && v->u < static_cast<uint64_t>(g.vocab), "invalid EOS id");
-            eos.push_back(static_cast<int>(v->u));
+        for (const char* key : {"tokenizer.ggml.eos_token_id", "tokenizer.ggml.eot_token_id", "tokenizer.ggml.eom_token_id"}) {
+            if (const auto* v = file.meta().get(key)) {
+                require(v->is_num() && v->u < static_cast<uint64_t>(g.vocab), "invalid end token id");
+                eos.push_back(static_cast<int>(v->u));
+            }
         }
-        if (const auto* v = file.meta().get("tokenizer.ggml.eot_token_id")) {
-            require(v->is_num() && v->u < static_cast<uint64_t>(g.vocab), "invalid EOT id");
-            eos.push_back(static_cast<int>(v->u));
+        // MiniCPM5 generation_config has both EOS and the chat turn terminator.
+        // GGUF may only carry the former as an explicit metadata key.
+        for (auto id : file.meta().vocab_end_ids()) {
+            require(id < static_cast<uint64_t>(g.vocab), "invalid vocabulary end token id");
+            eos.push_back(static_cast<int>(id));
         }
+        std::sort(eos.begin(), eos.end()); eos.erase(std::unique(eos.begin(), eos.end()), eos.end());
         for (int l = 0; l < g.layers; ++l) {
             Layer w;
             const std::string p = "blk." + std::to_string(l) + ".";

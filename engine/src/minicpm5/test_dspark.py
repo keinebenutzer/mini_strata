@@ -33,6 +33,8 @@ def write(path, meta, tensors):
             v = struct.pack('<II', 4, value)
         elif isinstance(value, float):
             v = struct.pack('<If', 6, value)
+        elif isinstance(value, list) and value and isinstance(value[0], str):
+            v = struct.pack('<IIQ', 9, 8, len(value)) + b''.join(map(string, value))
         elif isinstance(value, list):
             v = struct.pack('<IIQ', 9, 4, len(value)) + struct.pack('<' + 'I'*len(value), *value)
         else:
@@ -64,8 +66,9 @@ def count(p, key):
     return int(match.group(1))
 
 
-def fixture(root, eos=None):
-    H, D, Q, K, FF, E, V = 4, 2, 4, 2, 4, 3, 5
+def fixture(root, eos=None, turn_end=False):
+    H, D, Q, K, FF, E, V = 4, 2, 4, 2, 4, 3, 70 if turn_end else 5
+    end = 69 if turn_end else 3
     prefix = 'minicpm5_moe.'
     meta = {'general.architecture': 'minicpm5_moe'}
     meta.update({prefix+k:v for k,v in dict(embedding_length=H, block_count=2, vocab_size=V,
@@ -77,13 +80,17 @@ def fixture(root, eos=None):
                  prefix+'rope.freq_base':5000000.0})
     if eos is not None:
         meta['tokenizer.ggml.eos_token_id']=eos
+    if turn_end:
+        meta['tokenizer.ggml.eos_token_id']=1
+        meta['tokenizer.ggml.tokens']=['<s>','</s>']+[f't{i}' for i in range(2,69)]+['<|im_end|>']
     tensors={}
     def put(n, sh, v=None):
         tensors[n]=(sh,0,[0.0]*math.prod(sh) if v is None else v)
     # Token 0,1 -> 2. Token 2 -> 3. Token 3 -> 2. Token 4 is mask.
     em=[1.,0.,0.,0., 1.,0.,0.,0., 0.,1.,0.,0., 1.,0.,0.,0., 0.,0.,1.,0.]
-    head=[0.]*20
-    head[2*H]=3.;head[3*H+1]=3.
+    em += [1.,0.,0.,0.]*(V-5)
+    head=[0.]*(V*H)
+    head[2*H]=3.;head[end*H+1]=3.
     put('token_embd.weight',[H,V],em);put('output.weight',[H,V],head);put('output_norm.weight',[H],[1.]*H)
     for l in range(2):
         p=f'blk.{l}.'
@@ -110,15 +117,17 @@ def fixture(root, eos=None):
     for n,w in [('q',Q),('k',K),('v',K)]:noise(p+'attn_'+n+'.weight',[H,w])
     noise(p+'attn_output.weight',[Q,H]);noise(p+'ffn_gate.weight',[H,FF]);noise(p+'ffn_up.weight',[H,FF]);noise(p+'ffn_down.weight',[FF,H])
     # Rank 2, strongly dominates target shared head. 2->3, 3->2.
-    w1=[1.,0., 1.,0., 1.,0., 0.,1., 1.,0.]
-    w2=[0.,0., 0.,0., 0.,100., 100.,0., 0.,0.]
+    w1=[1.,0.]*V;w1[2*end:2*end+2]=[0.,1.]
+    w2=[0.]*(2*V);w2[5]=100.;w2[2*end]=100.
     put('markov_w1.weight',[2,V],w1);put('markov_w2.weight',[2,V],w2)
     put('conf_proj.weight',[H+2]);put('conf_proj.bias',[1],[0.])
     good=root/'good.gguf';write(good,dm,tensors)
     # Force every proposal to token 4 (always rejected), with nonzero draft KV.
-    put('markov_w2.weight',[2,V],[0.]*8+[100.,100.]);bad=root/'bad.gguf';write(bad,dm,tensors)
+    wrong=[0.]*(2*V);wrong[8:10]=[100.,100.]
+    put('markov_w2.weight',[2,V],wrong);bad=root/'bad.gguf';write(bad,dm,tensors)
     # 2->3 correct, 3->4 wrong: tests partial acceptance and rollback.
-    put('markov_w2.weight',[2,V],[0.]*6+[100.,0.,0.,100.]);partial=root/'partial.gguf';write(partial,dm,tensors)
+    wrong=[0.]*(2*V);wrong[2*end]=100.;wrong[9]=100.
+    put('markov_w2.weight',[2,V],wrong);partial=root/'partial.gguf';write(partial,dm,tensors)
     del tensors['markov_w1.weight'];broken=root/'broken.gguf';write(broken,dm,tensors)
     return main,good,bad,partial,broken
 
@@ -129,7 +138,7 @@ def test(root, backend, eos=None, perf=False, stage4=False, stage5=False):
     run(['draft-info',main,good]);run(['draft-info',main,broken],False)
     base=['run',main,'--tokens','0,1','--gen','9','--ctx','11','--threads','2']
     reference=run(base)
-    opts=['--backend',backend,'--prefill-batch','2']
+    opts=['--backend',backend,'--prefill-batch','2','--stage9-verify','batch']
     if backend=='cuda':opts+=['--kv','f32','--expert-cache-mib','0','--cpu-fast','0','--vram-headroom-mib','32','--perf',str(int(perf)),'--stage4',str(int(stage4)),'--stage5',str(int(stage5))]
     plain=run(base+opts)
     expected=[2,3] if eos==3 else [2,3,2,3,2,3,2,3,2]
