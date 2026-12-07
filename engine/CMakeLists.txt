@@ -1076,6 +1076,12 @@ if((STRATA_BUILD_INKLING AND STRATA_BUILD_INKLING2) AND EXISTS "${CMAKE_CURRENT_
   add_subdirectory(src/inkling2)
 endif()
 
+# Experimental independent MiniCPM5 CPU/CUDA and DSpark; not part of the production dispatcher.
+option(STRATA_BUILD_MINICPM5 "Build experimental MiniCPM5 native CPU/CUDA with DSpark" OFF)
+if(STRATA_BUILD_MINICPM5)
+  add_subdirectory(src/minicpm5)
+endif()
+
 # What this configure registered, so a missing capability is a stated skip (tools/check prints this line too).
 if(STRATA_BUILD_TESTS)
   set(_strata_test_kinds "cpu")
