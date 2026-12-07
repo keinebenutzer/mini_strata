@@ -1076,8 +1076,8 @@ if((STRATA_BUILD_INKLING AND STRATA_BUILD_INKLING2) AND EXISTS "${CMAKE_CURRENT_
   add_subdirectory(src/inkling2)
 endif()
 
-# Experimental independent MiniCPM5 CPU/CUDA and DSpark; not part of the production dispatcher.
-option(STRATA_BUILD_MINICPM5 "Build experimental MiniCPM5 native CPU/CUDA with DSpark" OFF)
+# Independent native MiniCPM5 CPU/CUDA engine with DSpark (built by source setup).
+option(STRATA_BUILD_MINICPM5 "Build MiniCPM5 native CPU/CUDA with DSpark" OFF)
 if(STRATA_BUILD_MINICPM5)
   add_subdirectory(src/minicpm5)
 endif()

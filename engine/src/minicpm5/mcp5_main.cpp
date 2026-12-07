@@ -11,7 +11,7 @@ namespace mcp = strata::minicpm5;
 namespace {
 using Clock = std::chrono::steady_clock;
 void usage() {
-    std::cerr << "Experimental native MiniCPM5 CPU/CUDA with anchor-first DSpark (token-ID CLI)\n"
+    std::cerr << "Native MiniCPM5 b2 CPU/CUDA with anchor-first DSpark (token-ID CLI)\n"
               << "  strata-minicpm5 --serve --native MODEL.gguf [run options, without --tokens/--gen]\n"
               << "  strata-minicpm5 info MODEL.gguf\n"
               << "  strata-minicpm5 dump MODEL-OR-DRAFT.gguf\n"
@@ -93,6 +93,13 @@ void top_logits(const mcp::Vec& logits) {
 }
 }
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string(argv[1]) == "--version") {
+        std::cout << "strata-minicpm b2 (native MiniCPM5)\n";
+        return 0;
+    }
+    if (argc == 2 && (std::string(argv[1]) == "--help" || std::string(argv[1]) == "-h")) {
+        usage(); return 0;
+    }
     if (argc < 3) { usage(); return 2; }
     try {
         const bool serve=std::string(argv[1])=="--serve" || std::string(argv[1])=="serve";

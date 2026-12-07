@@ -104,7 +104,7 @@ inline int serve_native(const Model& m,const DraftModel* d,int ctx,int threads,c
     BatchSession target(m,mv,*res.target_cache,d?d->taps:std::vector<int>{});
     std::unique_ptr<DraftSession> draft;if(d)draft=std::make_unique<DraftSession>(*d,m,mv,*res.draft_cache);
     std::vector<int> prefix;prefix.reserve(ctx);native::Input input;
-    std::cout<<"INFO arch=minicpm5_moe engine=minicpm5-stage9 kv="<<res.target_cache->name()<<" vocab="<<m.g.vocab
+    std::cout<<"INFO arch=minicpm5_moe engine=minicpm5-b2 kv="<<res.target_cache->name()<<" vocab="<<m.g.vocab
              <<" batch_slots=0 conversation_cache_slots=1 draft="<<(d?"dspark":"none")<<" verify="<<options.verify_mode<<" eog_ids=";
     for(size_t i=0;i<m.eos.size();++i)std::cout<<(i?",":"")<<m.eos[i];
     if(m.eos.empty())std::cout<<"-";
@@ -115,7 +115,7 @@ inline int serve_native(const Model& m,const DraftModel* d,int ctx,int threads,c
     std::string line;
     while(input.next(line)){
         if(line=="QUIT")break;if(line.empty()||line=="STOP")continue;
-        if(line=="INFO"){std::cout<<"INFO arch=minicpm5_moe engine=minicpm5-stage9 context="<<ctx<<" cached_tokens="<<prefix.size()<<'\n'<<std::flush;continue;}
+        if(line=="INFO"){std::cout<<"INFO arch=minicpm5_moe engine=minicpm5-b2 context="<<ctx<<" cached_tokens="<<prefix.size()<<'\n'<<std::flush;continue;}
         if(line=="RESET"){rollback(0);std::cout<<"OK RESET\n"<<std::flush;continue;}
         native::Request r;try{r=native::parse(line,ctx,m.g.vocab);}catch(const std::exception& e){native::err(e.what());continue;}
         // Request errors before mutation are recoverable. A forward failure may
