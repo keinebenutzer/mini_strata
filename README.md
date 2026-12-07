@@ -2,8 +2,10 @@
 > Qwen3.6-35B-A3B (MoE, 35 Mrd.) mit Experten im Arbeitsspeicher — gemessen 35–38 Token/s
 > Decode (q4_0 mit MTP2) auf einer RTX A2000 Laptop 4 GB. Alles dazu: [MINI.md](MINI.md) ·
 > Ablauf: [LESEN.md](LESEN.md).
-> Basis ist Upstream [Niko1221/Strata](https://github.com/Niko1221/Strata) v0.2.21
-> (Engine 0.1.67, MIT); der Fork fügt 2-Bit-Expertenunterstützung für den q36-Pfad hinzu.
+> Basis ist Upstream [Niko1221/Strata](https://github.com/Niko1221/Strata) v0.2.28
+> (Engine 0.1.75.0, MIT); der Fork trägt zwei Modellfamilien: 2-Bit-Expertenunterstützung
+> für den q36-Pfad (Qwen3.6-35B-A3B) und MiniCPM5 als native Engine-Quellinstallation
+> neben der llama.cpp-Engine ([docs/MINICPM5_NATIVE.md](docs/MINICPM5_NATIVE.md)).
 
 > **Engine-Bau: der CUDA-Compiler muss gefunden werden.** Dieser Fork baut die Engine selbst (nur sein Code
 > nimmt die 2-Bit-Experten). `setup.sh` sucht `nvcc` an vier Stellen: PATH, `$CUDA_HOME`/`$CUDA_PATH`,
