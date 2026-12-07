@@ -148,6 +148,14 @@ def _sequence_findall(patterns, text: str) -> list[str]:
     return pieces
 
 
+# MiniCPM5 uses two successive splits, not Qwen2's one-digit rule.
+# Reference: llama.cpp src/llama-vocab.cpp, LLAMA_VOCAB_PRE_TYPE_MINICPM5.
+MINICPM5_PATTERNS = (
+    r"\p{N}{1,3}",
+    QWEN2_PATTERN.replace(r"|\p{N}|", r"|\p{N}+|"),
+)
+
+
 class UnknownPreTokenizer(ValueError):
     """The model names a pre-tokenizer type this file has no splitting rule for."""
 
@@ -162,6 +170,8 @@ def pre_tokenizer_kind(pre) -> str | None:
         return "qwen35"
     if p == "qwen2":
         return "qwen2"
+    if p == "minicpm5":
+        return "minicpm5"
     if p == "ling32":
         return "ling32"
     if p.startswith("deepseek") or p in DEEPSEEK3_PRES:
@@ -190,7 +200,7 @@ class Tokenizer:
                                       "running it with the wrong rule would change what it reads." % (pre,))
         self.token_types = token_types
         self.special_ids = special_ids or {}
-        if pre == "hy_v4":
+        if pre in ("hy_v4", "minicpm5"):
             # Hy4-Flash packs and GGUF metadata keep fully qualified token-id keys; both entry points present the same EOS/BOS contract
             # to the server (scoped to this family: every other model keeps the dict it was given).
             self.special_ids = dict(self.special_ids)
@@ -221,6 +231,9 @@ class Tokenizer:
             self.ranks[(p0, p1)] = i
         if pre_tokenizer_kind(pre) == "deepseek3":
             seq = [regex.compile(x) for x in DEEPSEEK3_PATTERNS]
+            self._split = lambda text: _sequence_findall(seq, text)
+        elif pre_tokenizer_kind(pre) == "minicpm5":
+            seq = [regex.compile(x) for x in MINICPM5_PATTERNS]
             self._split = lambda text: _sequence_findall(seq, text)
         elif pre_tokenizer_kind(pre) == "o200k":
             self._re = regex.compile(O200K_PATTERN)
@@ -632,6 +645,7 @@ def extract(gguf_path, out_dir) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     tk = Tokenizer.from_gguf(gguf_path)
     is_o200k = pre_tokenizer_kind(tk.pre) == "o200k"
+    is_mcp5 = tk.pre == "minicpm5"
     cfg = {
         "model": "gpt2",
         "pre": tk.pre,
@@ -654,6 +668,14 @@ def extract(gguf_path, out_dir) -> dict:
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     from gguf_reader import GGUFFile
     tpl = GGUFFile(pathlib.Path(gguf_path)).metadata.get("tokenizer.chat_template")
+    if is_mcp5:
+        md = GGUFFile(pathlib.Path(gguf_path)).metadata
+        if not tpl:
+            raise ValueError("MiniCPM5 GGUF is missing its original chat template")
+        cfg.update(add_bos_token=bool(md.get("tokenizer.ggml.add_bos_token", False)),
+                   pre_pattern=None, pre_patterns=list(MINICPM5_PATTERNS),
+                   pre_pattern_source="llama.cpp LLAMA_VOCAB_PRE_TYPE_MINICPM5")
+        (out / "tokenizer.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
     if tpl:
         (out / "chat_template.jinja").write_text(tpl, encoding="utf-8", newline="\n")
     return cfg
