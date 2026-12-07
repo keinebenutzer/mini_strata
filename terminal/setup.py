@@ -15275,44 +15275,24 @@ def main() -> int:
             say(f"  The files in {a.gguf_dir} are {FAMILIES[a.family]['title']} {a.model}: using them (no question to answer).")
     if not a.family and not a.yes and FEED_MODELS is None:
         feed_models_setup(getattr(a, "feed", None))    # the signed feed's models, listed after the built-in ones (nothing happens when it has none)
-    fams = menu_families(hip)
-    feed_late = [f for f in fams if FAMILIES[f].get("feed")]       # models of the signed feed come last in the list (none: nothing here changes)
-    fams = [f for f in fams if f not in feed_late]
+    # fork (07.12.2026): the model menu lists only this fork's three families - Qwen3.6 (qwen36), MiniCPM5 and Qwen4.
+    # The Flash-Next families (qwen, swift, coder, unsloth, gyro, nvfp4), Ornith, Hy4-Flash, Inkling-2-Mini and
+    # Ling-3.2 are off the menu; --family still installs any of them.  Qwen4 carries the note "not implemented yet"
+    # (the plan: make it runnable); picking it runs its installer, which needs its files or a download source first.
+    fams = []
+    rest = [f for f in OWN_PATH_FAMILIES if f == "qwen36"] + [*MINICPM5_FAMILIES, *QWEN4_FAMILIES]   # fork: qwen36 only, no ornith
     if a.family:
         family = a.family
     else:
-        tier = tier_pick(ram, low_ram_vram(gpu))
         cyan, reset = menu_colour("36")
-        rec_fam = STRIX_HALO_FAMILY if strix_halo_recommends(gpu, ram) and STRIX_HALO_FAMILY in fams else             tier[0] if tier and tier[0] in fams else fams[0]
-        if tier is None and rec_fam not in {**OWN_PATH_FAMILIES, **HY4_FAMILIES}:   # fork: no Flash-Next size fits this PC - the 2-bit own-path model is the recommendation (its own size question then picks UD-IQ2_XXS by RAM)
-            for f in OWN_PATH_FAMILIES:
-                if any(ram >= m["ram_gb"] for m in OWN_PATH_FAMILIES[f]["models"].values()):
-                    rec_fam = f
-                    break
-        for i, f in enumerate(fams, 1):
-            d = FAMILIES[f]
-            say(f"  {i}) {cyan}{d['title']:20s}{reset} {d['by']} - {d['about']}" + ("   [experimental]" if d.get("experimental") else "")
-                + family_menu_note(f, hip, gpu, avx2, avx512)
-                + (f"   (recommended for Strix Halo: {STRIX_HALO_MODEL})" if f == rec_fam and rec_fam != fams[0] else ""))
-        rest = [*(f for f in OWN_PATH_FAMILIES if not OWN_PATH_FAMILIES[f].get("feed")),
-                *(f for f in OWN_PATH_FAMILIES if OWN_PATH_FAMILIES[f].get("feed")), *feed_late,
-                *(f for f in HY4_FAMILIES if hy4_offered(a)),
-                *(f for f in INKLING_FAMILIES if inkling_offered(a)),
-                *(f for f in LING32_FAMILIES if ling32_offered(a)),
-                *(f for f in QWEN4_FAMILIES if qwen4_offered(a)),
-                *(f for f in MINICPM5_FAMILIES if minicpm5_offered(a))]
-        for j, f in enumerate(rest, len(fams) + 1):    # families with an engine path of their own
-            d = {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **QWEN4_FAMILIES, **MINICPM5_FAMILIES}[f]
-            say(f"  {j}) {cyan}{d['title']:20s}{reset} {d['by']} - {d['about']}   [new]" + (f"   ({FEED_UNAVAILABLE[f]['reason']})" if f in FEED_UNAVAILABLE else "")
+        rec_fam = "qwen36" if "qwen36" in rest else rest[0]      # fork: the own-path 2-bit model is the recommendation
+        for i, f in enumerate(rest, 1):
+            d = {**OWN_PATH_FAMILIES, **MINICPM5_FAMILIES, **QWEN4_FAMILIES}[f]
+            note = "   [not implemented yet]" if f in QWEN4_FAMILIES else ""
+            say(f"  {i}) {cyan}{d['title']:20s}{reset} {d['by']} - {d['about']}{note}"
                 + ("   (recommended for this PC)" if f == rec_fam else ""))
-        for u in FEED_UNAVAILABLE.values():            # a feed model this engine does not run: said, never offered (unless the owner's rule allows it, above)
-            if not u.get("allowed"):
-                say(f"  -) {u['title']:20s} {u['by']} - {u['reason']}")
-        allf = fams + rest
-        if tier_note(ram, low_ram_vram(gpu)) and rec_fam == "swift":
-            say("  " + tier_note(ram, low_ram_vram(gpu)))
-        family = allf[int(ask("Which model?", [str(i) for i in range(1, len(allf) + 1)],
-                              str(allf.index(rec_fam) + 1), a.yes)) - 1]
+        family = rest[int(ask("Which model?", [str(i) for i in range(1, len(rest) + 1)],
+                              str(rest.index(rec_fam) + 1), a.yes)) - 1]
     if family in OWN_PATH_FAMILIES:                    # Qwen3.6: its own engine path, its own steps 2-7
         return install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in HY4_FAMILIES:                         # Hy4-Flash: its own engine program (strata-hy4), its own files, its own steps 2-7
