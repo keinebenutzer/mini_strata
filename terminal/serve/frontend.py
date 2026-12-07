@@ -275,6 +275,10 @@ def budget_effort(tokens) -> dict:
 
 def thinking_enabled(kwargs: dict) -> bool:
     """The parser's initial state must match the model's rendered generation prefix."""
+    if _FAMILY == "minicpm5_moe":
+        if "enable_thinking" in kwargs:
+            return kwargs["enable_thinking"] is not False
+        return str(kwargs.get("reasoning_effort", "low")).lower() not in ("none", "off", "minimal", "disabled", "false", "no_think")
     if _FAMILY == "qwen4":                                   # the generation prompt ends inside <think> unless thinking is off (serve/qwen4_dialect.py)
         from serve import qwen4_dialect
         return qwen4_dialect.thinking_enabled(qwen4_dialect.template_kwargs(kwargs))

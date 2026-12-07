@@ -819,8 +819,12 @@ public:
     }
     bool cache_calibrating()const override{return frequency_&&!frozen_;}
     bool freeze_experts()override {
-        bool rebuild=false;
-        if(frequency_&&!frozen_){
+        if(frozen_)return false;
+        bool rebuild=resident_bytes_>permanent_bytes_;
+#ifdef MCP5_STRATA_MMVQ
+        rebuild=rebuild||native_group_;
+#endif
+        if(frequency_){
             const size_t before=resident_bytes_;size_t placed=0;uint64_t total_rows=0,covered_rows=0;
             filling_=true;
             for(const Ffn* f:frequency_layers_){
@@ -831,7 +835,7 @@ public:
                     if(resident(f->gate.matrix(id))){++placed;covered_rows+=group.frequency[id];}
                 }
             }
-            filling_=false;rebuild=resident_bytes_>before;
+            filling_=false;rebuild=rebuild||resident_bytes_>before;
             std::cerr<<"stage7_cache_placed="<<placed<<" calibration_rows="<<total_rows<<" calibration_covered_rows="<<covered_rows<<'\n';
         }
 #ifdef MCP5_STRATA_MMVQ

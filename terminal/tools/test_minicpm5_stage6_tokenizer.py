@@ -15,4 +15,12 @@ class MiniCPM5TokenizerTest(unittest.TestCase):
         for text in ('Hallo, Welt! 1234567','def f(x):\n\treturn x + 1234','中文','e\u0301','  \r\n'):
             self.assertEqual(tk.decode(tk.encode(text)),text)
 
+    def test_ignore_merges_and_turn_end(self):
+        tokens=list(BYTE_TO_UNICODE.values())+['abc','</s>','<|im_end|>']
+        tk=Tokenizer(tokens,[],[1]*(len(tokens)-2)+[3,3],'minicpm5',{'tokenizer.ggml.eos_token_id':len(tokens)-2})
+        self.assertTrue(tk.ignore_merges)
+        self.assertEqual(tk.encode('abc'),[tk.ids['abc']])
+        self.assertEqual(tk.encode('<|im_end|>',parse_special=True),[tk.ids['<|im_end|>']])
+        self.assertEqual(tk.special_ids['eos'],tk.ids['</s>'])
+
 if __name__=='__main__':unittest.main()

@@ -104,22 +104,25 @@ inline int serve_native(const Model& m,const DraftModel* d,int ctx,int threads,c
     BatchSession target(m,mv,*res.target_cache,d?d->taps:std::vector<int>{});
     std::unique_ptr<DraftSession> draft;if(d)draft=std::make_unique<DraftSession>(*d,m,mv,*res.draft_cache);
     std::vector<int> prefix;prefix.reserve(ctx);native::Input input;
-    std::cout<<"INFO arch=minicpm5_moe engine=minicpm5-stage7 kv="<<res.target_cache->name()<<" vocab="<<m.g.vocab
-             <<" batch_slots=0 conversation_cache_slots=1 draft="<<(d?"dspark":"none")<<'\n'
+    std::cout<<"INFO arch=minicpm5_moe engine=minicpm5-stage9 kv="<<res.target_cache->name()<<" vocab="<<m.g.vocab
+             <<" batch_slots=0 conversation_cache_slots=1 draft="<<(d?"dspark":"none")<<" verify="<<options.verify_mode<<" eog_ids=";
+    for(size_t i=0;i<m.eos.size();++i)std::cout<<(i?",":"")<<m.eos[i];
+    if(m.eos.empty())std::cout<<"-";
+    std::cout<<'\n'
              <<"READY "<<ctx<<" stop hold\n"<<std::flush;
     auto rollback=[&](int keep){target.rollback(keep);if(draft)draft->rollback(keep);prefix.resize(keep);};
     auto assert_prefix=[&]{require(target.pos()==int(prefix.size())&&(!draft||draft->pos()==target.pos()),"native prefix mismatch");};
     std::string line;
     while(input.next(line)){
         if(line=="QUIT")break;if(line.empty()||line=="STOP")continue;
-        if(line=="INFO"){std::cout<<"INFO arch=minicpm5_moe engine=minicpm5-stage7 context="<<ctx<<" cached_tokens="<<prefix.size()<<'\n'<<std::flush;continue;}
+        if(line=="INFO"){std::cout<<"INFO arch=minicpm5_moe engine=minicpm5-stage9 context="<<ctx<<" cached_tokens="<<prefix.size()<<'\n'<<std::flush;continue;}
         if(line=="RESET"){rollback(0);std::cout<<"OK RESET\n"<<std::flush;continue;}
         native::Request r;try{r=native::parse(line,ctx,m.g.vocab);}catch(const std::exception& e){native::err(e.what());continue;}
         // Request errors before mutation are recoverable. A forward failure may
         // leave CUDA resources incomplete: terminate rather than reuse them.
         try{
             assert_prefix();auto pp_start=RunClock::now();size_t reused=0;
-            if(r.cache&&!mv.cache_calibrating())while(reused<prefix.size()&&reused+1<r.ids.size()&&prefix[reused]==r.ids[reused])++reused;
+            if(options.prefix_reuse&&r.cache&&!mv.cache_calibrating())while(reused<prefix.size()&&reused+1<r.ids.size()&&prefix[reused]==r.ids[reused])++reused;
             // Recompute the final prompt position for its logits. Earlier
             // matching positions remain committed in both KV caches.
             rollback(int(reused));std::cout<<"RESUME "<<reused<<'\n'<<std::flush;
@@ -144,7 +147,7 @@ inline int serve_native(const Model& m,const DraftModel* d,int ctx,int threads,c
                 std::cerr<<"stage7_rebuild_prompt tokens="<<r.ids.size()<<'\n';
                 prefill(false);mv.freeze_experts();
             }
-            double pp_ms=native::millis(pp_start);auto decode_start=RunClock::now();int generated=0;uint64_t offered=0,accepted=0;
+            double pp_ms=native::millis(pp_start);auto decode_start=RunClock::now();int generated=0;uint64_t offered=0,accepted=0;VerifyAudit audit;double draft_ms=0,verify_ms=0,inject_ms=0;
             bool seen_hold_end=false;std::string finish=stopped?"stop":"length";
             std::vector<int> history=r.ids;history.reserve(r.ids.size()+r.limit);
             std::mt19937_64 rng(r.seed?r.seed:(r.greedy()?uint64_t(0):uint64_t(std::random_device{}())));
@@ -165,9 +168,10 @@ inline int serve_native(const Model& m,const DraftModel* d,int ctx,int threads,c
                     anchor=gpu_pick?f.greedy[0]:(r.greedy()?argmax(f.logits[0]):native::sample(f.logits[0],r,history,rng));continue;
                 }
                 int count=std::min(draft_max,r.limit-generated-1);
-                auto proposed=draft->propose(anchor,count,p_min);offered+=proposed.size();
-                std::vector<int> verify{anchor};verify.insert(verify.end(),proposed.begin(),proposed.end());int old=target.pos();
-                auto f=target.forward(verify,true,true,gpu_pick);auto v=gpu_pick?verify_greedy_ids(anchor,proposed,f.greedy,m):verify_greedy(anchor,proposed,f.logits,m);
+                auto started=RunClock::now();auto proposed=draft->propose(anchor,count,p_min);draft_ms+=native::millis(started);offered+=proposed.size();
+                int old=target.pos();started=RunClock::now();
+                auto verified=verify_target(target,m,anchor,proposed,gpu_pick,options.verify_mode,audit);
+                verify_ms+=native::millis(started);auto& f=verified.forward;auto& v=verified.verdict;
                 if(trace)std::cerr<<"native DRAFT anchor="<<anchor<<" offered="<<proposed.size()<<" accepted="<<v.accepted<<'\n';
                 size_t keep=0;
                 for(int id:v.output){
@@ -176,13 +180,13 @@ inline int serve_native(const Model& m,const DraftModel* d,int ctx,int threads,c
                     if(generated>=r.limit)break;
                 }
                 if(keep)accepted+=keep-1;
-                target.rollback(old+int(keep));if(keep){f.features.resize(keep);draft->inject(f.features);prefix.insert(prefix.end(),v.output.begin(),v.output.begin()+keep);}
+                target.rollback(old+int(keep));if(keep){f.features.resize(keep);started=RunClock::now();draft->inject(f.features);inject_ms+=native::millis(started);prefix.insert(prefix.end(),v.output.begin(),v.output.begin()+keep);}
                 assert_prefix();anchor=v.next;
             }
             double tg_ms=native::millis(decode_start);
             if(!r.checkpoint)rollback(0);
             std::cout<<"DONE "<<generated<<' '<<r.ids.size()<<' '<<pp_ms<<' '<<tg_ms<<' '<<finish<<' '<<accepted<<' '<<offered<<' '<<reused<<'\n'<<std::flush;
-            mv.stats();std::cerr<<"native_request prompt_read="<<read-reused<<" reused="<<reused<<" generated="<<generated<<" decode_tps="<<(tg_ms>0?generated*1000/tg_ms:0)<<" cached_tokens="<<prefix.size()<<'\n';
+            mv.stats();std::cerr<<"native_request prompt_read="<<read-reused<<" reused="<<reused<<" generated="<<generated<<" decode_tps="<<(tg_ms>0?generated*1000/tg_ms:0)<<" cached_tokens="<<prefix.size()<<" finish="<<finish<<" pp_ms="<<pp_ms<<" tg_ms="<<tg_ms<<" draft_offered="<<offered<<" draft_accepted="<<accepted<<" draft_ms="<<draft_ms<<" verify_ms="<<verify_ms<<" inject_ms="<<inject_ms<<" verify_mode="<<options.verify_mode<<" audit_rows="<<audit.rows<<" audit_mismatches="<<audit.mismatches<<" audit_max_abs="<<audit.max_abs<<'\n';
         }catch(const std::exception& e){native::err(std::string("fatal native inference: ")+e.what());return 1;}
     }
     return 0;

@@ -20,6 +20,7 @@ void usage() {
               << "    [--backend reference|cpu|cpu-fast|cuda] [--draft FILE] [--draft-max 1..7] [--draft-p-min 0..1]\n"
               << "    [--prefill-batch 1..8] [--kv f32|f16|q4_0] [--expert-cache-mib N] [--vram-headroom-mib N]\n"
               << "    [--gpu-device N] [--cpu-fast 0|1] [--mmvq 0|1] [--perf 0|1] [--expert-workers N] [--warp-gemv 0|1] [--kquant-gemv 0|1] [--stage4 0|1] [--stage5 0|1] [--native-experts 0|1] [--stage5-graph 0|1] [--cpu-x4 -1|0|1] [--trace-draft 0|1]\n"
+              << "    [--stage9-verify serial|audit|batch] [--stage9-prefix-reuse 0|1]\n"
               << "    [--stage7-tc-min-rows 0..8] [--stage7-gpu-greedy 0|1] [--stage7-cache-frequency 0|1]\n"
               << "    [--stage8-attn-tile 0|128|256|512]\n";
 }
@@ -146,6 +147,8 @@ int main(int argc, char** argv) {
                 options.attention_tile=parse_int(value,0,512);
                 mcp::require(options.attention_tile==0||options.attention_tile==128||options.attention_tile==256||options.attention_tile==512,"invalid Stage 8 attention tile");gpu_option=true;
             }
+            else if (key == "--stage9-verify") {options.verify_mode=value;mcp::require(value=="serial"||value=="audit"||value=="batch","invalid verification mode");}
+            else if (key == "--stage9-prefix-reuse") {options.prefix_reuse=parse_int(value,0,1)!=0;}
             else if (key == "--cpu-x4") {options.cpu_x4=parse_int(value,-1,1);gpu_option=true;}
             else throw std::runtime_error("unknown argument: " + key);
         }

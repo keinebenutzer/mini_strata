@@ -11,6 +11,8 @@ struct CudaOptions {
     bool greedy_gpu=false, cache_frequency=false;
     // 0 = Stage 7 attention; 128/256/512 = split-context softmax/value.
     int attention_tile=0;
+    std::string verify_mode="serial";
+    bool prefix_reuse=true;
     int cpu_x4=1; // Stage-3 compatibility; -1 follows the Strata per-expert batch policy.
 };
 struct CudaBackend {

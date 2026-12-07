@@ -13,7 +13,7 @@ EXE = sys.argv[1]
 def check(main, draft, opts, ctx, expected):
     p = subprocess.Popen([EXE, '--serve', '--native', str(main), '--ctx', str(ctx),
                           '--threads', '2', '--prefill-batch', '2', '--draft', str(draft),
-                          '--draft-max', '2', *opts], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          '--draft-max', '2', '--stage9-verify', 'batch', *opts], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                          stderr=subprocess.PIPE, text=True)
     def send(line):
         p.stdin.write(line + '\n'); p.stdin.flush()

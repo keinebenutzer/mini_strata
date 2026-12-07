@@ -100,7 +100,7 @@ O200K_PATTERN = (
 )
 O200K_PRES = ("o200k", "o200k_base", "gpt-4o", "inkling", "inkling2")
 # Qwen4 (`tokenizer.ggml.pre = "qwen4"`) uses the qwen35 splitting rule with ignore_merges=true (llama.cpp src/llama-vocab.cpp).
-IGNORE_MERGES_PRES = O200K_PRES + ("qwen4",)
+IGNORE_MERGES_PRES = O200K_PRES + ("qwen4", "minicpm5")
 
 
 # The `qwen2` pre-tokenizer (Qwen2 / Qwen3-Next; llama.cpp LLAMA_VOCAB_PRE_TYPE_QWEN2,
@@ -204,7 +204,7 @@ class Tokenizer:
             # Hy4-Flash packs and GGUF metadata keep fully qualified token-id keys; both entry points present the same EOS/BOS contract
             # to the server (scoped to this family: every other model keeps the dict it was given).
             self.special_ids = dict(self.special_ids)
-            for name in ("bos", "eos", "padding"):
+            for name in ("bos", "eos", "padding", "eot", "eom"):
                 value = self.special_ids.get(f"tokenizer.ggml.{name}_token_id")
                 if value is not None:
                     self.special_ids.setdefault(name, int(value))

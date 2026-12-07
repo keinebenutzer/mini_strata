@@ -33,6 +33,8 @@ def main():
     p.add_argument('--attn-tile', type=int, choices=(0,128,256,512), default=0)
     p.add_argument('--cache-policy', choices=('first','frequency'), default='first')
     p.add_argument('--backend', choices=('cuda', 'cpu', 'cpu-fast'), default='cuda')
+    p.add_argument('--verify-mode', choices=('serial','audit','batch'), default='serial')
+    p.add_argument('--prefix-reuse', type=int, choices=(0,1), default=1)
     a = p.parse_args()
     exe, model, out = a.exe.resolve(), a.model.resolve(), a.out.resolve()
     draft = a.draft.resolve() if a.draft else None
@@ -51,6 +53,7 @@ def main():
     assert cfg_tok['pre'] == 'minicpm5'
     args = ['--native', str(model), '--backend', a.backend, '--max-context', str(a.ctx),
             '--threads', str(a.threads), '--prefill-batch', str(a.prefill_batch)]
+    args += ['--stage9-verify', a.verify_mode, '--stage9-prefix-reuse', str(a.prefix_reuse)]
     if draft: args += ['--draft', str(draft), '--draft-max', str(a.draft_max), '--draft-p-min', str(a.draft_p_min)]
     if a.backend == 'cuda':
         args += ['--gpu-device','0','--kv',a.kv,'--expert-cache-mib',str(a.expert_cache_mib),

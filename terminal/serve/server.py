@@ -1082,6 +1082,8 @@ class StrataEngine:
                     print(f"[strata] {left_out}", flush=True)
             else:
                 self.info.update(drafting.engine_info(args, start_log_text(log, log_start), drafting.take_note()))
+            if self.info.get("arch") == "minicpm5_moe":
+                self.info["drafting"] = "dspark" if self.info.get("draft") == "dspark" else "off"
         except Exception:                               # noqa: BLE001 - a note must never stop a start
             pass
         self.ended = False                              # READY: alive from here (restart() set it True, #344)
@@ -4699,9 +4701,14 @@ class Service:
         self.restore_after_load = None                    # a session file an image job saved before it unloaded
         self.stop_ids = end_token_ids(tokenizer)
         if getattr(tokenizer, "pre", None) == "minicpm5":
-            eos = tokenizer.special_ids.get("eos")
-            if eos is not None:
-                self.stop_ids = {int(eos)}
+            self.stop_ids = {int(tokenizer.special_ids[k]) for k in ("eos", "eot", "eom") if k in tokenizer.special_ids}
+            self.stop_ids.update(tokenizer.ids[t] for t in ("</s>", "<|im_end|>") if t in tokenizer.ids)
+            native_eog = getattr(engine, "info", {}).get("eog_ids")
+            if native_eog is not None:
+                native_ids = {int(x) for x in str(native_eog).split(",") if x.isdigit()}
+                if native_ids != self.stop_ids:
+                    raise ValueError(f"MiniCPM5 engine/tokenizer EOG mismatch: {native_ids} != {self.stop_ids}")
+            print(f"[strata] MiniCPM5 EOG ids: {sorted(self.stop_ids)}", flush=True)
         self.hy4 = getattr(engine, "hy4_engine", False) is True      # the Hy4-Flash engine: its end tokens, its tagged texts that stay text in a message
         self.inkling = getattr(engine, "inkling_engine", False) is True   # the Inkling-2-Mini engine: its end tokens & channel tags
         self.ling32 = getattr(engine, "ling32_engine", False) is True    # the Ling-3.2-Air engine: its end tokens, its tagged texts that stay text in a message
@@ -5932,6 +5939,7 @@ class Service:
         empty thinking block).  The engine (--tail-role-token) checkpoints in front of that turn."""
         if getattr(self.tok, "pre", None) == "minicpm5":
             kw = dict(kwargs)
+            kw.setdefault("enable_thinking", thinking_enabled(kwargs))
             for name in ("bos", "eos"):
                 tid = self.tok.special_ids.get(name)
                 if tid is not None:
@@ -10253,6 +10261,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     if a.engine == "strata":                            # the model card's sampling when nothing else is said (see MODEL_CARD_SAMPLING)
         svc.model_arch = cfg.get("arch") or "qwen4exp"
         svc.set_family("hy4" if svc.hy4 else "inkling2" if svc.inkling else "ling32" if svc.ling32 else "hy4-flash" if svc.model_arch == "hy4-flash"
+                       else "minicpm5_moe" if svc.model_arch == "minicpm5_moe"
                        else "qwen4" if (qwen4_kind.is_qwen4(cfg) or getattr(svc.template, "_is_qwen4", False)) else None)
         if svc.hy4:
             svc._force_text = hy4_dialect.force_text
