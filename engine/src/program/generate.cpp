@@ -5215,6 +5215,7 @@ int main(int argc, char** argv) {
         strata::core::rdna23_warn_non_amd(primary_device);
         strata::core::rdna23_cpu_gate().store(false, std::memory_order_release);
 #endif
+    }
     /// MULTINODE --stage-layers K1,K2: the layers a stage engine runs (set once, while the options are checked)
     static int64_t g_stage_lb = 0, g_stage_le = 0;
     // MULTINODE (first version): the remote stage's state moves only through verify windows, commits and resets.
