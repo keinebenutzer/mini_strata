@@ -1987,7 +1987,7 @@ class SaveScreen(Base):
     def summary_lines(self) -> list[tuple[str, str]]:
         s = self.ctx.settings
         from strata_cli.launch import modelstate
-        from strata_cli.launch.runner import fit_parallel_for
+        from strata_cli.launch.runner import engine_backend, fit_parallel_for
         is_hy4 = s.family == "hy4-flash"
         is_inkling = s.family == "inkling-2-mini"
         is_native_strata = is_hy4 or is_inkling
@@ -2002,7 +2002,7 @@ class SaveScreen(Base):
                    [("Drafting", "off" if s.drafting == "off" else "DFlash 2")] if is_inkling else
                    [("Drafting", dict(DraftingScreen.CHOICES).get(s.drafting or ("off" if modelstate.layer_off_without_choice(self.ctx.base_config()) else "auto"), "Auto (recommended)"))] if drafting_choice_available(self.ctx) else []),
                  *([] if is_hy4 else [
-                     ("Parallel", f"{s.parallel} at a time" if s.parallel else f"fit to your card ({fit_parallel_for(self.ctx.catalog, s, self.ctx.computer.main_vram_gb)})"),
+                     ("Parallel", f"{s.parallel} at a time" if s.parallel else f"fit to your card ({fit_parallel_for(self.ctx.catalog, s, self.ctx.computer.main_vram_gb, engine_backend())})"),
                      ("Tuning", {"quick": "quick (about 20 min)", "thorough": "thorough (up to 2 h)", "skip": "skipped"}[s.tune]),
                  ]),
                  ("Access", f"{S.ACCESS_WORDS[s.access]}, port {s.port}" + (", API key on" if s.api_key else ", no API key")),
