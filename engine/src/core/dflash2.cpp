@@ -241,7 +241,7 @@ bool Dflash2Drafter::load(const std::string& path, int device, std::string& err)
                 if (si >= 2 && s[1] != 0) { err = "dflash2: linear-scaled rope sections are not supported"; return false; }
                 if (si >= 3 && s[2] != 0) { err = "dflash2: low-frequency rope sections are not supported"; return false; }
             }
-            else if (key == "taps")            else if (key == "rank") rank_ = std::atoi(c);
+            else if (key == "rank") rank_ = std::atoi(c);
             else if (key == "mask_token") mask_token_ = std::atoi(c);
             else if (key == "vocab") vocab_ = std::atoll(c);
             else if (key == "taps") {
