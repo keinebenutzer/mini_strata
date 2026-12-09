@@ -31,10 +31,10 @@ def engine(version):
 
 class Rows(unittest.TestCase):
     def test_the_builds_are_appended_after_the_six_and_nothing_before_them_moved(self):
-        self.assertEqual(F.GGUF_BUILDS, UD + GSQ)
+        self.assertEqual(F.GGUF_BUILDS, UD + GSQ + (F.MINI_BUILD,))   # fork (0.2.29): our own Qwen4-MINI is appended last, nothing before it moved
         self.assertEqual(F.GSQ_BUILDS, GSQ)
         self.assertEqual((F.GGUF_BUILD, F.DEFAULT_BUILD), ("UD-Q4_K_XL", "Compact"))
-        self.assertEqual(F.ALL_BUILDS, F.BUILDS + UD + GSQ)
+        self.assertEqual(F.ALL_BUILDS, F.BUILDS + UD + GSQ + (F.MINI_BUILD,))   # fork (0.2.29): + Qwen4-MINI
         self.assertEqual(qwen4_fit.GGUF_QUANT_NAMES, F.GGUF_BUILDS)
 
     def test_every_row_is_pinned(self):
@@ -110,7 +110,7 @@ class Offering(unittest.TestCase):
         for version in (None, "0.1.76", "0.1.76.1", "0.2.0"):
             with engine(version):
                 for be in ("cuda", "hip", None):
-                    self.assertEqual(F.offered_builds(be), F.BUILDS + F.GGUF_BUILDS, (version, be))
+                    self.assertEqual(F.offered_builds(be), F.BUILDS + (F.GGUF_BUILDS if be != "hip" else tuple(g for g in F.GGUF_BUILDS if g != F.MINI_BUILD)), (version, be))   # fork (0.2.29): our Qwen4-MINI ships for NVIDIA (cuda) only
                     self.assertIsNone(F.gsq_hidden("GSQ-RCO-IQ2_S", be))
 
     def test_the_released_engines_do_not_have_the_kernels_so_the_builds_are_hidden_and_the_rest_is_what_it_was(self):
@@ -146,7 +146,7 @@ class Offering(unittest.TestCase):
             for app in ("0.2.29", "0.2.29.1", "0.3.0", " 0.2.30 ", ""):
                 with mock.patch.dict("os.environ", {"STRATA_APP_VERSION": app}):
                     self.assertIsNone(F.gsq_hidden("GSQ-RCO-IQ3_S", "cuda"), app)
-                    self.assertEqual(F.offered_builds("hip"), F.BUILDS + F.GGUF_BUILDS, app)
+                    self.assertEqual(F.offered_builds("hip"), F.BUILDS + tuple(g for g in F.GGUF_BUILDS if g != F.MINI_BUILD), app)   # fork (0.2.29): AMD keeps everything it ran — our Qwen4-MINI stays a CUDA offer
             with mock.patch.dict("os.environ", {}):
                 os.environ.pop("STRATA_APP_VERSION", None)
                 self.assertIsNone(F.app_too_old("gsq_rco"))

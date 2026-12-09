@@ -3,9 +3,12 @@
 > Decode (q4_0 mit MTP2) auf einer RTX A2000 Laptop 4 GB. Alles dazu: [MINI.md](MINI.md) ·
 > Ablauf: [LESEN.md](LESEN.md).
 > Basis ist Upstream [Niko1221/Strata](https://github.com/Niko1221/Strata) v0.2.28
-> (Engine 0.1.75.0, MIT); der Fork trägt zwei Modellfamilien: 2-Bit-Expertenunterstützung
-> für den q36-Pfad (Qwen3.6-35B-A3B) und MiniCPM5 als native Engine-Quellinstallation
-> neben der llama.cpp-Engine ([docs/MINICPM5_NATIVE.md](docs/MINICPM5_NATIVE.md)).
+> (Engine 0.1.75.0, MIT); der Fork trägt drei Modellfamilien: 2-Bit-Expertenunterstützung
+> für den q36-Pfad (Qwen3.6-35B-A3B), MiniCPM5 als native Engine-Quellinstallation
+> neben der llama.cpp-Engine ([docs/MINICPM5_NATIVE.md](docs/MINICPM5_NATIVE.md))
+> und **Qwen4-MINI** — unser eigenes Quant von Qwen4-35B-A3B (Experten IQ2_XXS, 2,75 bpw),
+> Standard-Auswahl im Qwen4-Setup, gemessen bis 115 Token/s auf 4-GB-Laptop-GPU
+> ([README-Modelle](#models), [HF](https://huggingface.co/keinebenutzer/Qwen4-35B-A3B-MINI-IQ2_XXS)).
 
 > **Engine-Bau: der CUDA-Compiler muss gefunden werden.** Dieser Fork baut die Engine selbst (nur sein Code
 > nimmt die 2-Bit-Experten). `setup.sh` sucht `nvcc` an vier Stellen: PATH, `$CUDA_HOME`/`$CUDA_PATH`,
@@ -97,7 +100,19 @@ We recommend **ISTA-DASLab first**, then **Unsloth** and other providers, where 
 
 Every pack starts on a 6 GiB graphics card or a Mac with 16 GiB, and runs faster with more memory.
 
-[Strata packs on Hugging Face](https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata)
+**Qwen4-MINI — our own quant (fork).** The smallest Qwen4-35B-A3B there is: experts IQ2_XXS,
+dense Q4_K, HC/PLE Q8_0 (2.75 bpw). Made for 4 GB cards — measured up to **115 token/s** decode
+on a 4 GB laptop GPU (with Loop-Adapter, `--kv int8 --kv-resident 16384`, context 65536). It is
+choice **1 (standard)** in the terminal setup's Qwen4 menu. Files on Hugging Face:
+
+```
+hf download hf://keinebenutzer/Qwen4-35B-A3B-MINI-IQ2_XXS/Qwen4-35B-A3B-MINI-IQ2_XXS.gguf
+hf download hf://keinebenutzer/Qwen4-35B-A3B-MINI-IQ2_XXS/loop_adapter_mlx.safetensors
+```
+
+The setup downloads both by itself and wires the Loop-Adapter into the start arguments.
+
+[Strata packs on Hugging Face](https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata) · [Qwen4-MINI on Hugging Face](https://huggingface.co/keinebenutzer/Qwen4-35B-A3B-MINI-IQ2_XXS)
 
 </details>
 
