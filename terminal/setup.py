@@ -12772,7 +12772,7 @@ def qwen4_gguf_metal_mtp(a, prep: Path, folder: Path, own: bool, trunk, extra_di
     return rt if gguf.is_file() else None
 
 
-def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *, model, ctx, tag, folder, own, backend, vram_gib, ram_gib, unified, vision, mtp_mode, effort, loop_on, ple_asked, kv=None):
+def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *, model, ctx, tag, folder, own, backend, vram_gib, ram_gib, unified, vision, mtp_mode, effort, loop_on, ple_asked, kv=None, drafter="off"):
     """Steps 2-7 for a GGUF build of Qwen4-35B-A3B (`model`: UD-Q4_K_XL, UD-IQ4_XS or UD-IQ3_XXS, Unsloth's quants, community-supported), run by the same engine of the shape q4_lite: the two shards (shard 2 holds
     the PLE table, the same file for every quant: no separate PLE download), the picture reader and the MTP drafter when wanted, the trunk view and the pack prepared at install, the engine arguments from
     qwen4_family.gguf_engine_args (the same for every quant)."""
@@ -12780,6 +12780,11 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     if ple_asked:
         warn(f"--ple does not apply to {model}: its second file holds the PLE table")
     kv = kv or qwen4_family.kv_default(model)
+    df2 = drafter == "dflash2"                                  # fork: the DFlash2 drafter (the qwen4_drafter_choice question)
+    if df2:
+        _rec = qwen4_family.df2_recipe(model)
+        if _rec.get("kv") and not getattr(a, "kv", None):
+            kv = _rec["kv"]                                     # the drafter and its head eat ~1.2 GiB: a row with its own df2 recipe names the K/V format that still fits (Qwen4-MINI on 4 GB: q4_0)
     kv_wanted = kv
     kv, _stepped = qwen4_fit.kv_step_down(model, ctx, vram_gib if not unified else None, ram_gib, kv=kv, chosen=bool(getattr(a, "kv", None)), unified=unified, mtp=mtp_mode != "off", loop=loop_on, ready=qwen4_family.kv_choices(qwen4_family.GGUF_BUILD, backend))
     if _stepped:
@@ -12884,6 +12889,16 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
         else:
             loop_path = qwen4_optional(a, qwen4_family.LOOP_FILE, folder, own, trunk, [data / "models" / qwen4_family.FAMILY], "Loop")
     ok(f"Loop: on ({loop_path.name}). {qwen4_family.LOOP_WORDS}" if loop_path is not None else f"Loop: off. {qwen4_family.LOOP_WORDS} (--loop on turns it on)")
+    df2_pack = None
+    if df2:                                                       # fork: the DFlash2 drafter pack (RadixArk's, converted to the selq4 form on the PC — drafting_fetch.ensure_qwen4); the start reads it from the data folder, no flag names it
+        from strata_control import drafting_fetch
+        try:
+            df2_pack = drafting_fetch.ensure_for(data, model_name=qwen4_family.model_key(model), backend=backend)
+        except Exception as exc:                                  # noqa: BLE001 - offline, a refused fetch, a failed check: the model starts without drafting
+            warn(f"the DFlash2 drafter could not be fetched ({exc}): the model starts without drafting")
+        if df2_pack is None:
+            warn("the DFlash2 drafter could not be had: the model starts without drafting")
+    ok(f"DFlash2 drafter: on ({df2_pack.name})" if df2_pack is not None else "DFlash2 drafter: off")
     if mac_gguf:
         mtp_rt = qwen4_gguf_metal_mtp(a, prep, folder, own, trunk, [data / "models" / qwen4_family.FAMILY], defer_mtp) if mtp_mode != "off" else None
     else:
@@ -12909,9 +12924,9 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
         warn(f"the picture reader program ({VEXE}) is not in the engine package yet: pictures are off for now")
         mmproj = None
     spec_k = qwen4_fit.mtp_spec_k((gpu or {}).get("name"))                  # K = 3 on every card (Q4-SMALL's matrix), a per-card override in qwen4_fit.MTP_SPEC_BY_CARD
-    args = qwen4_family.gguf_engine_args(trunk, shard2, pack=pack, profile=profile, vision=mmproj, loop=loop_path, ctx=ctx, kv=kv, vram_gb=None if unified else vram_gib, ram_gb=ram_gib, unified=unified, backend=backend, build=model)         # the MTP runtime is a config key, turned into --mtp <rt> --spec 4 --spec-min-p 0.5 (in place of --spec 2) at the start; fork: `build=model` lets a row pin its own run recipe (Qwen4-MINI: prefill 512 / reserve 300 / batch 1, no Loop coda, kv-resident 16384)
+    args = qwen4_family.gguf_engine_args(trunk, shard2, pack=pack, profile=profile, vision=mmproj, loop=loop_path, ctx=ctx, kv=kv, vram_gb=None if unified else vram_gib, ram_gb=ram_gib, unified=unified, backend=backend, build=model, df2=df2_pack is not None)         # the MTP runtime is a config key, turned into --mtp <rt> --spec 4 --spec-min-p 0.5 (in place of --spec 2) at the start; fork: `build=model` lets a row pin its own run recipe (Qwen4-MINI: prefill 512 / reserve 300 / batch 1, no Loop coda, kv-resident 16384); fork: `df2` switches that row to its drafter recipe (prefill 128, kv-resident 4096)
     cfg = {"exe": engine_exe(eng), "args": args, "cwd": str(ROOT), "tokenizer": str(tokdir), "model_name": qwen4_family.model_key(model), "arch": fam["arch"],
-           "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port, "drafting": "off",
+           "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port, "drafting": "dflash2" if df2_pack is not None else "off",
            **qwen4_family.effort_keys(effort)}
     if backend != "cuda":
         cfg["backend"] = backend
@@ -12976,6 +12991,23 @@ def qwen4_loop_wanted(a, build=None, backend=None) -> bool:
         warn(qwen4_family.loop_coming_note(build, backend))       # coming: --loop on behaves as off (no key, no flags, no download)
         return False
     return word == "on" if word in ("on", "off") else bool(qwen4_family.gguf_loop_default(build))   # fork: Qwen4-MINI ships with Loop ON (its own adapter, the proven klapp recipe); the family default (off) for the rest
+
+
+def qwen4_drafter_choice(a, model, backend) -> str:
+    """fork (0.2.29+): the DFlash2 drafter of a GGUF build — the MiniCPM5 DSpark question as the pattern, and the standard here:
+    measured on klapp's RTX A2000 Laptop 4 GB (09.12.): ~59 t/s with DFlash2 vs ~54.6 t/s without (same VRAM recipe), 53-73 % of the
+    drafts accepted.  Offered on CUDA only where the engine reports dflash2=1 (qwen4_family.dflash2_ready); `--drafter dflash2` forces
+    it, any other `--drafter` word keeps the plain start.  Returns "dflash2" or "off"."""
+    if not qwen4_family.is_gguf_build(model) or str(backend or "cuda").strip().lower() != "cuda":
+        return "off"
+    if not qwen4_family.dflash2_ready(model, backend):
+        return "off"
+    asked = str(getattr(a, "drafter", None) or "").strip().lower()
+    if asked == "dflash2":
+        return "dflash2"
+    if asked:
+        return "off"
+    return ask("Use the DFlash2 drafter (dflash2/off)?", ["dflash2", "off"], "dflash2", a.yes)
 
 
 def qwen4_ple_choice(a) -> str | None:
@@ -13311,6 +13343,14 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
             model = menu[int(ask("Which build?", [str(i) for i in range(1, len(menu) + 1)], "1" if mini else str(menu.index(rec["build"]) + 1), a.yes)) - 1]
     ok(f"size: {model}")
     loop_on = qwen4_loop_wanted(a, model, backend)       # Loop counts only where the engine supports it for this build and backend (qwen4_family.LOOP_READY)
+    drafter = qwen4_drafter_choice(a, model, backend)    # fork: the DFlash2 question (the MiniCPM5 DSpark pattern), the standard for the GGUF builds on CUDA
+    if drafter == "dflash2" and loop_on:
+        if getattr(a, "loop", None) == "on":
+            drafter = "off"                              # the person asked for Loop by name: Loop wins (the start would strip the drafter anyway — qwen4_family.LOOP_MTP_NOTE)
+            say("  Loop and DFlash2 do not run together: keeping the Loop you asked for, the drafter stays off.")
+        else:
+            loop_on = False                              # the drafter is the standard: Loop off (they do not run together; the drafter is the measured winner on small cards)
+            say("  DFlash2 drafter on: Loop off (they do not run together; the drafter is the measured winner). --loop on brings the Loop back, without the drafter.")
     kv, kv_note = qwen4_family.kv_word(getattr(a, "kv", None), model, backend)        # the K/V format: the GGUF build int8 by default, the .strata builds fp16 only (qwen4_family.KV_CHOICES)
     if kv_note:
         warn(kv_note)
@@ -13344,7 +13384,7 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     own = bool(getattr(a, "gguf_dir", None))
     if qwen4_family.is_gguf_build(model):              # the fourth build: Unsloth's GGUF, prepared at install (its own steps 2-7 below)
         return install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, model=model, ctx=ctx, tag=tag, folder=folder, own=own, backend=backend, vram_gib=vram_gib, ram_gib=ram_gib,
-                                  unified=unified, vision=vision, mtp_mode=mtp_mode, effort=effort, loop_on=loop_on, ple_asked=ple_asked, kv=kv)
+                                  unified=unified, vision=vision, mtp_mode=mtp_mode, effort=effort, loop_on=loop_on, ple_asked=ple_asked, kv=kv, drafter=drafter)
     if qwen4_family.uses_metal_converter(model, backend):         # a .strata tier on a Mac: converted at install, runs on `strata` (Q4-METAL's flow: install_qwen4_metal)
         return install_qwen4_metal(a, family, fam, gpu, port, adopted, model=model, ctx=ctx, tag=tag, folder=folder, own=own, vram_gib=vram_gib, ram_gib=ram_gib, unified=unified, mtp_mode=mtp_mode,
                                    effort=effort, ple_asked=ple_asked, kv=kv, vision=vision, loop_on=loop_on)

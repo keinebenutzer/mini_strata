@@ -941,7 +941,9 @@ GGUF_QUANTS = {
                    "shard1": ("Qwen4-35B-A3B-MINI-IQ2_XXS.gguf", 32_070_192_288, "b8ddcc16e2cbbe56428383a6c2f6c09688f376f4483d98380280b30a0ae969f6"),
                    "backends": ("cuda",), "mtp_none": True, "loop_default": True, "loop_coda": None, "kv_resident": 16384, "ctx_default": 65536,
                    "loop_file": ("loop_adapter_mlx.safetensors", 23_923_960, "0ea469a73beed5b4efbe1e629bbd96318e6579055a1c185bcc147655f352cddc"),
-                   "run_args": ["--expert-cache", "auto", "--prefill", "512", "--vram-reserve-mib", "300", "--batch", "1"]},
+                   "run_args": ["--expert-cache", "auto", "--prefill", "512", "--vram-reserve-mib", "300", "--batch", "1"],
+                   "df2_recipe": {"kv": "q4_0", "kv_resident": 4096,
+                                  "run_args": ["--expert-cache", "auto", "--prefill", "128", "--vram-reserve-mib", "300", "--batch", "1"]}},
 }
 #: the PLE tables an ISTA build also reads (row key "ple_extra"): name -> (bytes, sha256, the path in ISTA's repo).  The engine takes BF16 (engine/src/kernels/ngram.cpp kPleFormats); Strata never downloads it.
 GGUF_PLE_EXTRA = {"BF16": ("Qwen4-35B-A3B-ngram-BF16.gguf", 40_960_917_696, "7acac59cc1bc60d702b85cb99bee81f9912a011b91e6051f836af5d45f70ad49", "ngram/Qwen4-35B-A3B-ngram-BF16.gguf")}
@@ -1130,6 +1132,13 @@ def kv_default(build) -> str:
     """The K/V format of a start that names none: int8 where the engine takes it (the GGUF build; the .strata builds once KV_READY says so), else fp16 (what the engine allocates without a flag)."""
     word = KV_DEFAULT[loop_source(build)]
     return word if kv_ready(build, word) else "fp16"
+
+
+def df2_recipe(build=None) -> dict:
+    """fork: a row that pins its own DFlash2 recipe (Qwen4-MINI on a 4 GB card: the drafter and its head eat ~1.2 GiB, so the resident
+    KV window shrinks to 4096 and the prefill to 128 — measured on klapp's RTX A2000 Laptop 4 GB, 09.12.: ~59 t/s with the drafter vs
+    ~54.6 without, same VRAM basis).  {} when the row names none: the plain recipe runs with the drafter too."""
+    return dict(GGUF_QUANTS.get(build if build in GGUF_QUANTS else GGUF_BUILD, {}).get("df2_recipe") or {})
 
 
 def strata_kv_flag_ready() -> bool:
@@ -1445,15 +1454,16 @@ def kv_resident_args(vram_gb, ram_gb, ctx, *, unified: bool = False, kv: str = "
     return ["--kv-resident", str(int(n))] if n else []
 
 
-def gguf_engine_args(trunk, ple_shard, *, pack=None, profile=None, mtp_rt=None, vision=None, loop=None, ctx=None, kv=None, spec_k=None, vram_gb=None, ram_gb=None, unified: bool = False, backend=None, build=None) -> list[str]:
+def gguf_engine_args(trunk, ple_shard, *, pack=None, profile=None, mtp_rt=None, vision=None, loop=None, ctx=None, kv=None, spec_k=None, vram_gb=None, ram_gb=None, unified: bool = False, backend=None, build=None, df2: bool = False) -> list[str]:
     """The engine's arguments of a GGUF build: --native trunk40.gguf --native-dense-gguf trunk40.gguf --ple-gguf <shard 2>, plus --mtp <rt> --spec 4 when the sidecar is on,
     and --kv-resident N (the elastic KV) when the card and the RAM are given and the context is 64K or more (kv_resident_args).  `--kv` is left out on a Mac (`backend` "metal": the Metal engine stores int8 only and ignores the flag).
     `build` names the quant (fork: it decides the run recipe (gguf_run_args), the Loop coda and kv-resident of a row that pins its own — Qwen4-MINI; no build: the default GGUF_BUILD as before)."""
     q = _quant(build)
+    rec = df2_recipe(q) if df2 else {}                            # fork: the drafter's recipe of the row (Qwen4-MINI: prefill 128, kv-resident 4096) replaces the plain one when DFlash2 is on
     out = (["--pack", str(pack)] if pack else []) + ["--native", str(trunk), "--native-dense-gguf", str(trunk), "--ple-gguf", str(ple_shard)]
     if profile:
         out += ["--expert-profile", str(profile)]
-    out += gguf_run_args(backend, build=q)
+    out += (list(rec["run_args"]) if rec.get("run_args") else gguf_run_args(backend, build=q))
     if kv_flag_wanted(backend):
         out += ["--kv", kv if kv_ready(q, kv) else kv_default(q)]          # the K/V format (default int8: same quality as fp16, faster prompt reading); a format not ready (fp8 for now) becomes the default
     out += loop_engine_args(loop, q)             # the build's coda (universal for the Unsloth GGUFs; none for Qwen4-MINI — the proven klapp start)
@@ -1462,7 +1472,7 @@ def gguf_engine_args(trunk, ple_shard, *, pack=None, profile=None, mtp_rt=None, 
     out += (([ENGINE_FILE_FLAGS["mtp"], str(mtp_rt)] + gguf_spec_args(spec_k)) if mtp_rt and not loop_drops_mtp(q, backend, loop) else GGUF_PLAIN_SPEC)      # Loop on: no --mtp (loop_drops_mtp)
     if ctx:
         out += ["--max-context", str(int(ctx))]
-        kr = GGUF_QUANTS[q].get("kv_resident")                              # fork: a row that pins its proven kv-resident window (Qwen4-MINI: 16384 at 65536 on a 4 GB card) takes it; the rest follow the card rule
+        kr = rec.get("kv_resident") or GGUF_QUANTS[q].get("kv_resident")   # fork: a row that pins its proven kv-resident window (Qwen4-MINI: 16384 plain, 4096 with the drafter — df2_recipe) takes it; the rest follow the card rule
         if kr:
             out += ["--kv-resident", str(int(kr))]
         else:
