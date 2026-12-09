@@ -49,7 +49,7 @@ class OfferedBuilds(unittest.TestCase):
                 self.assertIn(F.program_for(build, backend), F.PACKAGE_PROGRAMS[backend], (backend, build))
 
     def test_intel_arc_offers_only_the_gguf_builds_and_opens_on_ud_q4_k_xl(self):
-        UD = tuple(g for g in F.GGUF_BUILDS if g not in F.GSQ_BUILDS)          # Unsloth's six: the GSQ-RCO builds (ISTA-DASLab) are for NVIDIA and AMD with engine 0.1.76 or newer (test_qwen4_gsq_rco.py)
+        UD = tuple(g for g in F.GGUF_BUILDS if g not in F.GSQ_BUILDS and g != F.MINI_BUILD)   # Unsloth's six: the GSQ-RCO builds (ISTA-DASLab) are for NVIDIA and AMD with engine 0.1.76 or newer (test_qwen4_gsq_rco.py); fork (0.2.29): OUR Qwen4-MINI ships for NVIDIA (cuda) only
         self.assertEqual(F.offered_builds("sycl"), UD)
         self.assertEqual(F.default_build_for("sycl"), "UD-Q4_K_XL")
         with mock.patch.object(F, "installed_engine_version", lambda components=None: "0.1.74"):          # the released engines
@@ -62,7 +62,7 @@ class OfferedBuilds(unittest.TestCase):
             self.assertEqual(F.default_build_for(backend), "Compact", backend)
 
     def test_the_tiers_appear_by_themselves_once_the_package_or_the_installed_engine_holds_the_program(self):
-        UD = tuple(g for g in F.GGUF_BUILDS if g not in F.GSQ_BUILDS)          # (the GSQ-RCO builds never show on Intel Arc)
+        UD = tuple(g for g in F.GGUF_BUILDS if g not in F.GSQ_BUILDS and g != F.MINI_BUILD)   # (the GSQ-RCO builds never show on Intel Arc; fork (0.2.29): neither does our Qwen4-MINI, its engine is the CUDA one)
         with mock.patch.dict(F.PACKAGE_PROGRAMS, {"sycl": (F.GGUF_PROGRAM, F.STRATA_PROGRAM)}):          # a SYCL strata-q4-lite ships: the table says so
             self.assertEqual(F.offered_builds("sycl"), tuple(F.BUILDS) + UD)
             self.assertEqual(F.default_build_for("sycl"), "Compact")
@@ -86,9 +86,9 @@ class OfferedBuilds(unittest.TestCase):
                     rows = [f for f in s.model_table(h) if f["family"] == F.FAMILY]
                 models = [size["model"] for f in rows for size in f["sizes"]]
                 if name == "intel":
-                    self.assertEqual(models, [g for g in F.GGUF_BUILDS if g not in F.GSQ_BUILDS], "only what runs: the UD builds, UD-Q4_K_XL first")
+                    self.assertEqual(models, [g for g in F.GGUF_BUILDS if g not in F.GSQ_BUILDS and g != F.MINI_BUILD], "only what runs: the UD builds, UD-Q4_K_XL first")          # fork (0.2.29): our Qwen4-MINI is CUDA-only
                 elif rows:
-                    want = list(F.BUILDS) + [g for g in F.GGUF_BUILDS if name != "mac" or g not in F.GSQ_BUILDS]          # (a Mac never lists ISTA-DASLab's GSQ-RCO builds)
+                    want = list(F.BUILDS) + [g for g in F.GGUF_BUILDS if (name != "mac" or g not in F.GSQ_BUILDS) and (name == "nvidia" or g != F.MINI_BUILD)]          # (a Mac never lists ISTA-DASLab's GSQ-RCO builds; fork (0.2.29): AMD and Mac never list our Qwen4-MINI either — its engine is the CUDA one)
                     self.assertEqual(models, want, name)
 
     def test_the_0_2_28_app_gets_no_gsq_rco_rows_and_the_next_app_does(self):
@@ -102,7 +102,7 @@ class OfferedBuilds(unittest.TestCase):
                     rows = [f for f in s.model_table(h) if f["family"] == F.FAMILY]
                 models = [size["model"] for f in rows for size in f["sizes"]]
                 self.assertTrue(models, app)
-                self.assertEqual(models, list(F.BUILDS) + [g for g in F.GGUF_BUILDS if gsq or g not in F.GSQ_BUILDS], app)
+                self.assertEqual(models, list(F.BUILDS) + [g for g in F.GGUF_BUILDS if gsq or (g not in F.GSQ_BUILDS and g != F.MINI_BUILD)], app)          # fork (0.2.29): the old app hides our Qwen4-MINI too (its lists never knew it)
 
 
 if __name__ == "__main__":

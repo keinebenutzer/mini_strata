@@ -12137,7 +12137,8 @@ def qwen4_gguf_bytes(role: str, build: str | None = None) -> int:
 
 
 def qwen4_gguf_download_gb(vision: bool = True, mtp: bool = True, loop: bool = False, build: str | None = None) -> float:
-    n = qwen4_gguf_bytes("shard1", build) + qwen4_gguf_bytes("shard2", build) + qwen4_gguf_bytes("mmproj", build) + (qwen4_fit.gguf_mtp_fetch_bytes(build) if mtp else 0) + (qwen4_fit.LOOP_BYTES if loop else 0)
+    lf = qwen4_family.gguf_loop_file(build)                    # fork: a build with its OWN Loop adapter (Qwen4-MINI: 23.9 MB) counts that, not the family's 147 MB Loop file
+    n = qwen4_gguf_bytes("shard1", build) + qwen4_gguf_bytes("shard2", build) + qwen4_gguf_bytes("mmproj", build) + (qwen4_fit.gguf_mtp_fetch_bytes(build) if mtp else 0) + ((int(lf[1]) if lf else qwen4_fit.LOOP_BYTES) if loop else 0)
     return n / 1e9
 
 
@@ -12876,7 +12877,12 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     ok(f"tokenizer: {tokdir}")
 
     step(7, "writing the start script")
-    loop_path = qwen4_optional(a, qwen4_family.LOOP_FILE, folder, own, trunk, [data / "models" / qwen4_family.FAMILY], "Loop") if loop_on else None
+    loop_path = None
+    if loop_on:
+        if qwen4_family.gguf_loop_file(model):                    # fork (0.2.29): a build with its OWN Loop adapter (Qwen4-MINI: loop_adapter_mlx.safetensors in its own repo, pinned like shard 1) takes that file
+            loop_path = qwen4_gguf_fetch(a, "loop", folder, own, model)
+        else:
+            loop_path = qwen4_optional(a, qwen4_family.LOOP_FILE, folder, own, trunk, [data / "models" / qwen4_family.FAMILY], "Loop")
     ok(f"Loop: on ({loop_path.name}). {qwen4_family.LOOP_WORDS}" if loop_path is not None else f"Loop: off. {qwen4_family.LOOP_WORDS} (--loop on turns it on)")
     if mac_gguf:
         mtp_rt = qwen4_gguf_metal_mtp(a, prep, folder, own, trunk, [data / "models" / qwen4_family.FAMILY], defer_mtp) if mtp_mode != "off" else None
@@ -12903,7 +12909,7 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
         warn(f"the picture reader program ({VEXE}) is not in the engine package yet: pictures are off for now")
         mmproj = None
     spec_k = qwen4_fit.mtp_spec_k((gpu or {}).get("name"))                  # K = 3 on every card (Q4-SMALL's matrix), a per-card override in qwen4_fit.MTP_SPEC_BY_CARD
-    args = qwen4_family.gguf_engine_args(trunk, shard2, pack=pack, profile=profile, vision=mmproj, loop=loop_path, ctx=ctx, kv=kv, vram_gb=None if unified else vram_gib, ram_gb=ram_gib, unified=unified, backend=backend)         # the MTP runtime is a config key, turned into --mtp <rt> --spec 4 --spec-min-p 0.5 (in place of --spec 2) at the start
+    args = qwen4_family.gguf_engine_args(trunk, shard2, pack=pack, profile=profile, vision=mmproj, loop=loop_path, ctx=ctx, kv=kv, vram_gb=None if unified else vram_gib, ram_gb=ram_gib, unified=unified, backend=backend, build=model)         # the MTP runtime is a config key, turned into --mtp <rt> --spec 4 --spec-min-p 0.5 (in place of --spec 2) at the start; fork: `build=model` lets a row pin its own run recipe (Qwen4-MINI: prefill 512 / reserve 300 / batch 1, no Loop coda, kv-resident 16384)
     cfg = {"exe": engine_exe(eng), "args": args, "cwd": str(ROOT), "tokenizer": str(tokdir), "model_name": qwen4_family.model_key(model), "arch": fam["arch"],
            "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port, "drafting": "off",
            **qwen4_family.effort_keys(effort)}
@@ -12969,7 +12975,7 @@ def qwen4_loop_wanted(a, build=None, backend=None) -> bool:
     if word == "on" and not qwen4_family.loop_ready(build, backend):
         warn(qwen4_family.loop_coming_note(build, backend))       # coming: --loop on behaves as off (no key, no flags, no download)
         return False
-    return word == "on" if word in ("on", "off") else bool(qwen4_family.DEFAULT_LOOP)
+    return word == "on" if word in ("on", "off") else bool(qwen4_family.gguf_loop_default(build))   # fork: Qwen4-MINI ships with Loop ON (its own adapter, the proven klapp recipe); the family default (off) for the rest
 
 
 def qwen4_ple_choice(a) -> str | None:
@@ -13281,22 +13287,28 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
         fail(f"{fam['title']} has no {a.model} model file", "choose: " + ", ".join(qwen4_family.ALL_BUILDS))
     if model in qwen4_family.GSQ_BUILDS and qwen4_family.gsq_hidden(model, backend):
         fail(qwen4_family.gsq_hidden(model, backend), "choose another build")
+    if model == qwen4_family.MINI_BUILD and qwen4_family.gsq_hidden(model, backend):       # fork: the Qwen4-MINI row is gated the same way (its engine is the CUDA one)
+        fail(qwen4_family.gsq_hidden(model, backend), "choose another build")
     if not model:                                      # the build: asked (the recommended one is the default), or the recommended one with --yes
+        ggufs = [g for g in qwen4_family.GGUF_BUILDS if not qwen4_family.gsq_hidden(g, backend)]          # (a GSQ-RCO build only where the engine holds its types)
         if a.yes or getattr(a, "gguf_dir", None):
             model = rec["build"] if not getattr(a, "gguf_dir", None) else (qwen4_family.build_of_file(a.gguf_dir) or qwen4_family.build_of_gguf_file(a.gguf_dir) or rec["build"])
+            # (fork note: an UNATTENDED install keeps the PC-fit recommendation; OUR Qwen4-MINI is the standard in the INTERACTIVE menu below — pick 1)
         else:
             say()
             say("  Builds (the PLE table and the other small files come with every one):")
             menu_rows = [r for r in qwen4_fit.rows(vram_gib, ram_gib, unified=unified, backend=backend) if r["build"] in offered]
             menu = [r["build"] for r in menu_rows]
-            for i, r in enumerate(menu_rows, 1):
+            mini = [g for g in ggufs if g == qwen4_family.MINI_BUILD]          # fork (0.2.29, owner: "Standard-Auswahl auf 1 Qwen4-MINI"): our own quant is pick 1 and the default
+            for i, g in enumerate(mini, 1):
+                say(f"  {i}) {g:9s} {qwen4_family.BUILD_ABOUT[g]}; download about {qwen4_gguf_download_gb(build=g):.0f} GB   (standard)")
+            for i, r in enumerate(menu_rows, len(mini) + 1):
                 say(f"  {i}) {r['build']:9s} {qwen4_family.BUILD_ABOUT[r['build']]}; download {r['download_gb']:.0f} GB   <- {qwen4_fit.MODE_WORDS[r['mode']]}"
                     + ("   (recommended)" if r["recommended"] else ""))
-            ggufs = [g for g in qwen4_family.GGUF_BUILDS if not qwen4_family.gsq_hidden(g, backend)]          # (a GSQ-RCO build only where the engine holds its types)
-            for i, g in enumerate(ggufs, len(menu) + 1):          # Unsloth's and ISTA-DASLab's quants are offered, never recommended
+            for i, g in enumerate([g for g in ggufs if g not in mini], len(mini) + len(menu_rows) + 1):          # Unsloth's and ISTA-DASLab's quants are offered, never recommended
                 say(f"  {i}) {g:9s} {qwen4_family.BUILD_ABOUT[g]}; download about {qwen4_gguf_download_gb(build=g):.0f} GB")
-            menu = menu + ggufs
-            model = menu[int(ask("Which build?", [str(i) for i in range(1, len(menu) + 1)], str(menu.index(rec["build"]) + 1), a.yes)) - 1]
+            menu = mini + menu + [g for g in ggufs if g not in mini]
+            model = menu[int(ask("Which build?", [str(i) for i in range(1, len(menu) + 1)], "1" if mini else str(menu.index(rec["build"]) + 1), a.yes)) - 1]
     ok(f"size: {model}")
     loop_on = qwen4_loop_wanted(a, model, backend)       # Loop counts only where the engine supports it for this build and backend (qwen4_family.LOOP_READY)
     kv, kv_note = qwen4_family.kv_word(getattr(a, "kv", None), model, backend)        # the K/V format: the GGUF build int8 by default, the .strata builds fp16 only (qwen4_family.KV_CHOICES)
@@ -13310,14 +13322,19 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
             vision = False
         if not qwen4_family.mtp_ready(model, backend):
             mtp_mode = "off"                                    # off, nothing said (owner rule: never block, no extra text)
-    ctx = a.context or qwen4_family.DEFAULT_CONTEXT
+    if qwen4_family.gguf_mtp_none(model):              # fork (0.2.29): Qwen4-MINI has NO draft layer at all (no blk.40 in its file, the BF16 route never run for this quant): MTP stays off for it, whatever was asked
+        if mtp_mode != "off":
+            say("  Qwen4-MINI has no draft layer: the draft layer (MTP) stays off for it.")
+        mtp_mode = "off"
+    ctx = a.context or qwen4_family.gguf_ctx_default(model)        # fork: a build with its proven context (Qwen4-MINI: 65536 on 4 GB cards) starts there; the family's 128K for the rest
     if not a.context and not a.yes:
         ctxs = qwen4_fit.contexts_for(model)                  # one maximum per source (qwen4_fit.contexts_for)
+        ctx_def = qwen4_family.gguf_ctx_default(model)
         say()
-        say(f"  Context length = how much text the model can see at once ({qwen4_family.DEFAULT_CONTEXT // 1024}K by default).")
+        say(f"  Context length = how much text the model can see at once ({ctx_def // 1024}K by default).")
         for i, c in enumerate(ctxs, 1):
-            say(f"  {i}) {c // 1024}K tokens" + ("   (recommended)" if c == qwen4_family.DEFAULT_CONTEXT else ""))
-        ctx = ctxs[int(ask("Context?", [str(i) for i in range(1, len(ctxs) + 1)], str(ctxs.index(qwen4_family.DEFAULT_CONTEXT) + 1), a.yes)) - 1]
+            say(f"  {i}) {c // 1024}K tokens" + ("   (recommended)" if c == ctx_def else ""))
+        ctx = ctxs[int(ask("Context?", [str(i) for i in range(1, len(ctxs) + 1)], str(ctxs.index(ctx_def) + 1) if ctx_def in ctxs else str(ctxs.index(qwen4_family.DEFAULT_CONTEXT) + 1), a.yes)) - 1]
     if ctx > qwen4_fit.max_context_for(model):                # this build's maximum (qwen4_fit.contexts_for): the largest it takes is used
         ctx = qwen4_fit.max_context_for(model)
         say(f"  {model} takes up to {ctx // 1024}K tokens of context; using {ctx // 1024}K.")
@@ -15616,10 +15633,9 @@ def main() -> int:
             say(f"  The files in {a.gguf_dir} are {FAMILIES[a.family]['title']} {a.model}: using them (no question to answer).")
     if not a.family and not a.yes and FEED_MODELS is None:
         feed_models_setup(getattr(a, "feed", None))    # the signed feed's models, listed after the built-in ones (nothing happens when it has none)
-    # fork (07.12.2026): the model menu lists only this fork's three families - Qwen3.6 (qwen36), MiniCPM5 and Qwen4.
+    # fork (07.12.2026, note updated 09.12.2026): the model menu lists only this fork's three families - Qwen3.6 (qwen36), MiniCPM5 and Qwen4.
     # The Flash-Next families (qwen, swift, coder, unsloth, gyro, nvfp4), Ornith, Hy4-Flash, Inkling-2-Mini and
-    # Ling-3.2 are off the menu; --family still installs any of them.  Qwen4 carries the note "not implemented yet"
-    # (the plan: make it runnable); picking it runs its installer, which needs its files or a download source first.
+    # Ling-3.2 are off the menu; --family still installs any of them.  Qwen4 is runnable now: our own Qwen4-MINI IQ2_XXS build (4 GB cards, klapp 2026-12-09) installs from Hugging Face with its Loop adapter.
     fams = []
     rest = [f for f in OWN_PATH_FAMILIES if f == "qwen36"] + [*MINICPM5_FAMILIES, *QWEN4_FAMILIES]   # fork: qwen36 only, no ornith
     if a.family:
@@ -15629,7 +15645,7 @@ def main() -> int:
         rec_fam = "qwen36" if "qwen36" in rest else rest[0]      # fork: the own-path 2-bit model is the recommendation
         for i, f in enumerate(rest, 1):
             d = {**OWN_PATH_FAMILIES, **MINICPM5_FAMILIES, **QWEN4_FAMILIES}[f]
-            note = "   [not implemented yet]" if f in QWEN4_FAMILIES else ""
+            note = ""                                          # fork (09.12.2026): Qwen4 is runnable (our Qwen4-MINI build): the old "[not implemented yet]" note is gone
             say(f"  {i}) {cyan}{d['title']:20s}{reset} {d['by']} - {d['about']}{note}"
                 + ("   (recommended for this PC)" if f == rec_fam else ""))
         family = rest[int(ask("Which model?", [str(i) for i in range(1, len(rest) + 1)],

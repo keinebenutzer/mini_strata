@@ -93,7 +93,7 @@ def gsq_hidden(build, backend=None, components=None) -> str | None:
     """Why a GSQ-RCO build (ISTA-DASLab's GGUFs, GSQ_BUILDS) is not offered here, one plain sentence, or None when it is (and for every other build: never hidden by this).  The engine holds the types of these files on
     NVIDIA and AMD only (GGUF_QUANTS[...]["backends"]); an installed engine older than ENGINE_FEATURE_MIN["gsq_rco"] has no kernels for their IQ2 downs.  An unknown backend counts as NVIDIA (no backend: cuda); no engine installed
     is not judged (the install fetches the current one)."""
-    if build not in GSQ_BUILDS:
+    if build not in GSQ_BUILDS and build != MINI_BUILD:       # fork: the Qwen4-MINI row is gated by its "backends" the same way (cuda only)
         return None
     be = str(backend or "cuda").lower()
     if be not in GGUF_QUANTS[build].get("backends", (be,)):
@@ -228,8 +228,12 @@ def loop_coming_note(build=None, backend=None) -> str:
     return LOOP_COMING_NOTE
 
 
-def loop_coda(build) -> str:
-    """The `--loop-coda` of a build: "compact" ONLY for the Compact .strata build; "universal" for Balanced, Ultra and the GGUF build (UD-Q4_K_XL), and for anything unknown (the default)."""
+def loop_coda(build) -> str | None:
+    """The `--loop-coda` of a build: "compact" ONLY for the Compact .strata build; "universal" for Balanced, Ultra and the GGUF build (UD-Q4_K_XL), and for anything unknown (the default).  None for a row that
+    names none (fork: Qwen4-MINI — the proven klapp start passes --loop-adapter and --loop-passes only and lets the engine decide)."""
+    row = GGUF_QUANTS.get(str(build or ""))
+    if row is not None and "loop_coda" in row:
+        return row["loop_coda"]
     return "compact" if str(build or "") == "Compact" else "universal"
 
 
@@ -242,7 +246,8 @@ def loop_engine_args(path, build=None, backend=None) -> list[str]:
     if loop_source(build) == "strata" and str(backend or "").strip().lower() != "metal":   # a .strata tier on a Mac runs `strata` (qwen4exp): the GGUF spelling below, with the tier's coda (compact only for Compact)
         # the standalone strata-q4-lite engine (cuda / hip): the SAME names as the GGUF engine (--loop-adapter F --loop-passes 2); never --loop-coda (auto: compact on the
         return [ENGINE_FILE_FLAGS["loop"], str(path), ENGINE_LOOP_STEPS_FLAG, str(LOOP_STEPS)]      # Compact tier, universal otherwise: the engine decides)
-    return [ENGINE_FILE_FLAGS["loop"], str(path), ENGINE_LOOP_STEPS_FLAG, str(LOOP_STEPS), ENGINE_LOOP_CODA_FLAG, loop_coda(build)]
+    coda = loop_coda(build)
+    return [ENGINE_FILE_FLAGS["loop"], str(path), ENGINE_LOOP_STEPS_FLAG, str(LOOP_STEPS)] + ([ENGINE_LOOP_CODA_FLAG, coda] if coda else [])
 
 
 # ---- parallel requests on the .strata builds (strata-q4-lite --parallel N; Q4-CORE's continuous batching, branch f-0226-q4-par): READY-TO-FILL, nothing is passed until the engine head is merged ----
@@ -765,7 +770,10 @@ METAL_COMING_NOTE = "Picture reading is off for this build on this Mac: the tool
 
 def mtp_ready(build, backend=None) -> bool:
     """Does the engine take the MTP sidecar for this build?  The GGUF build: yes (its drafter runtime); a .strata tier on a Mac: yes (the Metal drafter, `--mtp <rt> --spec 2`, Q4-METAL); a .strata
-    tier on the standalone host: STRATA_BUILD_FLAG_READY["mtp"] (yes since Q4-CORE's MTP work: `--mtp <MTP.strata> --spec 2`)."""
+    tier on the standalone host: STRATA_BUILD_FLAG_READY["mtp"] (yes since Q4-CORE's MTP work: `--mtp <MTP.strata> --spec 2`).  A row that says `mtp_none` (fork: Qwen4-MINI — no blk.40 in its file, the BF16
+    route never run for this quant): no."""
+    if GGUF_QUANTS.get(str(build or ""), {}).get("mtp_none"):
+        return False
     if uses_metal_converter(build, backend):
         return bool(STRATA_METAL_READY["mtp"])
     return True if build in GGUF_BUILDS else bool(STRATA_BUILD_FLAG_READY["mtp"]) if build in BUILDS else False
@@ -844,6 +852,7 @@ BUILD_ABOUT = {
     "GSQ-RCO-IQ2_S": "ISTA-DASLab's GSQ-RCO IQ2_S GGUF of the model, 2.75 bits per weight (community-supported): the smallest, for 16 GB cards; has its own draft layer; prepared for the engine at install",
     "GSQ-RCO-IQ3_XXS": "ISTA-DASLab's GSQ-RCO IQ3_XXS GGUF of the model, 3.25 bits per weight (community-supported): the best quality of ISTA's small builds; has its own draft layer; prepared for the engine at install",
     "GSQ-RCO-IQ3_S": "ISTA-DASLab's GSQ-RCO IQ3_S GGUF of the model, 3.50 bits per weight (community-supported): the largest of ISTA's builds, for 24 GB cards or more; has its own draft layer; prepared for the engine at install",
+    "Qwen4-MINI": "our own Qwen4-MINI IQ2_XXS GGUF of the model (experts 2.75 bits, the dense side Q4_K): the smallest build, made for 4 GB cards, with its own Loop adapter; prepared for the engine at install",
     "Compact": "the smallest build: for a 12 to 16 GB graphics card, or a Mac or PC with limited memory",
     "Balanced": "the middle build: for a 24 GB graphics card",
     "Ultra": "the best quality: for a card of 32 GB or more",
@@ -854,12 +863,13 @@ BUILD_ABOUT = {
 #: ONE table.  The files: the model in two shards (shard 2 holds the PLE table, per_layer_token_embd 11.5 GB IQ4_NL, which the engine reads with --ple-gguf), the MTP sidecar
 #: MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf (setup builds the engine's rt file from it with tools/mtp_qwen4_rt.py) and mmproj-BF16.gguf for pictures.  Install runs tools/qwen4_split_gguf.py (it writes a
 #: 40-block trunk view, trunk40.gguf) and then iq_pack.  Engine argv: --native trunk40.gguf --native-dense-gguf trunk40.gguf --ple-gguf <shard 2>, plus --mtp <rt> --spec 4.
-GGUF_BUILDS = ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "GSQ-RCO-IQ2_S", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S")      # Unsloth's six quants, then (lane ISTA) ISTA-DASLab's three GSQ-RCO GGUFs: GSQ_BUILDS (owner 2026-12-04: "all quants able to be picked"; 0.2.27: "Q5, Q6, Q8 so people have a choice"); the first is the default pick
+GGUF_BUILDS = ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "GSQ-RCO-IQ2_S", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "Qwen4-MINI")      # Unsloth's six quants, then (lane ISTA) ISTA-DASLab's three GSQ-RCO GGUFs: GSQ_BUILDS (owner 2026-12-04: "all quants able to be picked"; 0.2.27: "Q5, Q6, Q8 so people have a choice"); the first is the default pick.  fork (mini_strata 0.2.29): "Qwen4-MINI" last in the list (the default pick GGUF_BUILD and the GSQ slice keep their places) — the setup menu still puts it FIRST and makes it the standard choice (install_qwen4)
 #: 0.1.76 (lane ISTA): ISTA-DASLab's GSQ-RCO GGUFs, appended after the six: their own repo, the PLE table of Unsloth's Q8_0 shard (same bytes as ISTA's ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf), the draft layer
 #: is the block blk.40 inside the file.  Offered on NVIDIA and AMD only (the engine types they hold: IQ1_S/IQ1_M gate/up, IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S gate/up and down) and only with an engine that has the
 #: kernels (ENGINE_FEATURE_MIN["gsq_rco"]).  The Control's default build, the order of the six and the default `--spec 3` are unchanged.
-GSQ_BUILDS = GGUF_BUILDS[6:]                                  # the three GSQ-RCO builds, appended after the six
+GSQ_BUILDS = ("GSQ-RCO-IQ2_S", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S")   # the three GSQ-RCO builds, appended after the six (was GGUF_BUILDS[6:]; the fork's Qwen4-MINI sits behind them, so the slice is spelled out)
 GGUF_BUILD = "UD-Q4_K_XL"                                     # the default GGUF build (the old single name: every caller that names no quant means this one)
+MINI_BUILD = "Qwen4-MINI"                                     # fork (mini_strata 0.2.29): our own IQ2_XXS quant of Qwen4-35B-A3B (HF keinebenutzer/Qwen4-35B-A3B-MINI-IQ2_XXS): one GGUF, no shards, no draft layer in the file, its Loop adapter travels with it; the setup's standard pick (measured on klapp, RTX A2000 Laptop 4 GB: 54 t/s steady, peaks to 115 t/s at 65536 context)
 GGUF_TITLE = "UD-Q4_K_XL (Unsloth GGUF)"
 ALL_BUILDS = BUILDS + GGUF_BUILDS
 GGUF_REPO = "unsloth/Qwen4-35B-A3B-GGUF"                   # public Hugging Face, never re-hosted
@@ -916,6 +926,22 @@ GGUF_QUANTS = {
                       "shard1": ("Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf", 16_613_949_728, "4177fa7433d4f4d98a079d2520ae85316151ed883b2a2f2fd1ab05d18c2d73c6"),
                       "remote": "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
                       "mtp_patch": {"offset": 16_127_157_536, "old_sha256": "8f6eca998b30c253110c9916abcdc6d3ce659e771036feed1d918c92e92beb6e"}},
+    # fork (mini_strata 0.2.29, 2026-12-09): OUR OWN Qwen4-MINI IQ2_XXS quant (owner: "unser LLM in das Setup einbinden, Standard-Auswahl auf 1 Qwen4-MINI").  Experts IQ2_XXS, dense side Q4_K, HC/PLE Q8_0: the smallest
+    # Qwen4 build, made for 4 GB cards (measured on klapp, RTX A2000 Laptop 4 GB: 54 t/s steady, peaks to 115 t/s at 65536 context).  Row keys the other rows do not have:
+    #   mtp_none                  the file has no draft layer (no blk.40) and the BF16 route was never run for this quant: MTP is off for this build (qwen4_family.mtp_ready, setup install_qwen4)
+    #   loop_file / loop_default  its Loop adapter is the repo's own loop_adapter_mlx.safetensors (the family's Qwen4-35B-A3B-Loop.safetensors does not fit it), and Loop is ON by default for this build
+    #   loop_coda: None           the proven klapp start passes --loop-adapter and --loop-passes only (no --loop-coda: the engine decides)
+    #   run_args                  the calibrated 4 GB recipe (klapp 2026-12-09): prefill 512, vram-reserve 300, batch 1 — replaces GGUF_RUN_ARGS for this build (gguf_run_args)
+    #   kv_resident               16384 at 65536 context (the proven klapp config; the generic unsloth_kv_resident_default rule would say 4096 for a 4 GB card)
+    #   ctx_default               65536 (the proven klapp recipe; the family default 128K stays for every other build)
+    # The PLE table is Unsloth's IQ4_NL shard 2 (same bytes as for the UD builds), the picture reader mmproj-BF16 as for every GGUF build.  trunk_view / pack measured on klapp 2026-12-09.
+    "Qwen4-MINI": {"title": "Qwen4-MINI IQ2_XXS (our own quant)", "hint": "the smallest: made for 4 GB cards", "top1": None, "kl": None, "vram_min_gib": 4.0, "extra_gb": 11.5,
+                   "trunk_view": 10_309_704_800, "pack": 786_197_421, "ple": "IQ4_NL", "bpw": 2.75,
+                   "repo": "keinebenutzer/Qwen4-35B-A3B-MINI-IQ2_XXS", "revision": None, "remote": "Qwen4-35B-A3B-MINI-IQ2_XXS.gguf",
+                   "shard1": ("Qwen4-35B-A3B-MINI-IQ2_XXS.gguf", 32_070_192_288, "b8ddcc16e2cbbe56428383a6c2f6c09688f376f4483d98380280b30a0ae969f6"),
+                   "backends": ("cuda",), "mtp_none": True, "loop_default": True, "loop_coda": None, "kv_resident": 16384, "ctx_default": 65536,
+                   "loop_file": ("loop_adapter_mlx.safetensors", 23_923_960, "0ea469a73beed5b4efbe1e629bbd96318e6579055a1c185bcc147655f352cddc"),
+                   "run_args": ["--expert-cache", "auto", "--prefill", "512", "--vram-reserve-mib", "300", "--batch", "1"]},
 }
 #: the PLE tables an ISTA build also reads (row key "ple_extra"): name -> (bytes, sha256, the path in ISTA's repo).  The engine takes BF16 (engine/src/kernels/ngram.cpp kPleFormats); Strata never downloads it.
 GGUF_PLE_EXTRA = {"BF16": ("Qwen4-35B-A3B-ngram-BF16.gguf", 40_960_917_696, "7acac59cc1bc60d702b85cb99bee81f9912a011b91e6051f836af5d45f70ad49", "ngram/Qwen4-35B-A3B-ngram-BF16.gguf")}
@@ -971,8 +997,12 @@ GGUF_RUN_ARGS = ["--expert-cache", "auto", "--prefill", "4096", "--vram-reserve-
 HALO_GGUF_RUN_ARGS = ["--expert-cache", "auto", "--prefill", "auto", "--vram-reserve-mib", "512"]
 
 
-def gguf_run_args(backend=None, *, env: dict | None = None, archs=None) -> list[str]:
-    """The GGUF build's run flags: `GGUF_RUN_ARGS` everywhere; under `STRATA_HALO_Q4=1` on HIP Strix Halo (`gfx1151`), `--prefill auto` replaces `--prefill 4096`."""
+def gguf_run_args(backend=None, *, env: dict | None = None, archs=None, build=None) -> list[str]:
+    """The GGUF build's run flags: `GGUF_RUN_ARGS` everywhere; under `STRATA_HALO_Q4=1` on HIP Strix Halo (`gfx1151`), `--prefill auto` replaces `--prefill 4096`.  A row's own `run_args` (fork: the Qwen4-MINI 4 GB
+    recipe prefill 512 / reserve 300 / batch 1) replace them for that build."""
+    ra = GGUF_QUANTS[_quant(build)].get("run_args") if build is not None else None
+    if ra:
+        return [str(x) for x in ra]
     if halo_q4_active(backend or "cuda", env=env, archs=archs):
         return list(HALO_GGUF_RUN_ARGS)
     return list(GGUF_RUN_ARGS)
@@ -1245,6 +1275,8 @@ def gguf_files(build=None) -> dict:
     if q != GGUF_BUILD:
         out["shard1"] = GGUF_QUANTS[q]["shard1"]
     out["shard2"] = GGUF_PLE_SHARDS[gguf_ple_kind(q)][:3]          # the PLE table of this quant (IQ4_NL / Q5_1 / Q8_0: not the same file in every quant)
+    if GGUF_QUANTS[q].get("loop_file"):                            # fork: a build with its OWN Loop adapter (Qwen4-MINI): it joins the pinned file set (role "loop")
+        out["loop"] = GGUF_QUANTS[q]["loop_file"]
     return out
 
 
@@ -1254,14 +1286,15 @@ def gguf_remote(build=None) -> dict:
     out = dict(GGUF_REMOTE)
     out["shard1"] = GGUF_QUANTS[q].get("remote") or q + "/" + gguf_files(q)["shard1"][0]          # a GSQ-RCO file is in the root of ISTA's repo, an Unsloth quant in its own folder
     out["shard2"] = GGUF_PLE_SHARDS[gguf_ple_kind(q)][3]
+    if GGUF_QUANTS[q].get("loop_file"):                            # the build's own Loop adapter sits in the root of its own repo (fork: Qwen4-MINI)
+        out["loop"] = GGUF_QUANTS[q]["loop_file"][0]
     return out
 
 
 def gguf_source(build=None, role="shard1") -> tuple[str, str]:
-    """(repo, revision) a file of a GGUF build is fetched from: a row's own for its shard 1 (the GSQ-RCO builds: ISTA-DASLab's repo), Unsloth's GGUF_REPO / GGUF_REVISION for everything else (the PLE table and the
-    picture reader are Unsloth's files for every build)."""
+    """(repo, revision) a file of a GGUF build is fetched from: a row's own for its shard 1 and its own Loop adapter (the GSQ-RCO builds: ISTA-DASLab's repo; fork: Qwen4-MINI's repo), Unsloth's GGUF_REPO / GGUF_REVISION for everything else (the PLE table and the picture reader are Unsloth's files for every build)."""
     row = GGUF_QUANTS[_quant(build)]
-    if role == "shard1" and row.get("repo"):
+    if role in ("shard1", "loop") and row.get("repo"):
         return row["repo"], row.get("revision") or "main"
     return GGUF_REPO, GGUF_REVISION
 
@@ -1269,6 +1302,26 @@ def gguf_source(build=None, role="shard1") -> tuple[str, str]:
 def gguf_mtp_in_file(build=None) -> bool:
     """Is the draft layer of this build the block blk.40 inside shard 1 (the GSQ-RCO files: tools/qwen4_mtp_rt.py --experts native, no download) and not the BF16 route (GGUF_MTP_CHAIN)?"""
     return bool(GGUF_QUANTS[_quant(build)].get("mtp_in_file"))
+
+
+def gguf_mtp_none(build=None) -> bool:
+    """fork: does this build have NO draft layer at all (Qwen4-MINI: no blk.40 in its file, the BF16 route never run for this quant)?  MTP stays off for it."""
+    return bool(GGUF_QUANTS[_quant(build)].get("mtp_none"))
+
+
+def gguf_loop_file(build=None):
+    """fork: the build's OWN Loop adapter (name, bytes, sha256) — Qwen4-MINI ships loop_adapter_mlx.safetensors in its own repo — or None: the family's LOOP_FILE applies."""
+    return GGUF_QUANTS[_quant(build)].get("loop_file")
+
+
+def gguf_loop_default(build=None) -> bool:
+    """Is Loop ON by default for this build?  A row's `loop_default` (fork: Qwen4-MINI ships with Loop on — the proven klapp recipe), else the family's DEFAULT_LOOP."""
+    return bool(GGUF_QUANTS[_quant(build)].get("loop_default", DEFAULT_LOOP))
+
+
+def gguf_ctx_default(build=None) -> int:
+    """The context this build starts with when nobody chooses one: a row's `ctx_default` (fork: Qwen4-MINI's proven 65536 on 4 GB cards), else the family's DEFAULT_CONTEXT."""
+    return int(GGUF_QUANTS[_quant(build)].get("ctx_default") or DEFAULT_CONTEXT)
 
 
 def gguf_mtp_rt_name(build=None) -> str:
@@ -1392,22 +1445,28 @@ def kv_resident_args(vram_gb, ram_gb, ctx, *, unified: bool = False, kv: str = "
     return ["--kv-resident", str(int(n))] if n else []
 
 
-def gguf_engine_args(trunk, ple_shard, *, pack=None, profile=None, mtp_rt=None, vision=None, loop=None, ctx=None, kv=None, spec_k=None, vram_gb=None, ram_gb=None, unified: bool = False, backend=None) -> list[str]:
-    """The engine's arguments of the GGUF build: --native trunk40.gguf --native-dense-gguf trunk40.gguf --ple-gguf <shard 2>, plus --mtp <rt> --spec 4 when the sidecar is on,
-    and --kv-resident N (the elastic KV) when the card and the RAM are given and the context is 64K or more (kv_resident_args).  `--kv` is left out on a Mac (`backend` "metal": the Metal engine stores int8 only and ignores the flag)."""
+def gguf_engine_args(trunk, ple_shard, *, pack=None, profile=None, mtp_rt=None, vision=None, loop=None, ctx=None, kv=None, spec_k=None, vram_gb=None, ram_gb=None, unified: bool = False, backend=None, build=None) -> list[str]:
+    """The engine's arguments of a GGUF build: --native trunk40.gguf --native-dense-gguf trunk40.gguf --ple-gguf <shard 2>, plus --mtp <rt> --spec 4 when the sidecar is on,
+    and --kv-resident N (the elastic KV) when the card and the RAM are given and the context is 64K or more (kv_resident_args).  `--kv` is left out on a Mac (`backend` "metal": the Metal engine stores int8 only and ignores the flag).
+    `build` names the quant (fork: it decides the run recipe (gguf_run_args), the Loop coda and kv-resident of a row that pins its own — Qwen4-MINI; no build: the default GGUF_BUILD as before)."""
+    q = _quant(build)
     out = (["--pack", str(pack)] if pack else []) + ["--native", str(trunk), "--native-dense-gguf", str(trunk), "--ple-gguf", str(ple_shard)]
     if profile:
         out += ["--expert-profile", str(profile)]
-    out += gguf_run_args(backend)
+    out += gguf_run_args(backend, build=q)
     if kv_flag_wanted(backend):
-        out += ["--kv", kv if kv_ready(GGUF_BUILD, kv) else kv_default(GGUF_BUILD)]          # the K/V format (default int8: same quality as fp16, faster prompt reading); a format not ready (fp8 for now) becomes the default
-    out += loop_engine_args(loop, GGUF_BUILD)             # the GGUF build's coda is universal
+        out += ["--kv", kv if kv_ready(q, kv) else kv_default(q)]          # the K/V format (default int8: same quality as fp16, faster prompt reading); a format not ready (fp8 for now) becomes the default
+    out += loop_engine_args(loop, q)             # the build's coda (universal for the Unsloth GGUFs; none for Qwen4-MINI — the proven klapp start)
     if vision:
         out += ["--vision"]                      # a bare flag: the picture reader is the run config's "vision" section (strata-vision with the mmproj), as for Flash-Next
-    out += (([ENGINE_FILE_FLAGS["mtp"], str(mtp_rt)] + gguf_spec_args(spec_k)) if mtp_rt and not loop_drops_mtp(GGUF_BUILD, backend, loop) else GGUF_PLAIN_SPEC)      # Loop on: no --mtp (loop_drops_mtp)
+    out += (([ENGINE_FILE_FLAGS["mtp"], str(mtp_rt)] + gguf_spec_args(spec_k)) if mtp_rt and not loop_drops_mtp(q, backend, loop) else GGUF_PLAIN_SPEC)      # Loop on: no --mtp (loop_drops_mtp)
     if ctx:
         out += ["--max-context", str(int(ctx))]
-        out += kv_resident_args(vram_gb, ram_gb, ctx, unified=unified, kv=kv if kv in KV_CHOICES["gguf"] else KV_DEFAULT["gguf"])
+        kr = GGUF_QUANTS[q].get("kv_resident")                              # fork: a row that pins its proven kv-resident window (Qwen4-MINI: 16384 at 65536 on a 4 GB card) takes it; the rest follow the card rule
+        if kr:
+            out += ["--kv-resident", str(int(kr))]
+        else:
+            out += kv_resident_args(vram_gb, ram_gb, ctx, unified=unified, kv=kv if kv in KV_CHOICES[loop_source(q)] else KV_DEFAULT[loop_source(q)])
     return out
 
 #: every file the family knows (any build, the PLE tables, the sidecar, the Vision shard, the Loop file)
