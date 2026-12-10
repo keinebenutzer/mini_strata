@@ -63,7 +63,7 @@ class Engine:
                "--host", "127.0.0.1", "--port", str(self.port)]
         if args.draft_model:
             cmd += ["-md", str(args.draft_model), "--n-gpu-layers-draft", "99",
-                    "--spec-type", "draft-dspark",
+                    "--spec-type", args.spec_type,
                     "--spec-draft-n-max", str(args.spec_draft_n_max), "--spec-draft-p-min", "0"]
         cmd += list(args.llama_arg or [])
         env = dict(os.environ)
@@ -198,6 +198,8 @@ def main() -> int:
     ap.add_argument("--reasoning-effort", default="low", choices=("low", "medium", "high"))
     ap.add_argument("--reasoning-budget", type=int, default=128)
     ap.add_argument("--spec-draft-n-max", type=int, default=2)
+    ap.add_argument("--spec-type", default="draft-dspark", choices=("draft-dspark", "draft-dflash2"),
+                    help="llama.cpp speculative type (MiniCPM5's DSpark is the default; Nanbeige runs draft-dflash2)")
     ap.add_argument("--llama-arg", action="append", default=[], help="one extra llama-server argument (repeatable)")
     ap.add_argument("--version", action="store_true", help="name this engine (the shape check serve runs on a component)")
     a = ap.parse_args()
