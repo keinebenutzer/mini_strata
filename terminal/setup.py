@@ -133,7 +133,8 @@ HF_REVISIONS = {
     "openbmb/MiniCPM5-15B-A2.5B-DSpark-GGUF": "fbb7871fae0a29ca526185497e6aafe15e024e99",            # 2026-12-06 (llama.cpp's DSpark drafter)
     "keinebenutzer/MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf": "5e50db3e507e7f5906d036596357a26a56c62184", # 2026-12-06 (the user's Q4_K_M DSpark drafter, the size klapp's line runs)
     "Nanbeige/Nanbeige4.3-3B-GGUF": "fe50591c889c2beeb957f0bc39a9bec23783846f",           # 2026-12-09 (verified via HF API)
-    "aj9o9/Nanbeige4.3-3B-Dflash2-GGUF": "7c3a7c7f0b919f0ee104d08f19c7923c6d032e02"            # 2026-12-09 (verified via HF API, was c7c67e...)
+    "aj9o9/Nanbeige4.3-3B-Dflash2-GGUF": "7c3a7c7f0b919f0ee104d08f19c7923c6d032e02",           # 2026-12-09 (verified via HF API, was c7c67e...)
+    "ngquocvinh/Nanbeige4.3-3B-GGUF": "d89f90cb776d51fa06e4b56ef2478b3c1f5aa21c"              # 2026-12-10 (community Q3/IQ3 quants; per-file sha256 pins below)
 }
 
 
@@ -11676,7 +11677,14 @@ DF_MINICPM5_FILES = {"MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf": (255246240, "05bf5
                      "MiniCPM5-15B-A2.5B-DSpark.gguf": (862445472, "13841d58795d722acfe260b30f8ef2bcd7dfa83709309287d399bb7ecd46df9e")}
 NANBEIGE_FILES = {
     "Nanbeige4.3-3B-Q4_K_M.gguf": (2793675360, "13e6af49c47760a4f05cb438ca6d0828ff351f937e9f3fd78ae87a54b23c67d8"),
+    # the Q3 class lives in ngquocvinh's community repo (the official repo has no Q3; user request 10.12.2026)
+    "Nanbeige4.3-3B-IQ3_XXS.gguf": (1781777312, "5a9639a7db456d169b4c7c6f517b4472ec24ede63e55cc4e6af110986b43dd88"),
+    "Nanbeige4.3-3B-Q3_K_M.gguf": (2165439392, "74e1505b24378eb941eff3594f4010510dbd268d5667cd61e809fddcccce03fd"),
+    "Nanbeige4.3-3B-IQ3_S.gguf": (2004736928, "76b9162cd9e5fbfe82d5f8b12d34adcd22c29e1a862663856295dfb63aa1b976"),
 }
+NANBEIGE_DEFAULT_CONTEXT = 65536                # 64k default (mini_strata convention); smaller cards are calibrated down
+NANBEIGE_KV_BYTES_PER_TOKEN_Q4_0 = 44 * 1024    # measured on klapp (start-nanbeige.sh, 09.12.2026): 44 KiB per token with -ctk/-ctv q4_0
+NANBEIGE_RESERVE_GIB = 0.45                     # CUDA context + compute buffers (measured on klapp: ~400-470 MiB at 8k)
 DF_NANBEIGE_FILES = {"Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf": (513918272, "f54c9c5eab425cf163e4a56292ed096581d0886be1f99d42cc199765a060fb7c")}
 MINICPM5_CONTEXTS = (8192, 16384, 32768, 65536)
 MINICPM5_DEFAULT_CONTEXT = 8192
@@ -11701,15 +11709,22 @@ NANBEIGE_FAMILIES = {
         "title": "Nanbeige4.3-3B",
         "by": "Nanbeige; GGUFs on Hugging Face",
         "arch": "nanbeige",
-        "about": "3B language model with a DFlash2 drafter for speculative decoding",
+        "about": "3B looped model, Q4/Q3 quants, optional DFlash2 drafter, 64k context default",
         "hf": hf("Nanbeige/Nanbeige4.3-3B-GGUF"),
         "file": "Nanbeige4.3-3B-{q}.gguf",
         "tag": "nanbeige-",
         "name": "nanbeige-4.3-3b",
         "license": "Nanbeige's license: https://huggingface.co/Nanbeige/Nanbeige4.3-3B-GGUF",
-        "models": {"Q4_K_M": {"about": "4-bit, recommended", "ram_gb": 4}},
+        "models": {"Q4_K_M": {"about": "4-bit, recommended", "ram_gb": 4},
+                   "IQ3_XXS": {"about": "3-bit, smallest Q3 class - most context on a 4 GB card", "ram_gb": 4,
+                               "hf": hf("ngquocvinh/Nanbeige4.3-3B-GGUF")},
+                   "Q3_K_M": {"about": "3-bit K-quant, the standard Q3", "ram_gb": 4,
+                              "hf": hf("ngquocvinh/Nanbeige4.3-3B-GGUF")},
+                   "IQ3_S": {"about": "3-bit small", "ram_gb": 4,
+                             "hf": hf("ngquocvinh/Nanbeige4.3-3B-GGUF")}},
         "sha256": NANBEIGE_FILES,
-        "kv_bytes_per_token": 0,
+        # 22 layers x 8 KV heads x 128 dims x 2 (K+V) x 2 bytes x 2 loops (num_loops=2) = 176 KiB f16; q4_0 cuts it to a quarter
+        "kv_bytes_per_token": 22 * 8 * 128 * 2 * 2 * 2,
         # DFlash2: the same optional Q4_K_M GGUF for the llama.cpp engine.
         "df2": {"hf": hf("aj9o9/Nanbeige4.3-3B-Dflash2-GGUF"),
                 "file": "Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf", "sha256": DF_NANBEIGE_FILES}
@@ -11751,6 +11766,18 @@ def nanbeige_fetch(a, table: dict, name: str, folder: Path, own: bool) -> Path:
     download(table["hf"] + name, dst, name)
     verify_sha256(dst, *table["sha256"][name], own=own)
     return dst
+
+
+def nanbeige_ctx_cap(vram_gib, model_bytes, draft_bytes, reserve_gib=NANBEIGE_RESERVE_GIB,
+                     kv_bytes=NANBEIGE_KV_BYTES_PER_TOKEN_Q4_0):
+    """The largest context that fits model + drafter + q4_0 KV into the card's VRAM (floored to 1024 tokens),
+    0 when not even a minimal context fits, None when the card's total VRAM is unknown."""
+    if vram_gib <= 0:
+        return None
+    avail = vram_gib * 1024 ** 3 - model_bytes - draft_bytes - reserve_gib * 1e9
+    if avail <= 0:
+        return 0
+    return int(avail / kv_bytes) // 1024 * 1024
 
 
 def minicpm5_folder(a) -> Path:
@@ -12835,7 +12862,7 @@ def qwen4_gguf_metal_mtp(a, prep: Path, folder: Path, own: bool, trunk, extra_di
 
 
 def install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
-    """Steps 2-7 for Nanbeige4.3-3B GGUF (`model`: Q4_K_M), run by the same engine as MiniCPM5's llama.cpp."""
+    """Steps 2-7 for Nanbeige4.3-3B GGUF (`model`: Q4_K_M, IQ3_XXS, Q3_K_M, IQ3_S), run by the same engine as MiniCPM5's llama.cpp."""
     from strata_control import nanbeige_family as mcp, shape_engine, llama_engine
     fam = NANBEIGE_FAMILIES[family]
     say(f"  {fam['title']} - {fam['by']}: {fam['about']}")
@@ -12849,7 +12876,7 @@ def install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     model = a.model or "Q4_K_M"
     if model not in fam["models"]:
         fail(f"{fam['title']} has no {model} model file", "choose: " + ", ".join(fam["models"]))
-    ctx = a.context or 8192
+    ctx = a.context or NANBEIGE_DEFAULT_CONTEXT
     if not 1 <= ctx <= 65536:
         fail("Nanbeige context must be between 1 and 65536 tokens")
     ok(f"context: {ctx} tokens")
@@ -12869,6 +12896,17 @@ def install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     own = bool(getattr(a, "gguf_dir", None))
     gguf_name = fam["file"].format(q=model)
     draft_name = fam["df2"]["file"]
+    # 64k is the default; a smaller card gets the largest context that still fits (user request 10.12.2026)
+    vram_gib = float((gpu or {}).get("vram_gb") or 0.0)
+    cap = nanbeige_ctx_cap(vram_gib, fam["sha256"][gguf_name][0],
+                           fam["df2"]["sha256"][draft_name][0] if drafter == "dflash2" else 0.0)
+    if cap is not None and cap < ctx:
+        if cap < 1024:
+            fail(f"Nanbeige {model} with drafter={drafter} does not fit this card's {vram_gib:.1f} GB of VRAM",
+                 "choose a smaller quant (IQ3_XXS) or --drafter off, or a card with more VRAM")
+        warn(f"this card has {vram_gib:.1f} GB of VRAM: context capped from {ctx} to {cap} tokens "
+             "(model + drafter + q4_0 KV at 44 KiB/token)")
+        ctx = cap
     left = 0.0 if nanbeige_have(a, folder / gguf_name) else fam["sha256"][gguf_name][0] / 1e9
     if drafter == "dflash2" and not nanbeige_have(a, folder / draft_name):
         left += fam["df2"]["sha256"][draft_name][0] / 1e9
@@ -12891,7 +12929,8 @@ def install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     ok(f"engine: {eng / shape_engine.exe_name(shape_engine.MINICPM5_SHAPE)}")
     step(5, f"downloading {fam['title']} {model}")
     folder.mkdir(parents=True, exist_ok=True)
-    gguf = nanbeige_fetch(a, fam, gguf_name, folder, own).resolve()
+    tbl = {**fam, "hf": fam["models"][model].get("hf") or fam["hf"]}   # Q3 quants come from ngquocvinh's community repo
+    gguf = nanbeige_fetch(a, tbl, gguf_name, folder, own).resolve()
     ok(f"model file: {gguf}")
     from gguf_reader import GGUFFile
     md = GGUFFile(gguf).metadata
@@ -12914,6 +12953,9 @@ def install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     if draft is not None:
         # the measured best configuration (klapp, 09.12.2026): DFlash2 drafter Q4_K_M with n-max 5
         args += ["--draft-model", str(draft), "--spec-type", "draft-dflash2", "--spec-draft-n-max", "5"]
+    # Reasoning limit (user request 10.12.2026): the raw test script had no limit and the model thinks without
+    # end; the wrapper always passes both to llama-server - here explicitly: effort low, 512 reasoning tokens
+    args += ["--reasoning-effort", "low", "--reasoning-budget", "512"]
     cfg = {"exe": exe, "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"), "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"], "backend": "cuda", "gpu": gpu["index"], "gpus_asked": True, "parallel": 1, "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port, "drafting": "off"}
     if a.host:
         cfg["host"] = a.host

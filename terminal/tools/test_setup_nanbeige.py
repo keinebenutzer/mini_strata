@@ -1,4 +1,4 @@
-"""Nanbeige setup contract: family table, pinned files, folder helpers, drafter wiring."""
+"""Nanbeige setup contract: family table, pinned files, folder helpers, drafter wiring, context calibration."""
 from __future__ import annotations
 
 import argparse
@@ -16,8 +16,11 @@ class NanbeigeSetup(unittest.TestCase):
         fam = setup.NANBEIGE_FAMILIES["nanbeige"]
         self.assertEqual(fam["arch"], "nanbeige")
         self.assertEqual(fam["file"], "Nanbeige4.3-3B-{q}.gguf")
-        self.assertIn("Q4_K_M", fam["models"])
-        self.assertEqual(set(fam["sha256"]), {"Nanbeige4.3-3B-Q4_K_M.gguf"})
+        for q in ("Q4_K_M", "IQ3_XXS", "Q3_K_M", "IQ3_S"):
+            self.assertIn(q, fam["models"])
+        self.assertEqual(set(fam["sha256"]), {
+            "Nanbeige4.3-3B-Q4_K_M.gguf", "Nanbeige4.3-3B-IQ3_XXS.gguf",
+            "Nanbeige4.3-3B-Q3_K_M.gguf", "Nanbeige4.3-3B-IQ3_S.gguf"})
         df2 = fam["df2"]
         self.assertEqual(df2["file"], "Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf")
         self.assertIn("Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf", df2["sha256"])
@@ -28,10 +31,47 @@ class NanbeigeSetup(unittest.TestCase):
         for name, (size, sha) in df2["sha256"].items():
             pin = setup.DF_NANBEIGE_FILES[name]
             self.assertEqual(pin, (size, sha), name)
+        # Q3 quants come from the community repo, Q4_K_M from the official one
+        for q in ("IQ3_XXS", "Q3_K_M", "IQ3_S"):
+            self.assertIn("ngquocvinh", fam["models"][q]["hf"])
+        self.assertNotIn("ngquocvinh", fam["models"]["Q4_K_M"].get("hf", ""))
+        # 22 layers x 8 KV heads x 128 dims x 2 (K+V) x 2 bytes x 2 loops = 176 KiB f16
+        self.assertEqual(fam["kv_bytes_per_token"], 180224)
 
     def test_revisions_pinned(self):
         self.assertIn("Nanbeige/Nanbeige4.3-3B-GGUF", setup.HF_REVISIONS)
         self.assertIn("aj9o9/Nanbeige4.3-3B-Dflash2-GGUF", setup.HF_REVISIONS)
+        self.assertIn("ngquocvinh/Nanbeige4.3-3B-GGUF", setup.HF_REVISIONS)
+
+    def test_default_context_is_64k(self):
+        self.assertEqual(setup.NANBEIGE_DEFAULT_CONTEXT, 65536)
+        self.assertEqual(setup.NANBEIGE_KV_BYTES_PER_TOKEN_Q4_0, 44 * 1024)
+
+    def test_ctx_cap(self):
+        q4 = setup.NANBEIGE_FILES["Nanbeige4.3-3B-Q4_K_M.gguf"][0]
+        iq3 = setup.NANBEIGE_FILES["Nanbeige4.3-3B-IQ3_XXS.gguf"][0]
+        df = setup.DF_NANBEIGE_FILES["Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf"][0]
+        # a 16 GB card holds Q4_K_M + drafter at the full 64k
+        cap16 = setup.nanbeige_ctx_cap(16.0, q4, df)
+        self.assertIsNotNone(cap16)
+        self.assertGreaterEqual(cap16, 65536)
+        # klapp's 4 GB card: Q4_K_M + drafter caps well below 64k (measured fit ~11k)
+        cap4 = setup.nanbeige_ctx_cap(4.0, q4, df)
+        self.assertIsNotNone(cap4)
+        self.assertGreaterEqual(cap4, 8192)
+        self.assertLess(cap4, 65536)
+        # IQ3_XXS + drafter on 4 GB: more room (~33k)
+        cap_iq3 = setup.nanbeige_ctx_cap(4.0, iq3, df)
+        self.assertIsNotNone(cap_iq3)
+        self.assertGreaterEqual(cap_iq3, 24576)
+        # IQ3_XXS without drafter on 4 GB: ~44k
+        cap_nod = setup.nanbeige_ctx_cap(4.0, iq3, 0)
+        self.assertIsNotNone(cap_nod)
+        self.assertGreaterEqual(cap_nod, 32768)
+        # unknown card -> no calibration
+        self.assertIsNone(setup.nanbeige_ctx_cap(0.0, q4, df))
+        # a card too small for even a minimal context -> 0
+        self.assertEqual(setup.nanbeige_ctx_cap(1.0, q4, df), 0)
 
     def test_folder_and_have(self):
         a = argparse.Namespace(gguf_dir=None, models_dir="/tmp/nanbeige-test-models")
