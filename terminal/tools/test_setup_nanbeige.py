@@ -92,6 +92,13 @@ class NanbeigeSetup(unittest.TestCase):
         rest = [f for f in setup.OWN_PATH_FAMILIES if f == "qwen36"] + [*setup.MINICPM5_FAMILIES, *setup.NANBEIGE_FAMILIES, *setup.QWEN4_FAMILIES]
         self.assertIn("nanbeige", rest)
 
+    def test_q3_class_warns_about_coding(self):
+        # user finding 10.12.2026: the Q3 class is fast but unfit for coding - the menu must say so
+        models = setup.NANBEIGE_FAMILIES["nanbeige"]["models"]
+        for q in ("IQ3_XXS", "Q3_K_M", "IQ3_S"):
+            self.assertIn("not for coding", models[q]["about"], q)
+        self.assertNotIn("not for coding", models["Q4_K_M"]["about"])
+
 
 if __name__ == "__main__":
     unittest.main()
