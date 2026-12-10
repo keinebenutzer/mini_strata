@@ -193,9 +193,14 @@ class RealTemplate(unittest.TestCase):
         self.assertIn(f"{START}tool{MIDDLE}<tool_response:opensource>sunny</tool_response:opensource>{END}", out)
         self.assertIn("reasoning_effort:max", out)
 
-    def test_a_bad_effort_is_a_template_error(self):
-        with self.assertRaises(Exception):
-            self.tpl.render([{"role": "user", "content": "x"}], reasoning_effort="medium")
+    def test_a_bad_effort_is_clamped_into_the_valid_modes(self):
+        # serve/hy4_dialect clamps external client efforts before the template runs
+        # (normalize_effort: medium -> high, EFFORT map), so a bad client word cannot
+        # kill a chat; the template's own raise_exception stays the safety net for
+        # direct Jinja use. The old "bad effort is a template error" expectation died
+        # with the effort clamp (9796bb520) - the dialect never lets it through.
+        out = self.tpl.render([{"role": "user", "content": "x"}], reasoning_effort="medium")
+        self.assertIn("reasoning_effort:high", out)
 
 
 if __name__ == "__main__":
