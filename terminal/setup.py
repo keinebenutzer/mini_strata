@@ -11709,7 +11709,7 @@ NANBEIGE_FAMILIES = {
         "title": "Nanbeige4.3-3B",
         "by": "Nanbeige; GGUFs on Hugging Face",
         "arch": "nanbeige",
-        "about": "3B looped model, Q4/Q3 quants, optional DFlash2 drafter, 64k context default",
+        "about": "3B looped model, Q4/Q3 quants, optional DFlash2 drafter, 64k context default; good at English creative and text work, German not usable (user test 10.12.2026)",
         "hf": hf("Nanbeige/Nanbeige4.3-3B-GGUF"),
         "file": "Nanbeige4.3-3B-{q}.gguf",
         "tag": "nanbeige-",
