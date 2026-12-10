@@ -6011,7 +6011,7 @@ class Service:
             ids = self.prompts.encode(prompt, plain, store)
         else:
             ids = self.tok.encode(prompt, parse_special=True, plain=plain) if plain else self.tok.encode(prompt, parse_special=True)
-        if getattr(self.tok, "pre", None) == "minicpm5" and getattr(self.tok, "add_bos_token", False):
+        if (getattr(self.tok, "pre", None) == "minicpm5" or getattr(self.tok, "spm", False)) and getattr(self.tok, "add_bos_token", False):
             bos = self.tok.special_ids.get("bos")
             if bos is not None and (not ids or ids[0] != bos):
                 ids = [bos] + ids
@@ -10140,7 +10140,20 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         except (OSError, ValueError):
             pass
         try:
-            tok = ST.Tokenizer(tokens, merges, types, tcfg.get("pre") or "qwen35", tcfg.get("special_ids") or None, normalizer=tcfg.get("normalizer"))
+            if tcfg.get("type") == "spm":
+                # SentencePiece pack (Nanbeige): unigram scores replace the merges, and the server
+                # prepends the BOS the way llama.cpp forces it for SPM (src/llama-vocab.cpp L2775).
+                scores = json.loads((tpath / tcfg.get("scores_file", "scores.json")).read_text(encoding="utf-8"))
+                tok = ST.Tokenizer(tokens, [], types, tcfg.get("pre") or "default",
+                                   tcfg.get("special_ids") or None, normalizer=tcfg.get("normalizer"),
+                                   scores=scores, spm=True,
+                                   metaspace_prepend_scheme=tcfg.get("metaspace_prepend_scheme"),
+                                   add_space_prefix=bool(tcfg.get("add_space_prefix", True)))
+                tok.add_bos_token = bool(tcfg.get("add_bos_token", False))
+                if not (tpath / "chat_template.jinja").is_file():
+                    ap.error("the SPM model's tokenizer requires its original GGUF chat template")
+            else:
+                tok = ST.Tokenizer(tokens, merges, types, tcfg.get("pre") or "qwen35", tcfg.get("special_ids") or None, normalizer=tcfg.get("normalizer"))
             if tok.pre == "minicpm5":
                 tok.add_bos_token = bool(tcfg.get("add_bos_token", False))
                 if not (tpath / "chat_template.jinja").is_file():
