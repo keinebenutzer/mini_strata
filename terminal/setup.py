@@ -11717,6 +11717,42 @@ NANBEIGE_FAMILIES = {
 }
 
 
+def nanbeige_folder(a) -> Path:
+    """Where the Nanbeige files live: --gguf-dir (the person's own folder or file), else the family's usual place -
+    Strata-data/models/nanbeige beside the install (the data folder every other family's models live in)."""
+    if getattr(a, "gguf_dir", None):
+        p = Path(a.gguf_dir)
+        return p.parent if p.is_file() else p
+    if getattr(a, "models_dir", None):
+        return Path(a.models_dir) / "nanbeige"
+    data, _ = data_folder_for(a)
+    return data / "models" / "nanbeige"
+
+
+def nanbeige_have(a, dst: Path) -> bool:
+    if not dst.is_file():
+        return False
+    if done(dst) or bool(getattr(a, "gguf_dir", None)):
+        return True
+    pin = NANBEIGE_FILES.get(dst.name) or DF_NANBEIGE_FILES.get(dst.name)
+    return bool(pin and dst.stat().st_size == pin[0] and not dst.with_name(dst.name + ".part").exists())
+
+
+def nanbeige_fetch(a, table: dict, name: str, folder: Path, own: bool) -> Path:
+    """One Nanbeige file in `folder`, whole and checked: already there, or downloaded from Hugging Face and verified
+    against its pinned size and SHA-256 (NANBEIGE_FILES / DF_NANBEIGE_FILES)."""
+    dst = folder / name
+    if nanbeige_have(a, dst):
+        ok(f"{name} already downloaded")
+        verify_sha256(dst, *table["sha256"][name], own=own)
+        return dst
+    if own:
+        fail(f"{dst} is missing", f"put {name} in {folder}, or drop --gguf-dir to download it")
+    download(table["hf"] + name, dst, name)
+    verify_sha256(dst, *table["sha256"][name], own=own)
+    return dst
+
+
 def minicpm5_folder(a) -> Path:
     """Where the MiniCPM5 files live: --gguf-dir (the person's own folder or file), else the family's usual place -
     Strata-data/models/minicpm5 beside the install (the data folder every other family's models live in)."""
@@ -12809,7 +12845,6 @@ def install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         fail(f"{fam['title']} runs on NVIDIA for now", "choose another family for this card")
     if multi or (getattr(a, "parallel", None) or 1) != 1 or (getattr(a, "replicas", None) or 1) != 1:
         fail("Nanbeige currently runs on one GPU with one inference slot", "choose one GPU with --gpu N")
-    selected = "llama"  # hardcoded for now
     ok(f"engine: llama.cpp")
     model = a.model or "Q4_K_M"
     if model not in fam["models"]:
@@ -12845,19 +12880,30 @@ def install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     step(3, "Python packages")
     pip_install(runtime_packages(), "numpy, jinja2, regex, pyyaml, tqdm, requests, cmake, ninja, pillow, psutil, textual (the screens)")
     SHAPE_ENGINE.clear()
-    SHAPE_ENGINE["shape"], SHAPE_ENGINE["title"] = "nanbeige", fam["title"]
+    SHAPE_ENGINE["shape"], SHAPE_ENGINE["title"] = shape_engine.MINICPM5_SHAPE, fam["title"]   # the same llama.cpp component as MiniCPM5's; the model arrives via --model
     try:
-        eng = llama_engine.ensure("nanbeige", say=say)
+        eng = llama_engine.ensure(shape_engine.MINICPM5_SHAPE, say=say)
     except OSError as exc:
         fail(f"the llama.cpp engine could not be fetched: {exc}", "check the internet connection and run this again (nothing is downloaded twice)")
     lib_dirs = [str(eng)]
     exe = engine_exe(eng)
     actual_cuda = None
-    ok(f"engine: {eng / shape_engine.exe_name("nanbeige")}")
+    ok(f"engine: {eng / shape_engine.exe_name(shape_engine.MINICPM5_SHAPE)}")
     step(5, f"downloading {fam['title']} {model}")
     folder.mkdir(parents=True, exist_ok=True)
     gguf = nanbeige_fetch(a, fam, gguf_name, folder, own).resolve()
     ok(f"model file: {gguf}")
+    from gguf_reader import GGUFFile
+    md = GGUFFile(gguf).metadata
+    if md.get("general.architecture") != "nanbeige" or not md.get("tokenizer.chat_template"):
+        fail("expected a Nanbeige GGUF with its original tokenizer and chat template")
+    draft = None
+    if drafter == "dflash2":
+        try:
+            draft = nanbeige_fetch(a, fam["df2"], draft_name, folder, own).resolve()
+            ok(f"drafter: {draft}")
+        except SystemExit:
+            warn(f"the DFlash2 drafter could not be fetched or checked: Nanbeige starts without it (run this again when it can, or put the file in {folder})")
     step(6, "preparing the model for Strata")
     data, _ = data_folder_for(a)
     pack = data / "packs" / tag.lower()
@@ -12865,8 +12911,9 @@ def install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     ok(f"tokenizer: {pack / 'tokenizer'}")
     step(7, "writing the start script")
     args = ["--model", str(gguf), "--max-context", str(ctx)]
-    if drafter != "off":
-        args += ["--draft-model", str(folder / draft_name)]
+    if draft is not None:
+        # the measured best configuration (klapp, 09.12.2026): DFlash2 drafter Q4_K_M with n-max 5
+        args += ["--draft-model", str(draft), "--spec-type", "draft-dflash2", "--spec-draft-n-max", "5"]
     cfg = {"exe": exe, "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"), "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"], "backend": "cuda", "gpu": gpu["index"], "gpus_asked": True, "parallel": 1, "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port, "drafting": "off"}
     if a.host:
         cfg["host"] = a.host
