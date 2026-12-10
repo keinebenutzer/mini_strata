@@ -102,6 +102,15 @@ O200K_PRES = ("o200k", "o200k_base", "gpt-4o", "inkling", "inkling2")
 # Qwen4 (`tokenizer.ggml.pre = "qwen4"`) uses the qwen35 splitting rule with ignore_merges=true (llama.cpp src/llama-vocab.cpp).
 IGNORE_MERGES_PRES = O200K_PRES + ("qwen4", "minicpm5")
 
+# SentencePiece (SPM): GGUF `tokenizer.ggml.model = "llama"` maps to LLAMA_VOCAB_TYPE_SPM
+# (llama.cpp src/llama-vocab.cpp L2311).  Nanbeige4.3-3B's GGUF is this shape: NO merges, ▁-prefixed
+# vocabulary pieces, one unigram score per entry, `metaspace.prepend_scheme = "first"`.  Encoding
+# escapes every space to ▁ (U+2581, llama_escape_whitespace), splits into characters and merges the
+# adjacent pair whose concatenation is a vocabulary token with the HIGHEST score first; a symbol no
+# token covers falls back to its <0xNN> byte token.  llama.cpp forces for SPM (L2775):
+# add_space_prefix on, clean_spaces off, add_bos on, add_eos off.
+SPM_SPACE = "\u2581"
+
 
 # The `qwen2` pre-tokenizer (Qwen2 / Qwen3-Next; llama.cpp LLAMA_VOCAB_PRE_TYPE_QWEN2,
 # `.ref`-equivalent src/llama-vocab.cpp L391-398, fetched master 2026-11-12).  It is the `qwen35` pattern
@@ -183,26 +192,46 @@ def pre_tokenizer_kind(pre) -> str | None:
 
 class Tokenizer:
     def __init__(self, tokens: list[str], merges: list[str], token_types: list[int] | None = None,
-                 pre: str = "qwen35", special_ids: dict[str, int] | None = None, normalizer: str | None = None):
+                 pre: str = "qwen35", special_ids: dict[str, int] | None = None, normalizer: str | None = None,
+                 *, scores: list[float] | None = None, spm: bool = False,
+                 metaspace_prepend_scheme: str | None = None, add_space_prefix: bool = True):
         self.tokens = tokens
         self.pre = pre
         # the tokenizer.json's text normalizer: "nfc" (Ling-3.2-Air) composes the text between special tokens before it is split; None applies none
         if normalizer not in (None, "", "nfc"):
             raise ValueError("this tokenizer names a text normalizer Strata does not have (%r)" % (normalizer,))
         self.nfc = normalizer == "nfc"
+        # SentencePiece mode (GGUF tokenizer.ggml.model = "llama", see SPM_SPACE above): no merges and
+        # no regex splitting - the scores order the pairwise merges over ▁-escaped characters.
+        self.spm = bool(spm)
+        if self.spm:
+            if scores is None or len(scores) != len(tokens):
+                raise ValueError("an SPM tokenizer needs one score per vocabulary entry")
+            self.scores = scores
+            self.add_space_prefix = True            # llama.cpp forces this for SPM (L2775)
+            self.metaspace_first = metaspace_prepend_scheme == "first"
+            self._spm_byte_ids: dict[int, int] = {}
+            for _i, _t in enumerate(tokens):
+                if len(_t) == 6 and _t[:3] == "<0x" and _t[-1] == ">":
+                    try:
+                        self._spm_byte_ids[int(_t[3:5], 16)] = _i
+                    except ValueError:
+                        pass
+            self._split = lambda text: [text]       # SPM does not regex-split; _encode_plain handles it
         # Qwen4-35B-A3B's "qwen4" pre-tokenizer is qwen35's split rule with ignore_merges on, as llama.cpp reads it
         # (src/llama-vocab.cpp: pre_type = QWEN35; ignore_merges = true).
         self.ignore_merges = pre in IGNORE_MERGES_PRES
-        if pre_tokenizer_kind(pre) is None:
+        if pre_tokenizer_kind(pre) is None and not self.spm:
             # Not a fallback: another model's pre-tokenizer splits text differently, so encoding with the qwen35 rule would
             # change every prompt without any error (llama.cpp has one rule per `tokenizer.ggml.pre` type for the same reason).
             raise UnknownPreTokenizer("This model splits text with a rule Strata doesn't have yet (%r), so it isn't loaded: "
                                       "running it with the wrong rule would change what it reads." % (pre,))
         self.token_types = token_types
         self.special_ids = special_ids or {}
-        if pre in ("hy_v4", "minicpm5"):
+        if pre in ("hy_v4", "minicpm5") or self.spm:
             # Hy4-Flash packs and GGUF metadata keep fully qualified token-id keys; both entry points present the same EOS/BOS contract
             # to the server (scoped to this family: every other model keeps the dict it was given).
+            # SPM packs (Nanbeige) carry the GGUF's qualified keys too and the server reads the short ones.
             self.special_ids = dict(self.special_ids)
             for name in ("bos", "eos", "padding", "eot", "eom"):
                 value = self.special_ids.get(f"tokenizer.ggml.{name}_token_id")
@@ -292,6 +321,21 @@ class Tokenizer:
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
         from gguf_reader import GGUFFile
         md = GGUFFile(pathlib.Path(path)).metadata
+        special = {k: int(md[k]) for k in md
+                   if k.startswith("tokenizer.ggml.") and k.endswith("_token_id")}
+        if md.get("tokenizer.ggml.model") == "llama":
+            # SentencePiece: model "llama" -> LLAMA_VOCAB_TYPE_SPM (llama.cpp src/llama-vocab.cpp
+            # L2311).  No merges: the vocabulary keeps ▁-prefixed pieces and one unigram score per
+            # entry, and the metaspace scheme says where the leading ▁ goes.  Nanbeige4.3-3B is this.
+            need = ["tokenizer.ggml.tokens", "tokenizer.ggml.scores"]
+            missing = [k for k in need if k not in md]
+            if missing:
+                raise ValueError("GGUF is missing %s; it does not carry a tokenizer" % ", ".join(missing))
+            return cls(list(md["tokenizer.ggml.tokens"]), [],
+                       list(md.get("tokenizer.ggml.token_type") or []) or None,
+                       md.get("tokenizer.ggml.pre", "default"), special,
+                       scores=list(md["tokenizer.ggml.scores"]), spm=True,
+                       metaspace_prepend_scheme=md.get("tokenizer.ggml.metaspace.prepend_scheme"))
         need = ["tokenizer.ggml.tokens", "tokenizer.ggml.merges"]
         missing = [k for k in need if k not in md]
         if missing:
@@ -299,8 +343,6 @@ class Tokenizer:
         model = md.get("tokenizer.ggml.model")
         if model != "gpt2":
             raise ValueError("expected a byte-level BPE tokenizer (model 'gpt2'), got %r" % model)
-        special = {k: int(md[k]) for k in md
-                   if k.startswith("tokenizer.ggml.") and k.endswith("_token_id")}
         return cls(list(md["tokenizer.ggml.tokens"]), list(md["tokenizer.ggml.merges"]),
                    list(md.get("tokenizer.ggml.token_type") or []) or None,
                    md.get("tokenizer.ggml.pre", "qwen35"), special)
@@ -423,8 +465,16 @@ class Tokenizer:
         """Drop cached piece encodings when a model unloads."""
         self._piece_ids.clear()
 
-    def _encode_plain(self, text: str) -> list[int]:
+    def _encode_plain(self, text: str, prefix_space: bool = False) -> list[int]:
         out: list[int] = []
+        if self.spm:
+            # llama.cpp's SPM fragment preprocessing (src/llama-vocab.cpp L3841): a space is prefixed
+            # when the previous fragment was special or the text starts, then EVERY space becomes ▁
+            # (llama_escape_whitespace) before the session merges characters.  An EMPTY text gets no
+            # prefix: llama.cpp's fragment buffer holds no empty fragment to prefix.
+            if prefix_space and self.add_space_prefix and text:
+                text = " " + text
+            return self._spm_encode(text.replace(" ", SPM_SPACE))
         if self.nfc:
             import unicodedata
             text = unicodedata.normalize("NFC", text)
@@ -449,6 +499,81 @@ class Tokenizer:
             out.extend(got)
         return out
 
+    def _spm_encode(self, text: str) -> list[int]:
+        """llama.cpp's llm_tokenizer_spm_session (src/llama-vocab.cpp L110), transcribed.
+
+        Split into characters, then repeatedly merge the adjacent pair whose concatenation is a
+        vocabulary token with the HIGHEST score: the C++ priority_queue pops max score, and on equal
+        scores the SMALLER left index first (its comparator ranks `l.left > r.left` as l < r) - the
+        negated heap key mirrors both.  A surviving symbol becomes its token id; a symbol whose text
+        is not a token is re-expanded through the merges that formed it (rev_merge, left half first),
+        and characters no token covers fall back to their <0xNN> byte token, byte by byte.
+        """
+        import heapq
+        ids = self.ids
+        scores = self.scores
+        n = len(text)
+        if n == 0:
+            return []
+        sym = list(text)                       # current text of each symbol; a merged symbol's grows
+        alive = [True] * n
+        nxt = list(range(1, n)) + [-1]
+        prv = list(range(-1, n - 1))
+        rev_merge: dict[str, tuple[int, int]] = {}
+        heap: list = []
+
+        def try_add(left: int, right: int) -> None:
+            if left < 0 or right < 0 or not alive[left] or not alive[right]:
+                return
+            concat = sym[left] + sym[right]
+            tid = ids.get(concat)
+            if tid is None:
+                return
+            rev_merge[concat] = (left, right)
+            heapq.heappush(heap, (-scores[tid], left, left, right, len(concat)))
+
+        for i in range(n - 1):
+            try_add(i, i + 1)
+        heapq.heapify(heap)
+        while heap:
+            _neg_score, _left_first, left, right, size = heapq.heappop(heap)
+            if not alive[left] or not alive[right] or len(sym[left]) + len(sym[right]) != size:
+                continue                       # stale: a symbol merged since this pair was pushed
+            sym[left] += sym[right]            # merge the right symbol into the left one
+            alive[right] = False
+            k = nxt[right]
+            nxt[left] = k
+            if k >= 0:
+                prv[k] = left
+            try_add(prv[left], left)
+            try_add(left, nxt[left])
+
+        out: list[int] = []
+        byte_ids = self._spm_byte_ids
+
+        def emit(symbol: int) -> None:
+            stack = [symbol]
+            while stack:
+                cur = stack.pop()
+                piece = sym[cur]
+                tid = ids.get(piece)
+                if tid is not None:
+                    out.append(tid)
+                    continue
+                pair = rev_merge.get(piece)
+                if pair is not None:
+                    stack.append(pair[1])      # right first, so the left half is emitted first
+                    stack.append(pair[0])
+                    continue
+                for b in piece.encode("utf-8"):    # bytes no token covers: their <0xNN> token
+                    out.append(byte_ids[b])
+
+        i = 0
+        while i != -1:
+            emit(i)
+            i = nxt[i]
+        return out
+
     def _encode_matching(self, text: str, pat, plain=(), marks: list | None = None) -> list[int]:
         """Encode `text`, emitting any literal `pat` matches as single tokens and BPE-ing the rest.
 
@@ -461,7 +586,7 @@ class Tokenizer:
         the encoding of a longer text with the same beginning can resume (PromptEncoder).
         """
         if pat is None:
-            return self._encode_plain(text)
+            return self._encode_plain(text, prefix_space=self.spm)
         out: list[int] = []
         pos = 0
         # Matches arrive in text order. For reusable span sequences, consume each
@@ -484,13 +609,13 @@ class Tokenizer:
             elif plain and any(a <= start < b for a, b in plain):
                 continue
             if start > pos:
-                out.extend(self._encode_plain(text[pos:start]))
+                out.extend(self._encode_plain(text[pos:start], prefix_space=self.spm))
             out.append(self.special_tokens[m.group(0)])
             pos = m.end()
             if marks is not None:
                 marks.append((pos, len(out)))
         if pos < len(text):
-            out.extend(self._encode_plain(text[pos:]))
+            out.extend(self._encode_plain(text[pos:], prefix_space=self.spm))
         return out
 
     def encode(self, text: str, parse_special: bool = False, plain=()) -> list[int]:
@@ -515,6 +640,18 @@ class Tokenizer:
         if b is None:
             if i < 0 or i >= len(self.tokens):
                 raise IndexError("token id %d is outside the vocabulary (%d)" % (i, len(self.tokens)))
+            if self.spm:
+                # SPM pieces are raw UTF-8 (▁-prefixed); a <0xNN> byte token decodes to its byte
+                # (llama.cpp's token_to_piece byte branch), everything else is copied as text.
+                t = self.tokens[i]
+                if len(t) == 6 and t[:3] == "<0x" and t[-1] == ">":
+                    try:
+                        b = cache[i] = bytes((int(t[3:5], 16),))
+                        return b
+                    except ValueError:
+                        pass
+                b = cache[i] = t.encode("utf-8")
+                return b
             if self.token_types and i < len(self.token_types) and self.token_types[i] in (3, 4):
                 # a special token's string is the literal text (DeepSeek's `<｜User｜>`, `｜DSML｜` hold characters outside
                 # the byte alphabet); for Qwen's ASCII specials it is the same bytes the alphabet would give
@@ -530,6 +667,15 @@ class Tokenizer:
         return b
 
     def decode(self, ids: list[int], errors: str = "replace") -> str:
+        if self.spm:
+            # llama.cpp's SPM detokenize: unescape ▁ to a space, and drop the space the first piece
+            # carries unless the sequence starts with the BOS token (remove_space = add_space_prefix,
+            # src/llama-vocab.cpp L4228).
+            text = b"".join(self.token_bytes(i) for i in ids).decode("utf-8", errors=errors)
+            bos = self.special_ids.get("bos")
+            if (not ids or ids[0] != bos) and text.startswith(SPM_SPACE):
+                text = text[1:]
+            return text.replace(SPM_SPACE, " ")
         return b"".join(self.token_bytes(i) for i in ids).decode("utf-8", errors=errors)
 
 
@@ -644,22 +790,33 @@ def extract(gguf_path, out_dir) -> dict:
     out = pathlib.Path(out_dir) / "tokenizer"
     out.mkdir(parents=True, exist_ok=True)
     tk = Tokenizer.from_gguf(gguf_path)
+    is_spm = getattr(tk, "spm", False)
     is_o200k = pre_tokenizer_kind(tk.pre) == "o200k"
     is_mcp5 = tk.pre == "minicpm5"
     cfg = {
-        "model": "gpt2",
+        "model": "llama-spm" if is_spm else "gpt2",
+        "type": "spm" if is_spm else "bpe",
         "pre": tk.pre,
         "vocab_size": len(tk.tokens),
-        "n_merges": len(tk.ranks),
+        "n_merges": 0 if is_spm else len(tk.ranks),
         "special_ids": tk.special_ids,
-        "add_bos_token": False,
+        # llama.cpp forces add_bos for SPM (L2775) and add_eos off; the server prepends the BOS, as for MiniCPM5
+        "add_bos_token": bool(is_spm),
         "ignore_merges": bool(getattr(tk, "ignore_merges", False)),
         # The pattern is SHIPPED, not recomputed by the reader: it is transcribed from llama.cpp for the
         # declared `pre` type, and a C++ port that re-derived it would be free to get `\p{M}` wrong again.
         "pre_pattern": O200K_PATTERN if is_o200k else QWEN35_PATTERN,
         "pre_pattern_source": "o200k / Inkling-2-Mini pre_tokenizer" if is_o200k else ".ref/llama.cpp src/llama-vocab.cpp L396 (LLAMA_VOCAB_PRE_TYPE_QWEN35)",
     }
+    if is_spm:
+        cfg.update(scores_file="scores.json",
+                   metaspace_prepend_scheme="first" if tk.metaspace_first else None,
+                   add_space_prefix=True, add_eos_token=False,
+                   pre_pattern=None,
+                   pre_pattern_source="llama.cpp LLAMA_VOCAB_TYPE_SPM (src/llama-vocab.cpp L110/L2311/L2775)")
     (out / "vocab.json").write_text(json.dumps(tk.ids, ensure_ascii=False), encoding="utf-8")
+    if is_spm:
+        (out / "scores.json").write_text(json.dumps(tk.scores), encoding="utf-8")
     (out / "merges.txt").write_text("\n".join("%s %s" % k for k, _ in
                                               sorted(tk.ranks.items(), key=lambda kv: kv[1])), encoding="utf-8")
     (out / "token_type.json").write_text(json.dumps(tk.token_types), encoding="utf-8")
