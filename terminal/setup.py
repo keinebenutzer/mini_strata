@@ -11715,12 +11715,12 @@ NANBEIGE_FAMILIES = {
         "tag": "nanbeige-",
         "name": "nanbeige-4.3-3b",
         "license": "Nanbeige's license: https://huggingface.co/Nanbeige/Nanbeige4.3-3B-GGUF",
-        "models": {"Q4_K_M": {"about": "4-bit, recommended", "ram_gb": 4},
-                   "IQ3_XXS": {"about": "3-bit, smallest Q3 class - most context on a 4 GB card", "ram_gb": 4,
+        "models": {"Q4_K_M": {"about": "4-bit, recommended - the coding choice", "ram_gb": 4},
+                   "IQ3_XXS": {"about": "3-bit, smallest Q3 class - most context on a 4 GB card; fast, but not for coding", "ram_gb": 4,
                                "hf": hf("ngquocvinh/Nanbeige4.3-3B-GGUF")},
-                   "Q3_K_M": {"about": "3-bit K-quant, the standard Q3", "ram_gb": 4,
+                   "Q3_K_M": {"about": "3-bit K-quant, the standard Q3; fast, but not for coding", "ram_gb": 4,
                               "hf": hf("ngquocvinh/Nanbeige4.3-3B-GGUF")},
-                   "IQ3_S": {"about": "3-bit small", "ram_gb": 4,
+                   "IQ3_S": {"about": "3-bit small; fast, but not for coding (measured 10.12.2026: nice-looking code, full of errors)", "ram_gb": 4,
                              "hf": hf("ngquocvinh/Nanbeige4.3-3B-GGUF")}},
         "sha256": NANBEIGE_FILES,
         # 22 layers x 8 KV heads x 128 dims x 2 (K+V) x 2 bytes x 2 loops (num_loops=2) = 176 KiB f16; q4_0 cuts it to a quarter
@@ -12876,6 +12876,10 @@ def install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     model = a.model or "Q4_K_M"
     if model not in fam["models"]:
         fail(f"{fam['title']} has no {model} model file", "choose: " + ", ".join(fam["models"]))
+    if model != "Q4_K_M":
+        # user finding 10.12.2026 (klapp, IQ3_S + DFlash2): the Q3 class is fast but unfit for coding
+        warn(f"{model}: the Q3 class is fast but was found unfit for coding (user test 10.12.2026: the code looks "
+             "nice, yet is full of errors) - Q4_K_M is the choice when code quality matters")
     ctx = a.context or NANBEIGE_DEFAULT_CONTEXT
     if not 1 <= ctx <= 65536:
         fail("Nanbeige context must be between 1 and 65536 tokens")
