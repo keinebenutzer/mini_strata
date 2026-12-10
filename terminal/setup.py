@@ -12863,7 +12863,7 @@ def qwen4_gguf_metal_mtp(a, prep: Path, folder: Path, own: bool, trunk, extra_di
 
 def install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     """Steps 2-7 for Nanbeige4.3-3B GGUF (`model`: Q4_K_M, IQ3_XXS, Q3_K_M, IQ3_S), run by the same engine as MiniCPM5's llama.cpp."""
-    from strata_control import nanbeige_family as mcp, shape_engine, llama_engine
+    from strata_control import shape_engine, llama_engine
     fam = NANBEIGE_FAMILIES[family]
     say(f"  {fam['title']} - {fam['by']}: {fam['about']}")
     ok(f"model: {fam['title']}")
