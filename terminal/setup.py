@@ -132,6 +132,8 @@ HF_REVISIONS = {
     "openbmb/MiniCPM5-15B-A2.5B-GGUF": "9f0e57b2c67d789c4d746ea10090653fa37886c9",                   # 2026-12-06 (Q4_K_M / Q8_0)
     "openbmb/MiniCPM5-15B-A2.5B-DSpark-GGUF": "fbb7871fae0a29ca526185497e6aafe15e024e99",            # 2026-12-06 (llama.cpp's DSpark drafter)
     "keinebenutzer/MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf": "5e50db3e507e7f5906d036596357a26a56c62184", # 2026-12-06 (the user's Q4_K_M DSpark drafter, the size klapp's line runs)
+    "Nanbeige/Nanbeige4.3-3B-GGUF": "fe50591c889c2beeb957f0bc39a9bec23783846f",           # 2026-12-09 (verified via HF API)
+    "aj9o9/Nanbeige4.3-3B-Dflash2-GGUF": "7c3a7c7f0b919f0ee104d08f19c7923c6d032e02"            # 2026-12-09 (verified via HF API, was c7c67e...)
 }
 
 
@@ -879,7 +881,7 @@ PREVIEW_FAMILIES = OWN_PATH_FAMILIES             # the earlier name (tools and t
 # Tencent Hy4-Flash (220B-A12B), Strata's own `.strata` v1.0 builds: a family with its own engine program (strata-hy4, a component like a model shape's engine), its own files
 # (one build + the Engram shard every build shares + an optional Vision shard) and its own installer, install_hy4_flash.  Not in OWN_PATH_FAMILIES: that table's installer is
 # the single-GGUF one (mmproj, MTP, GGUF tokenizer) and its membership is pinned by tests.  The files, sizes and rules are strata_control/hy4_family.py and hy4_fit.py.
-from strata_control import custom_models, hy4_family, hy4_fit, hy4_gguf, inkling_family, inkling_fit, ling32_family, ling32_fit, qwen4_family, qwen4_fit  # noqa: E402
+from strata_control import custom_models, hy4_family, hy4_fit, hy4_gguf, inkling_family, inkling_fit, ling32_family, ling32_fit, nanbeige_family, qwen4_family, qwen4_fit  # noqa: E402
 HF_REVISIONS[hy4_gguf.REPO] = hy4_gguf.REVISION                  # AngelSlim's Hy4-Flash GGUF builds (0.2.25), pinned to the commit hy4_gguf.FILES was read at
 HY4_FAMILIES = {
     hy4_family.FAMILY: {
@@ -11672,6 +11674,10 @@ MINICPM5_FILES = {
 }
 DF_MINICPM5_FILES = {"MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf": (255246240, "05bf547d6b2087ac3db22e15cf1cfcd3fc772d9c6018e382b6816dd527f5ce84"),  # the user's Q4_K_M drafter (measured on 8gb), the size klapp's line runs
                      "MiniCPM5-15B-A2.5B-DSpark.gguf": (862445472, "13841d58795d722acfe260b30f8ef2bcd7dfa83709309287d399bb7ecd46df9e")}
+NANBEIGE_FILES = {
+    "Nanbeige4.3-3B-Q4_K_M.gguf": (2793675360, "13e6af49c47760a4f05cb438ca6d0828ff351f937e9f3fd78ae87a54b23c67d8"),
+}
+DF_NANBEIGE_FILES = {"Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf": (513918272, "f54c9c5eab425cf163e4a56292ed096581d0886be1f99d42cc199765a060fb7c")}
 MINICPM5_CONTEXTS = (8192, 16384, 32768, 65536)
 MINICPM5_DEFAULT_CONTEXT = 8192
 
@@ -11688,6 +11694,26 @@ MINICPM5_FAMILIES = {
                  # DSpark: the same optional Q4_K_M GGUF for either engine.
                  "draft": {"hf": hf("keinebenutzer/MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf"),
                            "file": "MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf", "sha256": DF_MINICPM5_FILES}}
+}
+
+NANBEIGE_FAMILIES = {
+    "nanbeige": {
+        "title": "Nanbeige4.3-3B",
+        "by": "Nanbeige; GGUFs on Hugging Face",
+        "arch": "nanbeige",
+        "about": "3B language model with a DFlash2 drafter for speculative decoding",
+        "hf": hf("Nanbeige/Nanbeige4.3-3B-GGUF"),
+        "file": "Nanbeige4.3-3B-{q}.gguf",
+        "tag": "nanbeige-",
+        "name": "nanbeige-4.3-3b",
+        "license": "Nanbeige's license: https://huggingface.co/Nanbeige/Nanbeige4.3-3B-GGUF",
+        "models": {"Q4_K_M": {"about": "4-bit, recommended", "ram_gb": 4}},
+        "sha256": NANBEIGE_FILES,
+        "kv_bytes_per_token": 0,
+        # DFlash2: the same optional Q4_K_M GGUF for the llama.cpp engine.
+        "df2": {"hf": hf("aj9o9/Nanbeige4.3-3B-Dflash2-GGUF"),
+                "file": "Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf", "sha256": DF_NANBEIGE_FILES}
+    }
 }
 
 
@@ -12771,6 +12797,87 @@ def qwen4_gguf_metal_mtp(a, prep: Path, folder: Path, own: bool, trunk, extra_di
         return None
     return rt if gguf.is_file() else None
 
+
+def install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
+    """Steps 2-7 for Nanbeige4.3-3B GGUF (`model`: Q4_K_M), run by the same engine as MiniCPM5's llama.cpp."""
+    from strata_control import nanbeige_family as mcp, shape_engine, llama_engine
+    fam = NANBEIGE_FAMILIES[family]
+    say(f"  {fam['title']} - {fam['by']}: {fam['about']}")
+    ok(f"model: {fam['title']}")
+    say(f"  Its license: {fam['license']}")
+    if hip:
+        fail(f"{fam['title']} runs on NVIDIA for now", "choose another family for this card")
+    if multi or (getattr(a, "parallel", None) or 1) != 1 or (getattr(a, "replicas", None) or 1) != 1:
+        fail("Nanbeige currently runs on one GPU with one inference slot", "choose one GPU with --gpu N")
+    selected = "llama"  # hardcoded for now
+    ok(f"engine: llama.cpp")
+    model = a.model or "Q4_K_M"
+    if model not in fam["models"]:
+        fail(f"{fam['title']} has no {model} model file", "choose: " + ", ".join(fam["models"]))
+    ctx = a.context or 8192
+    if not 1 <= ctx <= 65536:
+        fail("Nanbeige context must be between 1 and 65536 tokens")
+    ok(f"context: {ctx} tokens")
+    kv = getattr(a, "kv", None) or "q4_0"
+    if kv != "q4_0":
+        warn("nanbeige uses q4_0 KV; other KV choices are not supported here")
+        kv = "q4_0"
+    drafter = getattr(a, "drafter", None)
+    if drafter is None:
+        drafter = ask("Use the optional DFlash2 drafter (dflash2/off)?", ["dflash2", "off"], "dflash2", a.yes)
+    if drafter not in ("dflash2", "off"):
+        fail(f"--drafter {drafter} is not a Nanbeige drafter", "choose --drafter dflash2 or --drafter off")
+    base_tag = run_tag(a, family, fam, model)
+    legacy = False
+    tag = base_tag if legacy else base_tag + "-llama"
+    folder = nanbeige_folder(a)
+    own = bool(getattr(a, "gguf_dir", None))
+    gguf_name = fam["file"].format(q=model)
+    draft_name = fam["df2"]["file"]
+    left = 0.0 if nanbeige_have(a, folder / gguf_name) else fam["sha256"][gguf_name][0] / 1e9
+    if drafter == "dflash2" and not nanbeige_have(a, folder / draft_name):
+        left += fam["df2"]["sha256"][draft_name][0] / 1e9
+    free = free_gb(folder) if folder.exists() or folder.parent.exists() else None
+    if left and free is not None and free < left:
+        fail(f"not enough free disk space in {folder}: need ~{left:.0f} GB, {free:.0f} GB free", "use --models-dir on a bigger drive")
+    if left and free is not None and free < left + 1:
+        warn(f"little free disk space in {folder}: {free:.1f} GB free for about {left:.1f} GB. Setup goes on and should fit")
+    step(3, "Python packages")
+    pip_install(runtime_packages(), "numpy, jinja2, regex, pyyaml, tqdm, requests, cmake, ninja, pillow, psutil, textual (the screens)")
+    SHAPE_ENGINE.clear()
+    SHAPE_ENGINE["shape"], SHAPE_ENGINE["title"] = "nanbeige", fam["title"]
+    try:
+        eng = llama_engine.ensure("nanbeige", say=say)
+    except OSError as exc:
+        fail(f"the llama.cpp engine could not be fetched: {exc}", "check the internet connection and run this again (nothing is downloaded twice)")
+    lib_dirs = [str(eng)]
+    exe = engine_exe(eng)
+    actual_cuda = None
+    ok(f"engine: {eng / shape_engine.exe_name("nanbeige")}")
+    step(5, f"downloading {fam['title']} {model}")
+    folder.mkdir(parents=True, exist_ok=True)
+    gguf = nanbeige_fetch(a, fam, gguf_name, folder, own).resolve()
+    ok(f"model file: {gguf}")
+    step(6, "preparing the model for Strata")
+    data, _ = data_folder_for(a)
+    pack = data / "packs" / tag.lower()
+    run([sys.executable, str(ROOT / "tools" / "strata_tokenizer.py"), "--gguf", str(gguf), "--out", str(pack)], env=dict(os.environ))
+    ok(f"tokenizer: {pack / 'tokenizer'}")
+    step(7, "writing the start script")
+    args = ["--model", str(gguf), "--max-context", str(ctx)]
+    if drafter != "off":
+        args += ["--draft-model", str(folder / draft_name)]
+    cfg = {"exe": exe, "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"), "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"], "backend": "cuda", "gpu": gpu["index"], "gpus_asked": True, "parallel": 1, "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port, "drafting": "off"}
+    if a.host:
+        cfg["host"] = a.host
+    if a.api_key:
+        cfg["api_key"] = a.api_key
+    cfg_path = home() / f"strata-{tag.lower()}.json"
+    write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, after_carry=None)
+    script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
+    ok(f"start script: {script.name}")
+    say()
+    say("All set.")
 
 def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *, model, ctx, tag, folder, own, backend, vram_gib, ram_gib, unified, vision, mtp_mode, effort, loop_on, ple_asked, kv=None, drafter="off"):
     """Steps 2-7 for a GGUF build of Qwen4-35B-A3B (`model`: UD-Q4_K_XL, UD-IQ4_XS or UD-IQ3_XXS, Unsloth's quants, community-supported), run by the same engine of the shape q4_lite: the two shards (shard 2 holds
@@ -15005,7 +15112,7 @@ def main() -> int:
         if _peek("--family") in FEED_UNAVAILABLE:
             fail(f"{FEED_UNAVAILABLE[_peek('--family')]['title']} is {FEED_UNAVAILABLE[_peek('--family')]['reason']}")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--family", choices=list(FAMILIES) + list(PREVIEW_FAMILIES) + list(HY4_FAMILIES) + list(INKLING_FAMILIES) + list(LING32_FAMILIES) + list(MINICPM5_FAMILIES) + list(QWEN4_FAMILIES),
+    ap.add_argument("--family", choices=list(FAMILIES) + list(PREVIEW_FAMILIES) + list(HY4_FAMILIES) + list(INKLING_FAMILIES) + list(LING32_FAMILIES) + list(MINICPM5_FAMILIES) + list(NANBEIGE_FAMILIES) + list(QWEN4_FAMILIES),
                     help="qwen = Qwen3.8-Flash-Next, swift = Swift 1.5, qwen36 = Qwen3.6-35B-A3B (pictures with --vision, "
                          "several requests at once with --parallel; docs/QWEN36.md), ornith = Ornith-1.5-35B-A3B (the same engine path; Q4_K_M / Q5_K_M / Q6_K / Q8_0), hy4-flash = Tencent Hy4-Flash (SQ-64 / SQ-96 / SQ-128), "
                          "inkling-2-mini = Thinking Machines Inkling-2-Mini (SQ-20 / SQ-15 / SQ-10 / GSQ-RCO-IQ3_S / UD-Q4_K_XL), "
@@ -15387,9 +15494,9 @@ def main() -> int:
         targets = calibration_targets(have, a.model, a.family)
         if not targets:                                # #2036: --model names a model that is not installed
             names = ", ".join(sorted({choices_from_config(c)["model"] or c.stem for c in have}))
-            own_fams = set(OWN_PATH_FAMILIES) | set(HY4_FAMILIES) | set(INKLING_FAMILIES) | set(LING32_FAMILIES) | set(MINICPM5_FAMILIES)
+            own_fams = set(OWN_PATH_FAMILIES) | set(HY4_FAMILIES) | set(INKLING_FAMILIES) | set(LING32_FAMILIES) | set(MINICPM5_FAMILIES) | set(NANBEIGE_FAMILIES)
             installed_own = sorted({choices_from_config(c)["family"] for c in have} & own_fams)
-            own_models = {m for f in own_fams for m in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES}[f].get("models", {})}
+            own_models = {m for f in own_fams for m in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES}[f].get("models", {})}
             asked_own = a.family in own_fams or str(a.model or "").upper() in own_models
             if installed_own and (asked_own or not (a.model or a.family)):   # fork (mini_strata): qwen36/Inkling ARE installed — calibration just does not apply to their engine path
                 fail(f"--calibrate: {' or '.join(installed_own)} runs on its own engine path: --calibrate tunes the Flash-Next engine settings and has nothing to measure here",
@@ -15677,14 +15784,14 @@ def main() -> int:
     # The Flash-Next families (qwen, swift, coder, unsloth, gyro, nvfp4), Ornith, Hy4-Flash, Inkling-2-Mini and
     # Ling-3.2 are off the menu; --family still installs any of them.  Qwen4 is runnable now: our own Qwen4-MINI IQ2_XXS build (4 GB cards, klapp 2026-12-09) installs from Hugging Face with its Loop adapter.
     fams = []
-    rest = [f for f in OWN_PATH_FAMILIES if f == "qwen36"] + [*MINICPM5_FAMILIES, *QWEN4_FAMILIES]   # fork: qwen36 only, no ornith
+    rest = [f for f in OWN_PATH_FAMILIES if f == "qwen36"] + [*MINICPM5_FAMILIES, *NANBEIGE_FAMILIES, *QWEN4_FAMILIES]   # fork: qwen36 only, no ornith
     if a.family:
         family = a.family
     else:
         cyan, reset = menu_colour("36")
         rec_fam = "qwen36" if "qwen36" in rest else rest[0]      # fork: the own-path 2-bit model is the recommendation
         for i, f in enumerate(rest, 1):
-            d = {**OWN_PATH_FAMILIES, **MINICPM5_FAMILIES, **QWEN4_FAMILIES}[f]
+            d = {**OWN_PATH_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **QWEN4_FAMILIES}[f]
             note = ""                                          # fork (09.12.2026): Qwen4 is runnable (our Qwen4-MINI build): the old "[not implemented yet]" note is gone
             say(f"  {i}) {cyan}{d['title']:20s}{reset} {d['by']} - {d['about']}{note}"
                 + ("   (recommended for this PC)" if f == rec_fam else ""))
@@ -15700,6 +15807,8 @@ def main() -> int:
         return install_ling32_air(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in MINICPM5_FAMILIES:                    # MiniCPM5: choose native b2 or llama.cpp, its own steps 2-7
         return install_minicpm5(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
+    if family in NANBEIGE_FAMILIES:                    # Nanbeige: llama.cpp engine, its own steps 2-7
+        return install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in QWEN4_FAMILIES:                       # Qwen4-35B-A3B: the engine of the shape q4_lite (strata-q4-lite), the build by the PC, its own steps 2-7
         return install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     fam = FAMILIES[family]
