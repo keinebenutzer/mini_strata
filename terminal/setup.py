@@ -11683,7 +11683,7 @@ NANBEIGE_FILES = {
     "Nanbeige4.3-3B-IQ3_S.gguf": (2004736928, "76b9162cd9e5fbfe82d5f8b12d34adcd22c29e1a862663856295dfb63aa1b976"),
 }
 NANBEIGE_DEFAULT_CONTEXT = 65536                # 64k default (mini_strata convention); smaller cards are calibrated down
-NANBEIGE_KV_BYTES_PER_TOKEN_Q4_0 = 44 * 1024    # measured on klapp (start-nanbeige.sh, 09.12.2026): 44 KiB per token with -ctk/-ctv q4_0
+NANBEIGE_KV_BYTES_PER_TOKEN_Q4_0 = 64 * 1024    # calibrated on klapp (12.12.2026): the raw 44 KiB/token (start-nanbeige.sh) misses the loop layers KV rows - at 11264 the model loads but generation OOMs (pp buffer); 8192 is proven (3901/4014 MiB, DFlash2 on, 84-88 t/s). 64 KiB lands the 4GB card exactly on that value; 16GB cards stay at the 64k default.
 NANBEIGE_RESERVE_GIB = 0.45                     # CUDA context + compute buffers (measured on klapp: ~400-470 MiB at 8k)
 DF_NANBEIGE_FILES = {"Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf": (513918272, "f54c9c5eab425cf163e4a56292ed096581d0886be1f99d42cc199765a060fb7c")}
 MINICPM5_CONTEXTS = (8192, 16384, 32768, 65536)
