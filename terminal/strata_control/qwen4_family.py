@@ -943,7 +943,7 @@ GGUF_QUANTS = {
                    "loop_file": ("loop_adapter_mlx.safetensors", 23_923_960, "0ea469a73beed5b4efbe1e629bbd96318e6579055a1c185bcc147655f352cddc"),
                    "run_args": ["--expert-cache", "auto", "--prefill", "512", "--vram-reserve-mib", "300", "--batch", "1"],
                    "df2_recipe": {"kv": "q4_0", "kv_resident": 4096,
-                                  "run_args": ["--expert-cache", "auto", "--prefill", "128", "--vram-reserve-mib", "300", "--batch", "1"]}},
+                                  "run_args": ["--expert-cache", "120", "--prefill", "128", "--vram-reserve-mib", "300", "--batch", "1"]}},
 }
 #: the PLE tables an ISTA build also reads (row key "ple_extra"): name -> (bytes, sha256, the path in ISTA's repo).  The engine takes BF16 (engine/src/kernels/ngram.cpp kPleFormats); Strata never downloads it.
 GGUF_PLE_EXTRA = {"BF16": ("Qwen4-35B-A3B-ngram-BF16.gguf", 40_960_917_696, "7acac59cc1bc60d702b85cb99bee81f9912a011b91e6051f836af5d45f70ad49", "ngram/Qwen4-35B-A3B-ngram-BF16.gguf")}
@@ -1137,7 +1137,7 @@ def kv_default(build) -> str:
 def df2_recipe(build=None) -> dict:
     """fork: a row that pins its own DFlash2 recipe (Qwen4-MINI on a 4 GB card: the drafter and its head eat ~1.2 GiB, so the resident
     KV window shrinks to 4096 and the prefill to 128 — measured on klapp's RTX A2000 Laptop 4 GB, 09.12.: ~59 t/s with the drafter vs
-    ~54.6 without, same VRAM basis).  {} when the row names none: the plain recipe runs with the drafter too."""
+    ~54.6 without, same VRAM basis; the expert cache pinned to 120 slots, measured on the 4 GB card and running well).  {} when the row names none: the plain recipe runs with the drafter too."""
     return dict(GGUF_QUANTS.get(build if build in GGUF_QUANTS else GGUF_BUILD, {}).get("df2_recipe") or {})
 
 
