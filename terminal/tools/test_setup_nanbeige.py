@@ -45,7 +45,9 @@ class NanbeigeSetup(unittest.TestCase):
 
     def test_default_context_is_64k(self):
         self.assertEqual(setup.NANBEIGE_DEFAULT_CONTEXT, 65536)
-        self.assertEqual(setup.NANBEIGE_KV_BYTES_PER_TOKEN_Q4_0, 44 * 1024)
+        # 64 KiB effective (calibrated 12.12.2026): the loop layers' KV rows count too - the raw
+        # 44 KiB/token let the cap pick 11264, which loads but OOMs on the first generation.
+        self.assertEqual(setup.NANBEIGE_KV_BYTES_PER_TOKEN_Q4_0, 64 * 1024)
 
     def test_ctx_cap(self):
         q4 = setup.NANBEIGE_FILES["Nanbeige4.3-3B-Q4_K_M.gguf"][0]
@@ -55,23 +57,37 @@ class NanbeigeSetup(unittest.TestCase):
         cap16 = setup.nanbeige_ctx_cap(16.0, q4, df)
         self.assertIsNotNone(cap16)
         self.assertGreaterEqual(cap16, 65536)
-        # klapp's 4 GB card: Q4_K_M + drafter caps well below 64k (measured fit ~11k)
+        # klapp's 4 GB card: Q4_K_M + drafter lands on the proven 8192 (12.12.2026: 11264 loads but the
+        # first generation OOMs on the pp buffer; 8192 runs at 84-88 t/s with DFlash2 on)
         cap4 = setup.nanbeige_ctx_cap(4.0, q4, df)
-        self.assertIsNotNone(cap4)
-        self.assertGreaterEqual(cap4, 8192)
-        self.assertLess(cap4, 65536)
-        # IQ3_XXS + drafter on 4 GB: more room (~33k)
+        self.assertEqual(cap4, 8192)
+        # IQ3_XXS + drafter on 4 GB: more room - 23552 at the calibrated 64 KiB/token (the old ~33k
+        # figure rode on the optimistic 44 KiB; the number is unproven on hardware, the floor is not)
         cap_iq3 = setup.nanbeige_ctx_cap(4.0, iq3, df)
         self.assertIsNotNone(cap_iq3)
-        self.assertGreaterEqual(cap_iq3, 24576)
-        # IQ3_XXS without drafter on 4 GB: ~44k
+        self.assertGreaterEqual(cap_iq3, 16384)
+        # IQ3_XXS without drafter on 4 GB: 30720 at the calibrated 64 KiB/token (the old ~44k rode
+        # on the optimistic 44 KiB; unproven on hardware - the floor guards the order of magnitude)
         cap_nod = setup.nanbeige_ctx_cap(4.0, iq3, 0)
         self.assertIsNotNone(cap_nod)
-        self.assertGreaterEqual(cap_nod, 32768)
+        self.assertGreaterEqual(cap_nod, 24576)
         # unknown card -> no calibration
         self.assertIsNone(setup.nanbeige_ctx_cap(0.0, q4, df))
         # a card too small for even a minimal context -> 0
         self.assertEqual(setup.nanbeige_ctx_cap(1.0, q4, df), 0)
+
+    def test_config_shape(self):
+        # serve warns about --reasoning-effort inside args and strips --draft-model when drafting is "off" -
+        # the klapp crash of 12.12.2026. The installer must write reasoning as config keys and drafting manual.
+        import inspect
+        src = inspect.getsource(setup.install_nanbeige)
+        self.assertNotIn("--reasoning-effort", src)
+        self.assertNotIn("--reasoning-budget", src)
+        self.assertIn('"drafting": "manual"', src)
+        self.assertIn('"reasoning_effort": "low"', src)
+        self.assertIn('"reasoning_budget_tokens": 128', src)
+        # 4GB cards get the wrapper override (the wrapper pins -fit off; last flag wins)
+        self.assertIn('"-fit", "on"', src)
 
     def test_folder_and_have(self):
         a = argparse.Namespace(gguf_dir=None, models_dir="/tmp/nanbeige-test-models")

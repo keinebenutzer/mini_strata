@@ -12957,10 +12957,12 @@ def install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     if draft is not None:
         # the measured best configuration (klapp, 09.12.2026): DFlash2 drafter Q4_K_M with n-max 5
         args += ["--draft-model", str(draft), "--spec-type", "draft-dflash2", "--spec-draft-n-max", "5"]
-    # Reasoning limit (user request 10.12.2026): the raw test script had no limit and the model thinks without
-    # end; the wrapper always passes both to llama-server - here explicitly: effort low, 512 reasoning tokens
-    args += ["--reasoning-effort", "low", "--reasoning-budget", "512"]
-    cfg = {"exe": exe, "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"), "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"], "backend": "cuda", "gpu": gpu["index"], "gpus_asked": True, "parallel": 1, "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port, "drafting": "off"}
+    cfg = {"exe": exe, "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"), "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"], "backend": "cuda", "gpu": gpu["index"], "gpus_asked": True, "parallel": 1, "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port, "drafting": "manual", "reasoning_effort": "low", "reasoning_budget_tokens": 128}
+    if vram_gib and vram_gib < 8:
+        # 4GB cards (klapp recipe, proven 12.12.2026): the wrapper pins -fit off and llama.cpp defaults to
+        # -b 2048 - the first generation then OOMs on the pp buffer. The wrapper passes unknown args through,
+        # last flag wins. (drafting manual + reasoning keys: serve reads them outside args, 12.12.2026 fix)
+        args += ["-fit", "on", "-b", "512", "-ub", "512"]
     if a.host:
         cfg["host"] = a.host
     if a.api_key:
@@ -15441,8 +15443,8 @@ def main() -> int:
     if getattr(a, "dsv41_package", None):              # DeepSeek's engine package: no longer offered (strata_control/retired.py)
         say("  " + retired.NOT_OFFERED)
         return 2
-    if a.model and a.model not in MODELS and a.family not in PREVIEW_FAMILIES and a.family not in HY4_FAMILIES and a.family not in INKLING_FAMILIES and a.family not in LING32_FAMILIES and a.family not in MINICPM5_FAMILIES and a.family not in QWEN4_FAMILIES:
-        ap.error(f"--model {a.model} is a size of " + ", ".join(f"--family {f}" for f, d in {**PREVIEW_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **QWEN4_FAMILIES}.items()
+    if a.model and a.model not in MODELS and a.family not in PREVIEW_FAMILIES and a.family not in HY4_FAMILIES and a.family not in INKLING_FAMILIES and a.family not in LING32_FAMILIES and a.family not in MINICPM5_FAMILIES and a.family not in NANBEIGE_FAMILIES and a.family not in QWEN4_FAMILIES:
+        ap.error(f"--model {a.model} is a size of " + ", ".join(f"--family {f}" for f, d in {**PREVIEW_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **QWEN4_FAMILIES}.items()
                                                               if a.model in sizes_of_family(d)))
     if a.set_source:                                   # the Download source setting: kept beside settings.json (source_home(), tools/download_source.py); nothing is downloaded
         path = download_source.save(source_home(), a.set_source)
