@@ -2,13 +2,16 @@
 > Qwen3.6-35B-A3B (MoE, 35 Mrd.) mit Experten im Arbeitsspeicher — gemessen 35–38 Token/s
 > Decode (q4_0 mit MTP2) auf einer RTX A2000 Laptop 4 GB. Alles dazu: [MINI.md](MINI.md) ·
 > Ablauf: [LESEN.md](LESEN.md).
-> Basis ist Upstream [Niko1221/Strata](https://github.com/Niko1221/Strata) v0.2.28
-> (Engine 0.1.75.0, MIT); der Fork trägt drei Modellfamilien: 2-Bit-Expertenunterstützung
+> Basis ist Upstream [Niko1221/Strata](https://github.com/Niko1221/Strata) v0.2.29
+> (Engine 0.1.77, MIT). Das Setup-Menü trägt vier Familien: 2-Bit-Expertenunterstützung
 > für den q36-Pfad (Qwen3.6-35B-A3B), MiniCPM5 als native Engine-Quellinstallation
-> neben der llama.cpp-Engine ([docs/MINICPM5_NATIVE.md](docs/MINICPM5_NATIVE.md))
-> und **Qwen4-MINI** — unser eigenes Quant von Qwen4-35B-A3B (Experten IQ2_XXS, 2,75 bpw),
-> Standard-Auswahl im Qwen4-Setup, gemessen bis 115 Token/s auf 4-GB-Laptop-GPU
+> neben der llama.cpp-Engine ([docs/MINICPM5_NATIVE.md](docs/MINICPM5_NATIVE.md)),
+> **Nanbeige4.3-3B** (3B-looped-Modell auf der llama.cpp-Engine, optionaler DFlash2-Drafter,
+> ab 4 GB VRAM) und **Qwen4-MINI** — unser eigenes Quant von Qwen4-35B-A3B (Experten IQ2_XXS,
+> 2,75 bpw), Standard-Auswahl im Qwen4-Setup, gemessen bis 115 Token/s auf 4-GB-Laptop-GPU
 > ([README-Modelle](#models), [HF](https://huggingface.co/keinebenutzer/Qwen4-35B-A3B-MINI-IQ2_XXS)).
+> Inkling-2-Mini, Ornith, Hy4-Flash, Ling-3.2-Air und die Flash-Next-Familien sind ebenfalls
+> im Baum enthalten — nicht im Menü, aber über `--family` installierbar.
 
 > **Engine-Bau: der CUDA-Compiler muss gefunden werden.** Dieser Fork baut die Engine selbst (nur sein Code
 > nimmt die 2-Bit-Experten). `setup.sh` sucht `nvcc` an vier Stellen: PATH, `$CUDA_HOME`/`$CUDA_PATH`,
@@ -138,6 +141,15 @@ The setup downloads both by itself and wires the Loop-Adapter into the start arg
 **Ornith AI (MIT):** Q4_K_M, Q5_K_M, Q6_K, Q8_0. The same architecture and engine path as Qwen3.6-35B-A3B. Catalog entry from eSPiYa's patch.
 
 [Model guide and compatibility](docs/QWEN36.md) · [Ornith sizes and setup](docs/MODELS.md#ornith-15-35b-a3b)
+
+</details>
+
+<details>
+<summary><b>Nanbeige4.3-3B (fork)</b></summary>
+
+**Nanbeige:** Q4_K_M — the coding choice. **Community quants (ngquocvinh):** IQ3_XXS, Q3_K_M, IQ3_S — fast, but not for coding (measured 12/2026: nice-looking code, full of errors). The setup runs this model on the llama.cpp engine with an optional DFlash2 drafter; the context defaults to 64k. Measured on a 4 GB laptop GPU: 51–102 token/s decode with DFlash2 (IQ3_S). Language profile (user test 12/2026): English creative and text work is good with both quants, German is not usable.
+
+[Nanbeige GGUFs on Hugging Face](https://huggingface.co/Nanbeige/Nanbeige4.3-3B-GGUF) · [community Q3 quants](https://huggingface.co/ngquocvinh/Nanbeige4.3-3B-GGUF) · [DFlash2 drafter GGUF](https://huggingface.co/aj9o9/Nanbeige4.3-3B-Dflash2-GGUF)
 
 </details>
 
