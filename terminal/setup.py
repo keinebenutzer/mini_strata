@@ -15873,7 +15873,7 @@ def main() -> int:
             say(f"  The files in {a.gguf_dir} are {FAMILIES[a.family]['title']} {a.model}: using them (no question to answer).")
     if not a.family and not a.yes and FEED_MODELS is None:
         feed_models_setup(getattr(a, "feed", None))    # the signed feed's models, listed after the built-in ones (nothing happens when it has none)
-    # fork (07.12.2026, note updated 09.12.2026): the model menu lists only this fork's three families - Qwen3.6 (qwen36), MiniCPM5 and Qwen4.
+    # fork (07.12.2026, note updated 12.12.2026): the model menu lists only this fork's four families - Qwen3.6 (qwen36), MiniCPM5, Nanbeige and Qwen4.
     # The Flash-Next families (qwen, swift, coder, unsloth, gyro, nvfp4), Ornith, Hy4-Flash, Inkling-2-Mini and
     # Ling-3.2 are off the menu; --family still installs any of them.  Qwen4 is runnable now: our own Qwen4-MINI IQ2_XXS build (4 GB cards, klapp 2026-12-09) installs from Hugging Face with its Loop adapter.
     fams = []
