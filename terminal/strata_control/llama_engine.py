@@ -10,6 +10,11 @@ it is the chosen one, so this module also pins the folder in the shape's `.updat
 Nothing here compiles: the release pack is the engine.  The protocol wrapper that speaks serve's
 READY / GEN / T / DONE lines against llama-server's HTTP API is `terminal/tools/strata-minicpm5`; this module
 copies it into the package as the manifest's entrypoint.
+
+The second path (13.12.2026): a model family whose support is in llama.cpp's master but in no release yet cannot run
+on a fetched pack.  `LLAMA_PIN` names one commit for the whole llama.cpp lane and `ensure_commit()` installs exactly
+that commit, compiled by `terminal/tools/llama_commit_build.py` into the same package shape as a release pack.
+Without a pin every path below behaves exactly as it did before.
 """
 
 from __future__ import annotations
@@ -39,6 +44,98 @@ CUDART_RE = r"^cudart-llama-b\d+-bin-ubuntu-cuda-%s[.\d]*-x64\.tar\.gz$"
 FOLDER_RE = r"^(\d+)-linux-x86_64-cuda(\d+)$"
 #: llama.cpp's ubuntu CUDA packs are built for these cards (the release notes' list; sm_86 is klapp's A2000).
 ARCHS = ("sm_75", "sm_80", "sm_86", "sm_89", "sm_90")
+
+#: The llama.cpp lane of this fork, pinned to ONE commit instead of "the newest release" (13.12.2026).
+#: Bienenelfe1's model support is in llama.cpp's master at 6790357 (`src/models/bienenelfe1.cpp`), and no release
+#: contains it: the newest release at that moment, b13171 of 11.12.2026, predates it.  MiniCPM5, Nanbeige and
+#: Bienenelfe all run on the SAME engine component (setup.py puts every one of them on shape `minicpm5`), so this
+#: pin holds the whole lane: `ensure()` hands back the pinned pack instead of fetching a release over it, and
+#: `prune()` never drops it.  Set "ref" to None to give the lane back to the release path.
+LLAMA_PIN = {
+    "ref": "6790357",
+    "reason": "Bienenelfe1 model support (src/models/bienenelfe1.cpp) is in master at this commit; no llama.cpp release has it yet",
+}
+#: The archs a pinned source build compiles for when this PC's cards cannot be read (nvidia-smi silent).
+DEFAULT_COMMIT_ARCHS = ("86",)
+
+
+def folder_name(version: int, cuda_major: str) -> str:
+    """The package folder name both paths write.  It has to match FOLDER_RE or installed()/prune() never see it."""
+    return f"{version}-linux-x86_64-cuda{cuda_major}"
+
+
+def build_stamp(folder: Path) -> dict:
+    """BUILD.json of an installed package ({} when it has none or it cannot be read).  Its "commit" member is what
+    tells a source build apart from a fetched release pack, and is what prune() and the idempotency check compare."""
+    try:
+        data = json.loads((folder / "BUILD.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def same_commit(stored, ref) -> bool:
+    """Does an installed package's recorded commit answer to `ref`?  A hex ref matches the recorded SHA's front;
+    any other ref (a branch, a tag) matches the ref the build was originally asked for."""
+    stored, ref = str(stored or ""), str(ref or "").strip()
+    if not stored or not ref:
+        return False
+    if re.fullmatch(r"[0-9a-f]{4,40}", ref):
+        return stored.startswith(ref)
+    return False
+
+
+def installed_commit(shape: str = shape_engine.MINICPM5_SHAPE, ref: str = "", *,
+                     cuda_major: str | None = None) -> tuple[int, str, Path] | None:
+    """The installed source-build package of exactly this commit: (number, cuda major, folder); None when there is none.
+    Never hashes, never downloads: it reads folder names and BUILD.json.  `cuda_major` None accepts either CUDA build."""
+    best = None
+    try:
+        entries = list((shape_engine.root(shape) / "engine").iterdir())
+    except OSError:
+        return None
+    for folder in entries:
+        m = re.fullmatch(FOLDER_RE, folder.name)
+        if not m or not (folder / ec.MANIFEST).is_file():
+            continue
+        if cuda_major and m.group(2) != str(cuda_major):
+            continue
+        stamp = build_stamp(folder)
+        if not stamp.get("commit"):
+            continue                                        # a fetched release pack is never "this commit"
+        if same_commit(stamp.get("commit"), ref) or str(stamp.get("ref") or "") == str(ref).strip():
+            item = (int(m.group(1)), m.group(2), folder)
+            if best is None or item[0] > best[0]:
+                best = item
+    return best
+
+
+def pinned_build(shape: str = shape_engine.MINICPM5_SHAPE) -> tuple[int, str, Path] | None:
+    """The package this shape's `.updates/state.json` pins (the same file `strata components use` writes):
+    (number, cuda major, folder); None when nothing is pinned or that folder is gone."""
+    name = ec.pinned_folder(shape_engine.root(shape))
+    if not name:
+        return None
+    m = re.fullmatch(FOLDER_RE, name)
+    folder = shape_engine.root(shape) / "engine" / name
+    if not m or not (folder / ec.MANIFEST).is_file():
+        return None
+    return int(m.group(1)), m.group(2), folder
+
+
+def local_archs() -> tuple[str, ...]:
+    """The CUDA archs of the cards in this PC as llama_commit_build wants them ("86"); () when nothing answers."""
+    try:
+        present = ec.cuda_archs_present()
+    except Exception:                                       # noqa: BLE001 - a PC whose driver says nothing is not an error here
+        return ()
+    out: list[str] = []
+    for arch in present or ():
+        n = str(arch)[3:] if str(arch).startswith("sm_") else str(arch)
+        if n.isdigit() and n not in out:
+            out.append(n)
+    return tuple(out)
+
 
 
 def _get(url: str, timeout: float = 30.0):
@@ -152,25 +249,35 @@ def _wrapper_source() -> Path:
     return Path(__file__).resolve().parent.parent / "tools" / "strata-minicpm5"
 
 
-def _manifest_dict(build: int, cuda_major: str, files: list) -> dict:
-    component = shape_engine.component_id(shape_engine.MINICPM5_SHAPE)
+def manifest_dict(shape: str, build: int, cuda_major: str, files: list, *, archs=ARCHS,
+                  build_id: str | None = None, notes: str | None = None) -> dict:
+    """The manifest of a locally installed llama.cpp package: unsigned, `local: true`, every file hashed.
+    This is the schema `strata components` and the start path read; both the release path and the source-build tool
+    (terminal/tools/llama_commit_build.py) write it through here, so a compiled pack is shaped exactly like a fetched one."""
+    component = shape_engine.component_id(shape)
     return {
         "schema_version": 2,
         "id": component, "name": component,
-        "shape": shape_engine.MINICPM5_SHAPE,
+        "shape": shape,
         "version": str(build),
         "platform": "linux-x86_64",
         "backend": "cuda",
-        "archs": list(ARCHS),
+        "archs": list(archs),
         "min_driver": {},
-        "build_id": f"llama.cpp b{build} (fetched {__import__('time').strftime('%Y-%m-%d')})",
+        "build_id": build_id or f"llama.cpp b{build} (fetched {__import__('time').strftime('%Y-%m-%d')})",
         "variant": f"cuda{cuda_major}",
-        "entrypoint": shape_engine.exe_name(shape_engine.MINICPM5_SHAPE),
+        "entrypoint": shape_engine.exe_name(shape),
         "files": files,
         "signature": None,
         "local": True,
-        "notes": "llama.cpp's llama-server behind the strata-minicpm5 protocol wrapper; fetched from the llama.cpp GitHub releases.",
+        "notes": notes or "llama.cpp's llama-server behind the strata-minicpm5 protocol wrapper; fetched from the llama.cpp GitHub releases.",
     }
+
+
+def _manifest_dict(build: int, cuda_major: str, files: list) -> dict:
+    """The release path's manifest (the MiniCPM5 shape, the fetched pack's words)."""
+    return manifest_dict(shape_engine.MINICPM5_SHAPE, build, cuda_major, files)
+
 
 
 def _verify(folder: Path, say) -> str:
@@ -193,6 +300,19 @@ def ensure(shape: str = shape_engine.MINICPM5_SHAPE, *, say=print, cuda_major: s
     """
     root = shape_engine.root(shape)
     majors = (cuda_major,) if cuda_major else CUDA_MAJORS
+    pin = LLAMA_PIN.get("ref")
+    if pin:
+        # The whole llama.cpp lane is pinned to one commit (see LLAMA_PIN): MiniCPM5, Nanbeige and Bienenelfe run on
+        # this one component, so fetching a release here would replace the pack the pinned family needs and, through
+        # prune(), remove it.  The pinned pack answers; when it is not installed yet, that commit is compiled rather
+        # than quietly served by a release that lacks the family's model.
+        have = installed_commit(shape, pin, cuda_major=cuda_major)
+        if have and not force:
+            say(f"llama.cpp engine is pinned to commit {pin}: {have[2].name} (a source build; the release path leaves it alone)")
+            return have[2]
+        archs = local_archs() or DEFAULT_COMMIT_ARCHS
+        say(f"llama.cpp engine is pinned to commit {pin} (LLAMA_PIN): compiling that commit for sm_{' sm_'.join(archs)} instead of fetching a release")
+        return ensure_commit(shape, pin, say=say, archs=archs, cuda_major=cuda_major or CUDA_MAJORS[0])
     tag, assets = newest_release()
     build = int(tag[1:])
     have = installed(shape)
@@ -246,17 +366,83 @@ def ensure(shape: str = shape_engine.MINICPM5_SHAPE, *, say=print, cuda_major: s
     raise OSError(f"no llama.cpp CUDA pack could be installed: {last_error}")
 
 
+def _build_tool() -> Path:
+    """The tool that compiles one llama.cpp commit into a package of this shape (terminal/tools/llama_commit_build.py)."""
+    return Path(__file__).resolve().parent.parent / "tools" / "llama_commit_build.py"
+
+
+def ensure_commit(shape: str = shape_engine.MINICPM5_SHAPE, ref: str | None = None, *, say=print,
+                  archs: tuple[str, ...] | None = DEFAULT_COMMIT_ARCHS, cuda_major: str = "12", force: bool = False) -> Path:
+    """The shape's llama.cpp package of exactly ONE llama.cpp commit — the same component folder, manifest, pin and
+    start check as a fetched release pack, only compiled from that commit's source instead of downloaded.
+
+    An installed pack of that commit is reused (same commit + same archs never compiles twice), pinned in the shape's
+    `.updates/state.json`, and started once with `llama-server --version`.  When it is missing, the build tool runs.
+    `archs` defaults to ("86",) — the Ampere cards of this LAN; pass None to take this PC's cards (`local_archs()`).
+    Raises OSError when git, the compile, the packaging or the started binary fails — never a quiet fallback to a
+    release pack, which is exactly the pack that lacks the pinned family's model.
+    """
+    ref = ref or LLAMA_PIN.get("ref")
+    if not ref:
+        raise OSError("no llama.cpp commit to build: pass a ref or set llama_engine.LLAMA_PIN['ref']")
+    have = installed_commit(shape, ref, cuda_major=cuda_major)
+    if have and not force:
+        say(f"llama.cpp engine for commit {ref} is installed: {have[2].name}")
+        _pin(shape_engine.root(shape), have[2].name)
+        _verify(have[2], say)
+        return have[2]
+    tool = _build_tool()
+    if not tool.is_file():
+        raise OSError(f"the llama.cpp build tool {tool} is missing in this checkout")
+    chosen = tuple(str(a) for a in (archs or local_archs() or DEFAULT_COMMIT_ARCHS))
+    say(f"llama.cpp {ref}: compiling for sm_{' sm_'.join(chosen)} with CUDA {cuda_major} (several minutes the first time)")
+    cmd = [sys.executable, str(tool), "--ref", str(ref), "--shape", shape,
+           "--archs", ",".join(chosen), "--cuda-major", str(cuda_major)]
+    if force:
+        cmd.append("--force")
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    lines: list[str] = []
+    for line in (proc.stdout or ()):
+        line = line.rstrip()
+        lines.append(line)
+        say(line)
+    if proc.wait() != 0:
+        raise OSError(f"the llama.cpp source build of {ref} failed: " + " | ".join((lines or [f"exit {proc.returncode}"])[-6:]))
+    have = installed_commit(shape, ref, cuda_major=cuda_major)
+    if have is None:
+        raise OSError(f"the llama.cpp source build of {ref} finished but left no package for shape {shape}")
+    _pin(shape_engine.root(shape), have[2].name)
+    _verify(have[2], say)
+    return have[2]
+
+
 def prune(shape: str = shape_engine.MINICPM5_SHAPE, *, say=print) -> None:
-    """Keep the newest KEEP packs; drop older ones (llama.cpp moves daily)."""
+    """Keep the newest KEEP packs; drop older ones (llama.cpp moves daily).
+
+    Two packages are never dropped: the one the shape's state.json pins, and any source build (its BUILD.json names a
+    commit).  A compiled commit is what a family whose model is in no release yet runs on; a newer release pack must
+    not be the reason that pack disappears (13.12.2026: the lane pinned to llama.cpp 6790357)."""
+    root = shape_engine.root(shape)
     try:
-        entries = [f for f in (shape_engine.root(shape) / "engine").iterdir() if re.fullmatch(FOLDER_RE, f.name)]
+        entries = [f for f in (root / "engine").iterdir() if re.fullmatch(FOLDER_RE, f.name)]
     except OSError:
         return
+
     def build_of(folder: Path) -> int:
         m = re.fullmatch(FOLDER_RE, folder.name)
         return int(m.group(1)) if m else -1
+
     entries.sort(key=build_of, reverse=True)
-    for folder in entries[KEEP:]:
+    pin = ec.pinned_folder(root)
+    kept = 0
+    for folder in entries:
+        if folder.name == pin:
+            continue
+        if build_stamp(folder).get("commit"):
+            continue                                        # a compiled commit: only its own tool replaces it
+        if kept < KEEP:
+            kept += 1
+            continue
         say(f"  dropping the older llama.cpp pack {folder.name}")
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -267,9 +453,16 @@ def main(argv=None) -> int:
     ap.add_argument("--shape", default=shape_engine.MINICPM5_SHAPE)
     ap.add_argument("--cuda", default=None, help="CUDA major to fetch (default: try 12, then 13)")
     ap.add_argument("--force", action="store_true", help="refetch even when the newest release is already installed")
+    ap.add_argument("--commit", default=None,
+                    help="build this llama.cpp commit/tag/branch instead of fetching a release (a pinned lane does that by itself)")
+    ap.add_argument("--archs", default=None, help='CUDA archs for --commit, comma separated (default: this PC\'s cards, else 86)')
     a = ap.parse_args(argv)
     try:
-        folder = ensure(a.shape, cuda_major=a.cuda, force=a.force)
+        if a.commit:
+            folder = ensure_commit(a.shape, a.commit, cuda_major=a.cuda or "12", force=a.force,
+                                   archs=tuple(x.strip() for x in a.archs.split(",")) if a.archs else None)
+        else:
+            folder = ensure(a.shape, cuda_major=a.cuda, force=a.force)
     except OSError as exc:
         print(f"llama_engine: {exc}", file=sys.stderr)
         return 1
