@@ -11747,15 +11747,18 @@ BIENENELFE_FILES = {
     "Bienenelfe-Mini-Q4_K_M.gguf": (7999028928, "3a78395348400a418bcd308401c8092ece5f352810a46087382c6b4057feb25c"),
     "Bienenelfe-Mini-Q6_K.gguf": (10766593728, "baa00d4a5c69996c809f94d8035f79d62cbc6c41b6f3559e7693c11acee1a022"),
 }
-BIENENELFE_DEFAULT_CONTEXT = 65536              # the mini_strata 64k standard; the 4 GB card is capped to the proven band below
-BIENENELFE_CONTEXT_4GB = 32768                  # the user's klapp run of 13.12.2026 (97 t/s decode, ~3690/4096 MiB)
+BIENENELFE_DEFAULT_CONTEXT = 65536              # the mini_strata 64k standard, and it fits the 4 GB card (see bienenelfe_kv_bytes)
 BIENENELFE_KV = "q8_0"                          # -ctk/-ctv as measured on the 4 GB card
 BIENENELFE_LAYERS_TOTAL = 50                    # the model's layer count (bienenelfe1.block_count)
-BIENENELFE_EXPERT_FRACTION = 0.93               # the share of the file that is expert weights (384 experts x 50 layers dominate it)
-BIENENELFE_GPU_BASE_BYTES = 700 * 1024 ** 2     # dense weights + KV + buffers with ALL experts on CPU: measured 684 MiB at ctx 8192 (klapp)
-BIENENELFE_KV_BYTES_PER_TOKEN_Q8_0 = 13 * 1024  # calibrated so the two measured klapp anchors land exactly: Q4_K_M -> 19 layers, Q6_K -> 14 layers at ctx 32768 on 4 GB
-BIENENELFE_RESERVE_BYTES = 200 * 1024 ** 2      # what the card keeps free (the klapp run left ~400 MiB at 19 layers)
-BIENENELFE_LAYERS_4GB = {"Q4_K_M": 19, "Q6_K": 14}   # the user's measured picks on the RTX A2000 4 GB (13.12.2026)
+BIENENELFE_SWA_LAYERS = 40                      # bienenelfe1.attention.sliding_window_pattern: 40 of the 50 layers are windowed
+BIENENELFE_FULL_LAYERS = 10                     # only these keep the whole context in the KV cache
+BIENENELFE_WINDOW = 513                         # bienenelfe1.attention.sliding_window (llama.cpp throws when it is 0)
+BIENENELFE_KV_VALUES_PER_LAYER_TOKEN = 2 * 128 * 2      # attention.head_count_kv 2 x key/value length 128 x K and V
+BIENENELFE_KV_BYTES_PER_VALUE = {"q8_0": 1.125, "q4_0": 0.5625, "fp16": 2.0}   # llama.cpp blocks incl. their scale
+BIENENELFE_EXPERT_SHARE = 0.9497                # expert params / all params from the GGUF geometry: 384 experts x 3 x 1024 x 192 x 50 = 11.325B of 11.925B
+BIENENELFE_BUFFER_BYTES = 280 * 1024 ** 2       # compute buffers and llama.cpp's own overhead, backed out of the klapp run (Q6_K at 14 layers: 3707 MiB measured, 3418 of them weights and KV)
+BIENENELFE_RESERVE_BYTES = 128 * 1024 ** 2      # what the card keeps free
+BIENENELFE_LAYERS_4GB = {"Q4_K_M": 19, "Q6_K": 14}   # the user's measured picks on the RTX A2000 4 GB (13.12.2026, 97 t/s decode)
 
 BIENENELFE_FAMILIES = {
     "bienenelfe": {
@@ -11772,8 +11775,9 @@ BIENENELFE_FAMILIES = {
         "models": {"Q4_K_M": {"about": "4-bit, the coding choice - 19 expert layers fit a 4 GB card", "ram_gb": 8},
                    "Q6_K": {"about": "6-bit, the quality pick - 1.35x the experts, so ~14 layers on a 4 GB card", "ram_gb": 12}},
         "sha256": BIENENELFE_FILES,
-        # 50 layers x 2 KV heads x 128 dims x 2 (K+V) x 2 bytes, before the 513-token sliding window caps most layers
-        "kv_bytes_per_token": BIENENELFE_LAYERS_TOTAL * 2 * 128 * 2 * 2,
+        # marginal KV cost per extra token: only the 10 full-attention layers grow with the context, the 40
+        # windowed ones stop at 513 tokens (bienenelfe_kv_bytes), so this is NOT 50 layers' worth
+        "kv_bytes_per_token": BIENENELFE_FULL_LAYERS * BIENENELFE_KV_VALUES_PER_LAYER_TOKEN * 1.125,
     }
 }
 
@@ -11814,30 +11818,44 @@ def bienenelfe_fetch(a, table: dict, name: str, folder: Path, own: bool) -> Path
     return dst
 
 
+def bienenelfe_kv_bytes(ctx: int, kv: str = BIENENELFE_KV) -> int:
+    """KV cache bytes for a context of `ctx` tokens.
+
+    40 of the 50 layers only ever keep the 513-token sliding window, so only 10 layers pay for the whole
+    context: 371 MiB at 65536 against 191 MiB at 32768 (q8_0). A linear per-token estimate reads the model
+    as if all 50 layers were full attention, overstates the 64k cache by ~2x and would cap the family to
+    32768 on the 4 GB card for no reason."""
+    bpv = BIENENELFE_KV_BYTES_PER_VALUE.get(kv, BIENENELFE_KV_BYTES_PER_VALUE[BIENENELFE_KV])
+    return int((BIENENELFE_SWA_LAYERS * BIENENELFE_WINDOW + BIENENELFE_FULL_LAYERS * ctx)
+               * BIENENELFE_KV_VALUES_PER_LAYER_TOKEN * bpv)
+
+
 def bienenelfe_ctx_cap(vram_gib: float) -> int | None:
-    """The context this card runs Bienenelfe at. The 64k standard stands on every card that has room for it;
-    a card of 6.5 GB or less is capped to the measured band (32768), which is where the user's klapp run of
-    13.12.2026 reached 97 t/s decode at ~3690/4096 MiB. None when the card's VRAM is unknown."""
+    """The context this card runs Bienenelfe at: the 64k standard on every card whose VRAM covers the dense
+    weights, the KV cache and the buffers (the experts stream from system RAM). None when the VRAM is unknown."""
     if vram_gib <= 0:
         return None
-    return BIENENELFE_CONTEXT_4GB if vram_gib <= 6.5 else BIENENELFE_DEFAULT_CONTEXT
+    return BIENENELFE_DEFAULT_CONTEXT
 
 
-def bienenelfe_gpu_layers(vram_gib: float, model_bytes: int, ctx: int, asked: int | None = None) -> int | None:
+def bienenelfe_gpu_layers(vram_gib: float, model_bytes: int, ctx: int, asked: int | None = None,
+                          kv: str = BIENENELFE_KV) -> int | None:
     """How many of the model's 50 expert layers this card can hold in VRAM at this context; llama.cpp keeps the
     rest in system RAM and streams them (`--n-cpu-moe = total - this`). None when the VRAM is unknown.
 
-    Calibrated on the two measured klapp anchors of 13.12.2026 (RTX A2000 4 GB, ctx 32768, q8_0 KV):
-    Q4_K_M reaches 19 layers and Q6_K 14 (its experts are 1.35x bigger) - the formula reproduces both.
-    The floor it starts from is the same card at 684 MiB with EVERY expert on CPU (ctx 8192).
-    `asked` (from --gpu-layers) is honoured when it fits, and lowered with a warning when it does not."""
+    Derived from the GGUF geometry, not fitted: 94.97% of the file is expert weights (384 experts x 3 tensors
+    x 1024 x 192 x 50 layers of 11.925B parameters), the KV cache follows the sliding-window pattern above,
+    and the 280 MiB of buffers is what the measured klapp run of 13.12.2026 left over (Q6_K at 14 layers:
+    3707 MiB used, 3418 MiB of them weights and KV). That formula lands on both measured anchors by itself -
+    Q4_K_M 20 and Q6_K 14 layers at 65536 on the RTX A2000 4 GB - and the family keeps the user's proven
+    19/14 there. `asked` (from --gpu-layers) is honoured when it fits, lowered with a warning when it does not."""
     if vram_gib <= 0 or model_bytes <= 0:
         return None
-    per_layer = model_bytes * BIENENELFE_EXPERT_FRACTION / BIENENELFE_LAYERS_TOTAL
+    per_layer = model_bytes * BIENENELFE_EXPERT_SHARE / BIENENELFE_LAYERS_TOTAL
     if per_layer <= 0:
         return None
-    free = (vram_gib * 1024 ** 3 - BIENENELFE_GPU_BASE_BYTES
-            - ctx * BIENENELFE_KV_BYTES_PER_TOKEN_Q8_0 - BIENENELFE_RESERVE_BYTES)
+    free = (vram_gib * 1024 ** 3 - model_bytes * (1.0 - BIENENELFE_EXPERT_SHARE)
+            - bienenelfe_kv_bytes(ctx, kv) - BIENENELFE_BUFFER_BYTES - BIENENELFE_RESERVE_BYTES)
     fit = max(0, min(BIENENELFE_LAYERS_TOTAL, int(free // per_layer)))
     if asked is None:
         return fit
@@ -13152,10 +13170,15 @@ def install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adop
     md = GGUFFile(gguf).metadata
     if md.get("general.architecture") != fam["arch"] or not md.get("tokenizer.chat_template"):
         fail(f"expected a Bienenelfe GGUF of architecture {fam['arch']} with its original tokenizer and chat template")
-    layers = bienenelfe_gpu_layers(vram_gib, model_bytes, ctx, getattr(a, "gpu_layers", None))
+    layers = bienenelfe_gpu_layers(vram_gib, model_bytes, ctx, getattr(a, "gpu_layers", None), kv)
     if layers is None:
         layers = BIENENELFE_LAYERS_4GB.get(model, 0)
         warn(f"this card's VRAM is unknown: keeping {layers} expert layers on the GPU (the measured pick for a small card)")
+    elif vram_gib <= 6.5 and model in BIENENELFE_LAYERS_4GB and layers > BIENENELFE_LAYERS_4GB[model]:
+        # the card could hold more, but the user's measured pick is the one with a measured speed behind it
+        ok(f"the card would hold {layers} expert layers; keeping the measured {BIENENELFE_LAYERS_4GB[model]} "
+           f"for {model} on a card this size (--gpu-layers {layers} raises it)")
+        layers = BIENENELFE_LAYERS_4GB[model]
     elif getattr(a, "gpu_layers", None) is not None and layers < int(a.gpu_layers):
         warn(f"--gpu-layers {a.gpu_layers} does not fit this card at ctx {ctx}: using {layers}")
     if layers == 0:

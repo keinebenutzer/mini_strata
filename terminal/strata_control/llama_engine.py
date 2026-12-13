@@ -249,6 +249,17 @@ def _wrapper_source() -> Path:
     return Path(__file__).resolve().parent.parent / "tools" / "strata-minicpm5"
 
 
+def wrapper_is_current(folder: Path, shape: str) -> bool:
+    """Whether the pack's protocol wrapper is byte-identical to this checkout's.
+
+    The wrapper is this fork's glue — it is what decides which MoE flags a family gets — and the manifest hashes
+    it, so a pack built before a wrapper fix must be re-staged.  Nothing recompiles: ninja finds the tree unchanged
+    and only the packaging runs again."""
+    packed = folder / shape_engine.exe_name(shape)
+    source = _wrapper_source()
+    return packed.is_file() and source.is_file() and _sha256(packed) == _sha256(source)
+
+
 def manifest_dict(shape: str, build: int, cuda_major: str, files: list, *, archs=ARCHS,
                   build_id: str | None = None, notes: str | None = None) -> dict:
     """The manifest of a locally installed llama.cpp package: unsigned, `local: true`, every file hashed.
@@ -307,9 +318,11 @@ def ensure(shape: str = shape_engine.MINICPM5_SHAPE, *, say=print, cuda_major: s
         # prune(), remove it.  The pinned pack answers; when it is not installed yet, that commit is compiled rather
         # than quietly served by a release that lacks the family's model.
         have = installed_commit(shape, pin, cuda_major=cuda_major)
-        if have and not force:
+        if have and not force and wrapper_is_current(have[2], shape):
             say(f"llama.cpp engine is pinned to commit {pin}: {have[2].name} (a source build; the release path leaves it alone)")
             return have[2]
+        if have:
+            say(f"the pinned pack {have[2].name} carries an older protocol wrapper: re-staging it from this checkout")
         archs = local_archs() or DEFAULT_COMMIT_ARCHS
         say(f"llama.cpp engine is pinned to commit {pin} (LLAMA_PIN): compiling that commit for sm_{' sm_'.join(archs)} instead of fetching a release")
         return ensure_commit(shape, pin, say=say, archs=archs, cuda_major=cuda_major or CUDA_MAJORS[0])
@@ -386,11 +399,13 @@ def ensure_commit(shape: str = shape_engine.MINICPM5_SHAPE, ref: str | None = No
     if not ref:
         raise OSError("no llama.cpp commit to build: pass a ref or set llama_engine.LLAMA_PIN['ref']")
     have = installed_commit(shape, ref, cuda_major=cuda_major)
-    if have and not force:
+    if have and not force and wrapper_is_current(have[2], shape):
         say(f"llama.cpp engine for commit {ref} is installed: {have[2].name}")
         _pin(shape_engine.root(shape), have[2].name)
         _verify(have[2], say)
         return have[2]
+    if have:
+        say(f"the pack of {ref} is installed but carries an older protocol wrapper: re-staging it, nothing recompiles")
     tool = _build_tool()
     if not tool.is_file():
         raise OSError(f"the llama.cpp build tool {tool} is missing in this checkout")

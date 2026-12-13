@@ -28,7 +28,7 @@ class BienenelfeSetup(unittest.TestCase):
         self.assertEqual(setup.BIENENELFE_FILES["Bienenelfe-Mini-Q4_K_M.gguf"][0], 7999028928)
         self.assertEqual(setup.BIENENELFE_FILES["Bienenelfe-Mini-Q6_K.gguf"][0], 10766593728)
         # 50 layers x 2 KV heads x 128 dims x 2 (K+V) x 2 bytes
-        self.assertEqual(fam["kv_bytes_per_token"], 51200)
+        self.assertEqual(fam["kv_bytes_per_token"], 10 * 2 * 128 * 2 * 1.125)   # only the 10 full layers grow
 
     def test_revision_pinned(self):
         self.assertIn("Aleph-Alpha/Bienenelfe-Mini-GGUF", setup.HF_REVISIONS)
@@ -42,28 +42,48 @@ class BienenelfeSetup(unittest.TestCase):
         self.assertIn("ensure_commit", src)
         self.assertNotIn("llama_engine.ensure(", src)
 
+    def test_kv_follows_the_sliding_window(self):
+        # 40 of the 50 layers stop growing at 513 tokens; only the 10 full-attention layers pay for the context.
+        # Measured on the GGUF: sliding_window 513, pattern with 40 True and 10 False.
+        self.assertEqual(setup.BIENENELFE_SWA_LAYERS + setup.BIENENELFE_FULL_LAYERS, setup.BIENENELFE_LAYERS_TOTAL)
+        self.assertEqual(setup.BIENENELFE_WINDOW, 513)
+        MiB = 1024 ** 2
+        self.assertAlmostEqual(setup.bienenelfe_kv_bytes(32768) / MiB, 191, delta=2)
+        self.assertAlmostEqual(setup.bienenelfe_kv_bytes(65536) / MiB, 371, delta=2)
+        # doubling the context costs ~180 MiB, not another copy: that is what makes 64k affordable on 4 GB
+        self.assertLess(setup.bienenelfe_kv_bytes(65536) - setup.bienenelfe_kv_bytes(32768), 200 * MiB)
+        self.assertLess(setup.bienenelfe_kv_bytes(65536), 2 * setup.bienenelfe_kv_bytes(32768))
+        self.assertLess(setup.bienenelfe_kv_bytes(65536, "q4_0"), setup.bienenelfe_kv_bytes(65536, "q8_0"))
+
     def test_context_band(self):
-        self.assertEqual(setup.BIENENELFE_DEFAULT_CONTEXT, 65536)      # the mini_strata 64k standard
-        self.assertEqual(setup.BIENENELFE_CONTEXT_4GB, 32768)          # the measured klapp band
-        self.assertEqual(setup.bienenelfe_ctx_cap(4.0), 32768)
+        # the user's rule is never below 64k, and the sliding window makes it fit the 4 GB card: no cap
+        self.assertEqual(setup.BIENENELFE_DEFAULT_CONTEXT, 65536)
+        self.assertEqual(setup.bienenelfe_ctx_cap(4.0), 65536)
         self.assertEqual(setup.bienenelfe_ctx_cap(16.0), 65536)
         self.assertIsNone(setup.bienenelfe_ctx_cap(0.0))
 
     def test_gpu_layer_calibration(self):
         q4 = setup.BIENENELFE_FILES["Bienenelfe-Mini-Q4_K_M.gguf"][0]
         q6 = setup.BIENENELFE_FILES["Bienenelfe-Mini-Q6_K.gguf"][0]
-        # the two measured klapp anchors of 13.12.2026 (RTX A2000 4 GB, ctx 32768, q8_0 KV)
-        self.assertEqual(setup.bienenelfe_gpu_layers(4.0, q4, 32768), 19)
-        self.assertEqual(setup.bienenelfe_gpu_layers(4.0, q6, 32768), 14)
+        # the geometry-derived fit on the RTX A2000 4 GB at the 64k standard: Q6_K lands exactly on the
+        # measured 14 layers, Q4_K_M one above its measured 19 (the installer keeps the measured pick)
+        self.assertEqual(setup.bienenelfe_gpu_layers(4.0, q6, 65536), 14)
+        self.assertEqual(setup.bienenelfe_gpu_layers(4.0, q4, 65536), 20)
+        # the measured VRAM of the running Q6_K server (3707 MiB) is what the buffer term is backed out of
+        self.assertAlmostEqual(setup.BIENENELFE_BUFFER_BYTES / 1024 ** 2, 280, delta=1)
         # a 16 GB card carries every expert layer
         self.assertEqual(setup.bienenelfe_gpu_layers(16.0, q4, 65536), setup.BIENENELFE_LAYERS_TOTAL)
         # --gpu-layers is honoured when it fits and lowered when it does not (never raised)
-        self.assertEqual(setup.bienenelfe_gpu_layers(4.0, q4, 32768, 10), 10)
-        self.assertEqual(setup.bienenelfe_gpu_layers(4.0, q4, 32768, 50), 19)
+        self.assertEqual(setup.bienenelfe_gpu_layers(4.0, q4, 65536, 10), 10)
+        self.assertEqual(setup.bienenelfe_gpu_layers(4.0, q4, 65536, 50), 20)
         # unknown card -> no calibration
-        self.assertIsNone(setup.bienenelfe_gpu_layers(0.0, q4, 32768))
-        # a longer context costs layers on the same card
-        self.assertLess(setup.bienenelfe_gpu_layers(4.0, q4, 65536), 19)
+        self.assertIsNone(setup.bienenelfe_gpu_layers(0.0, q4, 65536))
+        # a longer context costs layers on the same card, a cheaper KV buys them back
+        self.assertLessEqual(setup.bienenelfe_gpu_layers(4.0, q6, 131072), 14)
+        self.assertGreaterEqual(setup.bienenelfe_gpu_layers(4.0, q6, 65536, kv="q4_0"), 14)
+        # the installer keeps the user's measured pick on a small card instead of the bare fit
+        import inspect
+        self.assertIn("BIENENELFE_LAYERS_4GB[model]", inspect.getsource(setup.install_bienenelfe))
 
     def test_config_shape(self):
         # serve warns about --reasoning-effort inside args and strips draft flags when drafting is "off"
