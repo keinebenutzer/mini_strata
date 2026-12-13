@@ -15798,7 +15798,9 @@ def main() -> int:
 
     # ---- 0. already installed: just start it
     if a.update:                                       # #475: START-HERE.bat --update / ./setup.sh --update - never starts the model
-        return update_install(have, a)
+        rc = update_install(have, a)
+        if not a.setup:                                # --update --setup: the update ran above; fall through so the wizard re-selects
+            return rc
     explicit = a.setup or a.model or a.family or a.check or a.no_start
     adopted = None                                     # #629: the earlier install this copy is set up like
     if not have and not explicit:                      # a new copy of Strata (an update unzipped elsewhere): set it
