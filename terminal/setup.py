@@ -9927,17 +9927,22 @@ def use_cuda12(cards, cfg_path: Path, cfg: dict, yes: bool) -> dict:
 
 
 def write_run_script(model, cfg_path, port, open_browser=True):
-    """run-<model>.bat / .sh: the server with this config; `open_browser` False (#609: --no-browser) leaves --open out."""
+    """run-<model>.bat / .sh: the server with this config; `open_browser` False (#609: --no-browser) leaves --open out.
+    A script that already exists is never overwritten - it may be adapted; the new one gets a running number
+    behind the name (run-<model>-2.sh, run-<model>-3.sh, ...)."""
     serve = [sys.executable, str(ROOT / "serve" / "server.py"), "--engine", "strata", "--config", str(cfg_path),
              "--port", str(port)] + (["--open"] if open_browser else [])
     home().mkdir(parents=True, exist_ok=True)           # #7012: the Terminal's install folder may not exist yet
+    base = home() / (f"run-{model.lower()}.bat" if WIN else f"run-{model.lower()}.sh")
+    script, n = base, 2
+    while script.exists():                             # keep what is there: a running number behind the name
+        script = base.with_name(f"{base.stem}-{n}{base.suffix}")
+        n += 1
     if WIN:
-        script = home() / f"run-{model.lower()}.bat"
         script.write_bytes(("@echo off\r\ntitle Strata " + model + "\r\ncd /d \"" + str(ROOT) + "\"\r\n" +
                             " ".join(f'"{x}"' for x in serve) + "\r\nif errorlevel 1 pause\r\n").encode("utf-8"))
         # bytes, not text: the \r\n is written here, and text mode on Windows would turn each one into \r\r\n (#1939)
     else:
-        script = home() / f"run-{model.lower()}.sh"
         script.write_text("#!/bin/sh\ncd \"" + str(ROOT) + "\"\nexec " + " ".join(f'"{x}"' for x in serve) + "\n",
                           encoding="utf-8")
         script.chmod(0o755)
