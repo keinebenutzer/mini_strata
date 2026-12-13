@@ -13125,6 +13125,10 @@ def install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adop
     if multi or (getattr(a, "parallel", None) or 1) != 1 or (getattr(a, "replicas", None) or 1) != 1:
         fail("Bienenelfe currently runs on one GPU with one inference slot", "choose one GPU with --gpu N")
     names = ["Q4_K_M", "Q6_K"]
+    for i, m in enumerate(names, 1):                    # show what each size is: ask() only offers 1/2, so without this the person cannot see Q6_K
+        d = fam["models"][m]
+        gb = fam["sha256"][fam["file"].format(q=m)][0] / 1e9
+        say(f"  {i}) {m} {d['about']}; download ~{gb:.1f} GB, needs ~{d['ram_gb']} GB of RAM")
     model = a.model or names[int(ask("Which size?", [str(i) for i in range(1, len(names) + 1)], "1", a.yes)) - 1]
     if model not in fam["models"]:
         fail(f"{fam['title']} has no {model} model file", "choose: " + ", ".join(fam["models"]))
