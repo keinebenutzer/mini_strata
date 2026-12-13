@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -187,6 +188,73 @@ class PinnedLane(unittest.TestCase):
         (folder / se.exe_name(se.MINICPM5_SHAPE)).write_text("# older\n", encoding="utf-8")
         self.assertFalse(le.wrapper_is_current(folder, se.MINICPM5_SHAPE))
         self.assertFalse(le.wrapper_is_current(Path(self.tmp.name) / "missing", se.MINICPM5_SHAPE))
+
+
+class RefResolution(unittest.TestCase):
+    """What the one argument of build_commit may name (13.12.2026): a llama.cpp build NUMBER, a pull request,
+    or any ordinary SHA/tag/branch.  A PR head lives under refs/pull/<n>/head, which an ordinary clone never
+    fetches, so the tool has to fetch it by name - and a number has to be walked on master, because only release
+    points carry a b<n> tag."""
+
+    def setUp(self):
+        from tools import llama_commit_build as lcb
+        self.lcb = lcb
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                        GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+
+        def g(*args, cwd=None):
+            return subprocess.run(["git", *args], cwd=str(cwd or root), env=self.env,
+                                  capture_output=True, text=True, errors="replace")
+
+        self.g = g
+        origin = root / "origin.git"
+        g("init", "-q", "--bare", "-b", "master", str(origin))
+        work = root / "work"
+        g("init", "-q", "-b", "master", str(work))
+        g("remote", "add", "origin", str(origin), cwd=work)
+        self.shas = []
+        for i in range(5):
+            (work / f"f{i}").write_text(str(i), encoding="utf-8")
+            g("add", "-A", cwd=work)
+            g("commit", "-qm", f"c{i}", cwd=work)
+            self.shas.append(g("rev-parse", "HEAD", cwd=work).stdout.strip())
+        g("push", "-q", "origin", "master", cwd=work)
+        # a pull request head, the way GitHub serves one
+        (work / "pr").write_text("pr", encoding="utf-8")
+        g("add", "-A", cwd=work)
+        g("commit", "-qm", "the pr head", cwd=work)
+        self.pr_sha = g("rev-parse", "HEAD", cwd=work).stdout.strip()
+        g("push", "-q", "origin", f"HEAD:refs/pull/9/head", cwd=work)
+        self.src = root / "src"
+        g("clone", "-q", str(origin), str(self.src))
+        self.silent = lambda _m: None
+
+    def test_a_bare_number_is_the_master_commit_with_that_count(self):
+        sha = self.lcb.commit_by_number(self.src, 3, self.silent)
+        self.assertEqual(self.shas[2], sha, "build 3 must be the third commit of master")
+        self.assertEqual("3", self.g("rev-list", "--count", sha, cwd=self.src).stdout.strip())
+
+    def test_a_release_tag_shortens_the_walk(self):
+        self.g("tag", "b4", self.shas[3], cwd=self.src)
+        self.assertEqual(self.shas[3], self.lcb.commit_by_number(self.src, 4, self.silent))
+
+    def test_a_number_past_the_end_is_refused_not_guessed(self):
+        with self.assertRaises(self.lcb.BuildError):
+            self.lcb.commit_by_number(self.src, 999, self.silent)
+
+    def test_a_pull_request_head_is_fetched_by_name(self):
+        for spelling in ("#9", "pr:9", "pull/9/head"):
+            self.assertEqual(self.pr_sha, self.lcb.resolve_ref(self.src, spelling, self.silent),
+                             f"{spelling} must reach the PR head")
+
+    def test_ordinary_refs_still_work_next_to_the_new_spellings(self):
+        self.assertEqual(self.shas[4], self.lcb.resolve_ref(self.src, "master", self.silent))
+        self.assertEqual(self.shas[1], self.lcb.resolve_ref(self.src, self.shas[1], self.silent))
+        with self.assertRaises(self.lcb.BuildError):
+            self.lcb.resolve_ref(self.src, "no-such-branch-anywhere", self.silent)
 
 
 if __name__ == "__main__":

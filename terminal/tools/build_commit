@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
+"""build_commit: one argument, one llama.cpp build.
+
+    ./terminal/tools/build_commit 13300          # the master commit whose llama.cpp build number is 13300
+    ./terminal/tools/build_commit '#32891'       # the head of pull request 32891 (an unmerged model)
+    ./terminal/tools/build_commit 6790357        # a commit SHA
+    ./terminal/tools/build_commit b13235         # a release tag
+    ./terminal/tools/build_commit master         # a branch
+
+Everything else is the default for this machine: the CUDA toolkit on PATH (or CUDA_HOME/CUDACXX), the archs of the
+cards that nvidia-smi reports, the component folder of the llama.cpp shape, and the pin that makes the family use it.
+Pass through any further argument of llama_commit_build.py after the ref:
+
+    ./terminal/tools/build_commit '#32891' --archs 86 --jobs 8 --pack ~/kolibri-1-1.tar.gz
+
+Why the number works: llama.cpp's release number IS its commit count, so 13300 names exactly one commit on master.
+Release points also carry a b<n> tag; the commits between them do not, so the tool walks master when the tag is
+missing.  A pull request is fetched from GitHub's refs/pull/<n>/head, which an ordinary clone never fetches - that
+is how a model that has not landed upstream yet (Bienenelfe-1.1, PR #32891) gets a build of its own.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from llama_commit_build import main  # noqa: E402
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
+        print(__doc__.strip())
+        raise SystemExit(0 if len(sys.argv) > 1 else 2)
+    ref, rest = sys.argv[1], sys.argv[2:]
+    raise SystemExit(main(["--ref", ref, *rest]))

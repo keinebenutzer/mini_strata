@@ -99,13 +99,58 @@ def source_tree(work: Path, source_dir: Path | None, ref: str, say) -> Path:
     return src
 
 
+#: What --ref/build_commit accepts beyond a SHA, tag or branch: a bare llama.cpp build number (13235), or a pull
+#: request written as #32891, pr:32891 or pull/32891/head.  GitHub serves PR heads under refs/pull/<n>/head, which
+#: an ordinary clone does not fetch - so the tool fetches it by name and keeps it in the cache.
+NUMBER_RE = re.compile(r"^\d{3,6}$")
+PR_RE = re.compile(r"^(?:#|pr[:/]?|pull/)(\d+)(?:/head)?$")
+
+
+def commit_by_number(src: Path, n: int, say) -> str:
+    """The master commit whose commit count is exactly `n` - what a llama.cpp release number names.
+
+    Release points carry a `b<n>` tag, but the commits between them do not (measured 13.12.2026: b13235 exists,
+    b13234 does not), so the tag is tried first and the walk of master is the general answer."""
+    tag = f"b{n}"
+    proc = subprocess.run(["git", "rev-parse", "--verify", f"{tag}^{{commit}}"], cwd=str(src),
+                          capture_output=True, text=True, errors="replace")
+    if proc.returncode == 0:
+        return proc.stdout.strip()
+    say(f"{tag} is no tag (only release points are tagged): walking master for commit #{n}")
+    out = git(src, "rev-list", "--reverse", "origin/master", echo=False).split()
+    if n > len(out):
+        raise BuildError(f"master has {len(out)} commits, so there is no build {n} to build")
+    return out[n - 1]
+
+
+def fetch_pull(src: Path, n: int, say) -> str:
+    """The head commit of pull request `n`, fetched from GitHub's refs/pull/<n>/head and kept in the cache."""
+    remote_ref = f"refs/pull/{n}/head"
+    local_ref = f"refs/remotes/origin/pr-{n}"
+    say(f"fetching pull request #{n}: git fetch origin {remote_ref}:{local_ref}")
+    git(src, "fetch", "--force", "origin", f"{remote_ref}:{local_ref}", say=say, echo=False)
+    sha = git(src, "rev-parse", "--verify", f"{local_ref}^{{commit}}", echo=False).strip()
+    if not sha:
+        raise BuildError(f"pull request #{n} has no head on {URL} (git fetch origin {remote_ref})")
+    return sha
+
+
 def resolve_ref(src: Path, ref: str, say) -> str:
-    """The full commit SHA of --ref (a SHA, a tag, a branch, or anything `git rev-parse` takes).
-    A ref that is not in the cache yet is fetched from origin by name before it is refused."""
+    """The full commit SHA of --ref: a SHA, a tag, a branch, a bare build number (13235), or a pull request
+    (#32891 / pr:32891 / pull/32891/head).  A ref that is not in the cache yet is fetched from origin by name
+    before it is refused."""
     def probe() -> str | None:
         proc = subprocess.run(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], cwd=str(src),
                               capture_output=True, text=True, errors="replace")
         return proc.stdout.strip() if proc.returncode == 0 else None
+
+    pr = PR_RE.match(ref)
+    if pr:
+        return fetch_pull(src, int(pr.group(1)), say)
+    if NUMBER_RE.match(ref):
+        sha = commit_by_number(src, int(ref), say)
+        say(f"build {ref} is commit {sha[:9]}")
+        return sha
 
     sha = probe()
     if sha is None:
@@ -155,15 +200,16 @@ def cuda_lib_dir(build: Path, explicit: str | None, say) -> Path:
                      "pass --cuda-lib-dir")
 
 
-def build_tree(src: Path, build: Path, archs: list[str], say) -> None:
-    """cmake + ninja for the CUDA back end, only the `llama-server` target (that is what the component runs)."""
+def build_tree(src: Path, build: Path, archs: list[str], say, jobs: int | None = None) -> None:
+    """cmake + ninja for the CUDA back end, only the `llama-server` target (that is what the component runs).
+    `jobs` defaults to every core; pass fewer on a machine that is serving a model while this compiles."""
     build.mkdir(parents=True, exist_ok=True)
     run(["cmake", "-S", str(src), "-B", str(build), "-G", "Ninja",
          "-DCMAKE_BUILD_TYPE=Release",
          "-DGGML_CUDA=ON",
          "-DLLAMA_CURL=OFF",
          "-DCMAKE_CUDA_ARCHITECTURES=" + ";".join(archs)], say=say)
-    jobs = os.cpu_count() or 4
+    jobs = jobs or os.cpu_count() or 4
     say(f"compiling llama-server for sm_{' sm_'.join(archs)} with {jobs} jobs (this takes several minutes)")
     run(["cmake", "--build", str(build), "-j", str(jobs), "--", "llama-server"], say=say, echo=False)
 
@@ -355,6 +401,7 @@ def main(argv=None) -> int:
     ap.add_argument("--pack", default=None, metavar="PATH", help="also write a tar.gz of the component folder for other machines")
     ap.add_argument("--no-pin", action="store_true", help="do not make this pack the shape's chosen engine in state.json")
     ap.add_argument("--force", action="store_true", help="compile again even when the exact pack is installed and valid")
+    ap.add_argument("--jobs", type=int, default=None, help="compile jobs (default: every core; lower it while the machine serves a model)")
     ap.add_argument("--verify-only", action="store_true", help="check the installed pack of this ref and build nothing")
     a = ap.parse_args(argv)
     say = say_default
@@ -406,7 +453,7 @@ def main(argv=None) -> int:
             say(f"--force: building {sha[:9]} again")
 
         build = work / f"build-cuda{a.cuda_major}-{'-'.join(arch_names)}"
-        build_tree(src, build, archs, say)
+        build_tree(src, build, archs, say, jobs=a.jobs)
         cuda_lib = cuda_lib_dir(build, a.cuda_lib_dir, say)
 
         staging = engine_dir / f".{folder.name}.part"
