@@ -10565,7 +10565,12 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     try:
         from serve import gpu_busy
         own = {os.getpid()}
-        proc0 = getattr(svc, "proc", None)
+        try:  # everything this serve started is ours: the engine wrapper and its llama-server child, MCP servers, the vision encoder
+            import psutil
+            own |= {c.pid for c in psutil.Process(os.getpid()).children(recursive=True)}
+        except Exception:
+            pass
+        proc0 = getattr(svc, "proc", None) or getattr(getattr(svc, "engine", None), "proc", None)
         if proc0 is not None:
             own.add(proc0.pid)
             try:  # the engine is a wrapper that spawns llama-server: its whole family must not count as foreign
