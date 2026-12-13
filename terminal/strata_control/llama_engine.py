@@ -53,7 +53,10 @@ ARCHS = ("sm_75", "sm_80", "sm_86", "sm_89", "sm_90")
 #: `prune()` never drops it.  Set "ref" to None to give the lane back to the release path.
 LLAMA_PIN = {
     "ref": "6790357",
-    "reason": "Bienenelfe1 model support (src/models/bienenelfe1.cpp) is in master at this commit; no llama.cpp release has it yet",
+    "reason": "a master commit that carries Bienenelfe1 (src/models/bienenelfe1.cpp, landed at a9760f820 "
+              "'rename Kolibri to Bienenelfe' on 10.12.2026) plus the other post-release model work; no llama.cpp "
+              "release contains it yet.  The pin is a point on master, NOT the commit that introduced the model - "
+              "any commit at or after a9760f820 carries it, and 6790357 is 63 of them later.",
 }
 #: The archs a pinned source build compiles for when this PC's cards cannot be read (nvidia-smi silent).
 DEFAULT_COMMIT_ARCHS = ("86",)
