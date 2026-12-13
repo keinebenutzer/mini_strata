@@ -134,7 +134,8 @@ HF_REVISIONS = {
     "keinebenutzer/MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf": "5e50db3e507e7f5906d036596357a26a56c62184", # 2026-12-06 (the user's Q4_K_M DSpark drafter, the size klapp's line runs)
     "Nanbeige/Nanbeige4.3-3B-GGUF": "fe50591c889c2beeb957f0bc39a9bec23783846f",           # 2026-12-09 (verified via HF API)
     "aj9o9/Nanbeige4.3-3B-Dflash2-GGUF": "7c3a7c7f0b919f0ee104d08f19c7923c6d032e02",           # 2026-12-09 (verified via HF API, was c7c67e...)
-    "ngquocvinh/Nanbeige4.3-3B-GGUF": "d89f90cb776d51fa06e4b56ef2478b3c1f5aa21c"              # 2026-12-10 (community Q3/IQ3 quants; per-file sha256 pins below)
+    "ngquocvinh/Nanbeige4.3-3B-GGUF": "d89f90cb776d51fa06e4b56ef2478b3c1f5aa21c",             # 2026-12-10 (community Q3/IQ3 quants; per-file sha256 pins below)
+    "Aleph-Alpha/Bienenelfe-Mini-GGUF": "f6781ff8130aed18b546452ba1e925618be47099"            # 2026-12-12 (verified via HF API; Q4_K_M / Q6_K, the two the user tested)
 }
 
 
@@ -8427,7 +8428,8 @@ def choices_from_config(cfg_path: Path) -> dict:
     tag = cfg_path.stem[len("strata-"):]
     if custom_models.is_custom_cfg(cfg):               # a custom build is read as the published size it is run as (base_family, base_model), whatever its own tag says
         tag = custom_models.FAMILY_TAGS.get(cfg["base_family"], "") + str(cfg.get("base_model") or "")
-    special_fams = {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **QWEN4_FAMILIES}
+    special_fams = {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES,
+                    **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **QWEN4_FAMILIES}
     own = next((f for f, d in special_fams.items() if tag.startswith(d["tag"])), None)
     if own is not None:                                # Qwen3.6 / Hy4-Flash / Inkling-2-Mini: own sizes; no Flash-Next KV / projection settings
         d = special_fams[own]
@@ -8477,7 +8479,7 @@ def choices_from_config(cfg_path: Path) -> dict:
 
 def calibration_targets(have: list, model: str | None, family: str | None) -> list:
     """#2036: the installed configs `--calibrate --model X` (and/or --family) means; every config with neither."""
-    skip = set(OWN_PATH_FAMILIES) | set(HY4_FAMILIES) | set(INKLING_FAMILIES) | set(LING32_FAMILIES) | set(MINICPM5_FAMILIES) | set(QWEN4_FAMILIES)
+    skip = set(OWN_PATH_FAMILIES) | set(HY4_FAMILIES) | set(INKLING_FAMILIES) | set(LING32_FAMILIES) | set(MINICPM5_FAMILIES) | set(NANBEIGE_FAMILIES) | set(BIENENELFE_FAMILIES) | set(QWEN4_FAMILIES)
     have = [c for c in have if not config_is_custom(c)]      # a custom build is the person's own files: calibration would rewrite the settings of the official size it is run as
     if not (model or family):
         return [c for c in have if choices_from_config(c)["family"] not in skip]
@@ -11732,6 +11734,116 @@ NANBEIGE_FAMILIES = {
 }
 
 
+#: Bienenelfe-Mini (Aleph-Alpha). The architecture is NOT in the Strata engine (no bienenelfe1 kernels), so the
+#: family rides the llama.cpp lane like MiniCPM5 and Nanbeige - but it cannot take the daily release pack:
+#: bienenelfe1 support landed upstream in llama.cpp commit 6790357 (12.12.2026, src/models/bienenelfe1.cpp, the
+#: Kolibri rename a9760f8 / PR #34301), and the newest llama.cpp release at delivery is b13171 (11.12.2026) -
+#: older than that commit. The family therefore asks llama_engine for a source build of the pinned commit
+#: (terminal/tools/llama_commit_build.py builds any ref). That one build carries bienenelfe1, nanbeige AND
+#: minicpm5 support (counted on the reference pack's libllama.so.1: 41 / 42 / 41 arch references), so a single
+#: llama-server binary serves the whole llama.cpp lane.
+BIENENELFE_LLAMA_REF = "6790357"
+BIENENELFE_FILES = {
+    "Bienenelfe-Mini-Q4_K_M.gguf": (7999028928, "3a78395348400a418bcd308401c8092ece5f352810a46087382c6b4057feb25c"),
+    "Bienenelfe-Mini-Q6_K.gguf": (10766593728, "baa00d4a5c69996c809f94d8035f79d62cbc6c41b6f3559e7693c11acee1a022"),
+}
+BIENENELFE_DEFAULT_CONTEXT = 65536              # the mini_strata 64k standard; the 4 GB card is capped to the proven band below
+BIENENELFE_CONTEXT_4GB = 32768                  # the user's klapp run of 13.12.2026 (97 t/s decode, ~3690/4096 MiB)
+BIENENELFE_KV = "q8_0"                          # -ctk/-ctv as measured on the 4 GB card
+BIENENELFE_LAYERS_TOTAL = 50                    # the model's layer count (bienenelfe1.block_count)
+BIENENELFE_EXPERT_FRACTION = 0.93               # the share of the file that is expert weights (384 experts x 50 layers dominate it)
+BIENENELFE_GPU_BASE_BYTES = 700 * 1024 ** 2     # dense weights + KV + buffers with ALL experts on CPU: measured 684 MiB at ctx 8192 (klapp)
+BIENENELFE_KV_BYTES_PER_TOKEN_Q8_0 = 13 * 1024  # calibrated so the two measured klapp anchors land exactly: Q4_K_M -> 19 layers, Q6_K -> 14 layers at ctx 32768 on 4 GB
+BIENENELFE_RESERVE_BYTES = 200 * 1024 ** 2      # what the card keeps free (the klapp run left ~400 MiB at 19 layers)
+BIENENELFE_LAYERS_4GB = {"Q4_K_M": 19, "Q6_K": 14}   # the user's measured picks on the RTX A2000 4 GB (13.12.2026)
+
+BIENENELFE_FAMILIES = {
+    "bienenelfe": {
+        "title": "Bienenelfe-Mini",
+        "by": "Aleph-Alpha; GGUFs on Hugging Face",
+        "arch": "bienenelfe1",
+        "about": "11.9B mixture of experts with 0.65B active (384 experts, top-6 plus one shared, 50 layers, "
+                 "sliding-window attention); runs on llama.cpp only - needs a source build of a pinned commit",
+        "hf": hf("Aleph-Alpha/Bienenelfe-Mini-GGUF"),
+        "file": "Bienenelfe-Mini-{q}.gguf",
+        "tag": "bienenelfe-",
+        "name": "bienenelfe-mini",
+        "license": "Aleph-Alpha's license: https://huggingface.co/Aleph-Alpha/Bienenelfe-Mini",
+        "models": {"Q4_K_M": {"about": "4-bit, the coding choice - 19 expert layers fit a 4 GB card", "ram_gb": 8},
+                   "Q6_K": {"about": "6-bit, the quality pick - 1.35x the experts, so ~14 layers on a 4 GB card", "ram_gb": 12}},
+        "sha256": BIENENELFE_FILES,
+        # 50 layers x 2 KV heads x 128 dims x 2 (K+V) x 2 bytes, before the 513-token sliding window caps most layers
+        "kv_bytes_per_token": BIENENELFE_LAYERS_TOTAL * 2 * 128 * 2 * 2,
+    }
+}
+
+
+def bienenelfe_folder(a) -> Path:
+    """Where the Bienenelfe files live: --gguf-dir (the person's own folder or file), else the family's usual place -
+    Strata-data/models/bienenelfe beside the install (the data folder every other family's models live in)."""
+    if getattr(a, "gguf_dir", None):
+        p = Path(a.gguf_dir)
+        return p.parent if p.is_file() else p
+    if getattr(a, "models_dir", None):
+        return Path(a.models_dir) / "bienenelfe"
+    data, _ = data_folder_for(a)
+    return data / "models" / "bienenelfe"
+
+
+def bienenelfe_have(a, dst: Path) -> bool:
+    if not dst.is_file():
+        return False
+    if done(dst) or bool(getattr(a, "gguf_dir", None)):
+        return True
+    pin = BIENENELFE_FILES.get(dst.name)
+    return bool(pin and dst.stat().st_size == pin[0] and not dst.with_name(dst.name + ".part").exists())
+
+
+def bienenelfe_fetch(a, table: dict, name: str, folder: Path, own: bool) -> Path:
+    """One Bienenelfe file in `folder`, whole and checked: already there, or downloaded from Hugging Face and
+    verified against its pinned size and SHA-256 (BIENENELFE_FILES)."""
+    dst = folder / name
+    if bienenelfe_have(a, dst):
+        ok(f"{name} already downloaded")
+        verify_sha256(dst, *table["sha256"][name], own=own)
+        return dst
+    if own:
+        fail(f"{dst} is missing", f"put {name} in {folder}, or drop --gguf-dir to download it")
+    download(table["hf"] + name, dst, name)
+    verify_sha256(dst, *table["sha256"][name], own=own)
+    return dst
+
+
+def bienenelfe_ctx_cap(vram_gib: float) -> int | None:
+    """The context this card runs Bienenelfe at. The 64k standard stands on every card that has room for it;
+    a card of 6.5 GB or less is capped to the measured band (32768), which is where the user's klapp run of
+    13.12.2026 reached 97 t/s decode at ~3690/4096 MiB. None when the card's VRAM is unknown."""
+    if vram_gib <= 0:
+        return None
+    return BIENENELFE_CONTEXT_4GB if vram_gib <= 6.5 else BIENENELFE_DEFAULT_CONTEXT
+
+
+def bienenelfe_gpu_layers(vram_gib: float, model_bytes: int, ctx: int, asked: int | None = None) -> int | None:
+    """How many of the model's 50 expert layers this card can hold in VRAM at this context; llama.cpp keeps the
+    rest in system RAM and streams them (`--n-cpu-moe = total - this`). None when the VRAM is unknown.
+
+    Calibrated on the two measured klapp anchors of 13.12.2026 (RTX A2000 4 GB, ctx 32768, q8_0 KV):
+    Q4_K_M reaches 19 layers and Q6_K 14 (its experts are 1.35x bigger) - the formula reproduces both.
+    The floor it starts from is the same card at 684 MiB with EVERY expert on CPU (ctx 8192).
+    `asked` (from --gpu-layers) is honoured when it fits, and lowered with a warning when it does not."""
+    if vram_gib <= 0 or model_bytes <= 0:
+        return None
+    per_layer = model_bytes * BIENENELFE_EXPERT_FRACTION / BIENENELFE_LAYERS_TOTAL
+    if per_layer <= 0:
+        return None
+    free = (vram_gib * 1024 ** 3 - BIENENELFE_GPU_BASE_BYTES
+            - ctx * BIENENELFE_KV_BYTES_PER_TOKEN_Q8_0 - BIENENELFE_RESERVE_BYTES)
+    fit = max(0, min(BIENENELFE_LAYERS_TOTAL, int(free // per_layer)))
+    if asked is None:
+        return fit
+    return min(int(asked), fit)
+
+
 def nanbeige_folder(a) -> Path:
     """Where the Nanbeige files live: --gguf-dir (the person's own folder or file), else the family's usual place -
     Strata-data/models/nanbeige beside the install (the data folder every other family's models live in)."""
@@ -12973,6 +13085,112 @@ def install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     ok(f"start script: {script.name}")
     say()
     say("All set.")
+
+def install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
+    """Steps 2-7 for Bienenelfe-Mini GGUF (`model`: Q4_K_M, Q6_K). The architecture is not in the Strata engine,
+    so it rides the llama.cpp lane - but not on the daily release pack: bienenelfe1 support is newer than every
+    llama.cpp release, so the family asks for a source build of the pinned commit (BIENENELFE_LLAMA_REF). The
+    same build serves MiniCPM5 and Nanbeige, which is why all three share one component."""
+    from strata_control import shape_engine, llama_engine
+    fam = BIENENELFE_FAMILIES[family]
+    say(f"  {fam['title']} - {fam['by']}: {fam['about']}")
+    ok(f"model: {fam['title']}")
+    say(f"  Its license: {fam['license']}")
+    if hip:
+        fail(f"{fam['title']} runs on NVIDIA for now", "choose another family for this card")
+    if amd:
+        fail(f"{fam['title']} runs on NVIDIA for now", "choose another family for this card")
+    if multi or (getattr(a, "parallel", None) or 1) != 1 or (getattr(a, "replicas", None) or 1) != 1:
+        fail("Bienenelfe currently runs on one GPU with one inference slot", "choose one GPU with --gpu N")
+    model = a.model or "Q4_K_M"
+    if model not in fam["models"]:
+        fail(f"{fam['title']} has no {model} model file", "choose: " + ", ".join(fam["models"]))
+    ok(f"engine: llama.cpp, source build of commit {BIENENELFE_LLAMA_REF} (no release carries this model yet)")
+    ctx = a.context or BIENENELFE_DEFAULT_CONTEXT
+    if not 1 <= ctx <= 262144:
+        fail("Bienenelfe context must be between 1 and 262144 tokens")
+    kv = getattr(a, "kv", None) or BIENENELFE_KV
+    if kv != BIENENELFE_KV:
+        warn(f"Bienenelfe uses {BIENENELFE_KV} KV; other KV choices are not supported here")
+        kv = BIENENELFE_KV
+    vram_gib = float((gpu or {}).get("vram_gb") or 0.0)
+    cap = bienenelfe_ctx_cap(vram_gib)
+    if cap is not None and cap < ctx:
+        warn(f"this card has {vram_gib:.1f} GB of VRAM: context capped from {ctx} to {cap} tokens "
+             f"(the measured band for Bienenelfe on a card this size)")
+        ctx = cap
+    ok(f"context: {ctx} tokens, KV {kv}")
+    base_tag = run_tag(a, family, fam, model)
+    tag = base_tag
+    folder = bienenelfe_folder(a)
+    own = bool(getattr(a, "gguf_dir", None))
+    gguf_name = fam["file"].format(q=model)
+    model_bytes = fam["sha256"][gguf_name][0]
+    left = 0.0 if bienenelfe_have(a, folder / gguf_name) else model_bytes / 1e9
+    free = free_gb(folder) if folder.exists() or folder.parent.exists() else None
+    if left and free is not None and free < left:
+        fail(f"not enough free disk space in {folder}: need ~{left:.0f} GB, {free:.0f} GB free", "use --models-dir on a bigger drive")
+    if left and free is not None and free < left + 1:
+        warn(f"little free disk space in {folder}: {free:.1f} GB free for about {left:.1f} GB. Setup goes on and should fit")
+    step(3, "Python packages")
+    pip_install(runtime_packages(), "numpy, jinja2, regex, pyyaml, tqdm, requests, cmake, ninja, pillow, psutil, textual (the screens)")
+    SHAPE_ENGINE["shape"], SHAPE_ENGINE["title"] = shape_engine.MINICPM5_SHAPE, fam["title"]   # the llama.cpp component the whole lane shares
+    try:
+        eng = llama_engine.ensure_commit(shape_engine.MINICPM5_SHAPE, BIENENELFE_LLAMA_REF, say=say)
+    except OSError as exc:
+        fail(f"the llama.cpp engine for commit {BIENENELFE_LLAMA_REF} could not be built or installed: {exc}",
+             f"Bienenelfe needs that commit: no llama.cpp release contains it. Check the internet connection and "
+             "the CUDA toolkit (nvcc on PATH or CUDA_HOME set), then run this again - nothing is built twice")
+    lib_dirs = [str(eng)]
+    exe = engine_exe(eng)
+    ok(f"engine: {eng / shape_engine.exe_name(shape_engine.MINICPM5_SHAPE)}")
+    step(5, f"downloading {fam['title']} {model}")
+    folder.mkdir(parents=True, exist_ok=True)
+    gguf = bienenelfe_fetch(a, fam, gguf_name, folder, own).resolve()
+    ok(f"model file: {gguf}")
+    from gguf_reader import GGUFFile
+    md = GGUFFile(gguf).metadata
+    if md.get("general.architecture") != fam["arch"] or not md.get("tokenizer.chat_template"):
+        fail(f"expected a Bienenelfe GGUF of architecture {fam['arch']} with its original tokenizer and chat template")
+    layers = bienenelfe_gpu_layers(vram_gib, model_bytes, ctx, getattr(a, "gpu_layers", None))
+    if layers is None:
+        layers = BIENENELFE_LAYERS_4GB.get(model, 0)
+        warn(f"this card's VRAM is unknown: keeping {layers} expert layers on the GPU (the measured pick for a small card)")
+    elif getattr(a, "gpu_layers", None) is not None and layers < int(a.gpu_layers):
+        warn(f"--gpu-layers {a.gpu_layers} does not fit this card at ctx {ctx}: using {layers}")
+    if layers == 0:
+        warn("no expert layer fits this card's VRAM: every expert streams from system RAM, which is much slower "
+             f"- a smaller quant or a shorter context raises the count")
+    ok(f"expert layers on the GPU: {layers} of {BIENENELFE_LAYERS_TOTAL}")
+    step(6, "preparing the model for Strata")
+    data, _ = data_folder_for(a)
+    pack = data / "packs" / tag.lower()
+    run([sys.executable, str(ROOT / "tools" / "strata_tokenizer.py"), "--gguf", str(gguf), "--out", str(pack)], env=dict(os.environ))
+    ok(f"tokenizer: {pack / 'tokenizer'}")
+    step(7, "writing the start script")
+    # the measured klapp recipe of 13.12.2026 (RTX A2000 4 GB): -ngl 99 with the expert layers llama.cpp may keep
+    # in VRAM, the rest streamed from RAM; q8_0 KV, flash attention, and the small batch that keeps the
+    # prompt buffer inside a 4 GB card. DRY is a server-side knob (not a request parameter), so it belongs here.
+    args = ["--model", str(gguf), "--max-context", str(ctx),
+            "-ngl", "99", "--n-cpu-moe", str(BIENENELFE_LAYERS_TOTAL - layers), "--load-mode", "none",
+            "-ctk", kv, "-ctv", kv, "-fa", "on", "-b", "512", "-ub", "512", "-np", "1",
+            "--dry-multiplier", "0.8", "--dry-base", "1.75", "--dry-allowed-length", "2", "--dry-penalty-last-n", "1024"]
+    cfg = {"exe": exe, "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
+           "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"], "backend": "cuda",
+           "gpu": gpu["index"], "gpus_asked": True, "parallel": 1,
+           "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port,
+           "drafting": "manual", "reasoning_effort": "low", "reasoning_budget_tokens": 512}
+    if a.host:
+        cfg["host"] = a.host
+    if a.api_key:
+        cfg["api_key"] = a.api_key
+    cfg_path = home() / f"strata-{tag.lower()}.json"
+    write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, after_carry=None)
+    script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
+    ok(f"start script: {script.name}")
+    say()
+    say("All set.")
+
 
 def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *, model, ctx, tag, folder, own, backend, vram_gib, ram_gib, unified, vision, mtp_mode, effort, loop_on, ple_asked, kv=None, drafter="off"):
     """Steps 2-7 for a GGUF build of Qwen4-35B-A3B (`model`: UD-Q4_K_XL, UD-IQ4_XS or UD-IQ3_XXS, Unsloth's quants, community-supported), run by the same engine of the shape q4_lite: the two shards (shard 2 holds
@@ -15200,14 +15418,14 @@ def main() -> int:
     _ink_ask = _ink_ask or _q4_ask                    # Qwen4-35B-A3B goes on below like Inkling-2-Mini (its own Mac path, mac_qwen4_setup)
     if sys.platform == "darwin" and not CONTROL and not _hy4_ask and not _ink_ask and not _ling_ask:       # a Mac: metal/setup_mac.py (the Metal engine); the app (Control mode), Hy4-Flash and Inkling-2-Mini go on below.
         return mac_setup(sys.argv[1:])                 # (after the retired names above, so a Mac gets the same sentence and exit 2, M1 11-16)
-    if (_peek("--family") and _peek("--family") not in {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **QWEN4_FAMILIES}) \
+    if (_peek("--family") and _peek("--family") not in {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **QWEN4_FAMILIES}) \
             or (_peek("--model") and not _peek("--family") and model_alias(_peek("--model")) not in MODELS
-                and not any(model_alias(_peek("--model")) in sizes_of_family(f) for f in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **QWEN4_FAMILIES}.values())):
+                and not any(model_alias(_peek("--model")) in sizes_of_family(f) for f in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **QWEN4_FAMILIES}.values())):
         feed_models_setup(_peek("--feed"))             # a name the built-in tables do not know may be a model of the signed feed
         if _peek("--family") in FEED_UNAVAILABLE:
             fail(f"{FEED_UNAVAILABLE[_peek('--family')]['title']} is {FEED_UNAVAILABLE[_peek('--family')]['reason']}")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--family", choices=list(FAMILIES) + list(PREVIEW_FAMILIES) + list(HY4_FAMILIES) + list(INKLING_FAMILIES) + list(LING32_FAMILIES) + list(MINICPM5_FAMILIES) + list(NANBEIGE_FAMILIES) + list(QWEN4_FAMILIES),
+    ap.add_argument("--family", choices=list(FAMILIES) + list(PREVIEW_FAMILIES) + list(HY4_FAMILIES) + list(INKLING_FAMILIES) + list(LING32_FAMILIES) + list(MINICPM5_FAMILIES) + list(NANBEIGE_FAMILIES) + list(BIENENELFE_FAMILIES) + list(QWEN4_FAMILIES),
                     help="qwen = Qwen3.8-Flash-Next, swift = Swift 1.5, qwen36 = Qwen3.6-35B-A3B (pictures with --vision, "
                          "several requests at once with --parallel; docs/QWEN36.md), ornith = Ornith-1.5-35B-A3B (the same engine path; Q4_K_M / Q5_K_M / Q6_K / Q8_0), hy4-flash = Tencent Hy4-Flash (SQ-64 / SQ-96 / SQ-128), "
                          "inkling-2-mini = Thinking Machines Inkling-2-Mini (SQ-20 / SQ-15 / SQ-10 / GSQ-RCO-IQ3_S / UD-Q4_K_XL), "
@@ -15218,8 +15436,14 @@ def main() -> int:
                                                                        *(m for f in INKLING_FAMILIES.values() for m in sizes_of_family(f)),
                                                                        *(m for f in LING32_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in MINICPM5_FAMILIES.values() for m in f["models"]),
+                                                                       *(m for f in NANBEIGE_FAMILIES.values() for m in f["models"]),
+                                                                       *(m for f in BIENENELFE_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in QWEN4_FAMILIES.values() for m in f["models"])])))
     ap.add_argument("--context", type=int)
+    ap.add_argument("--gpu-layers", type=int,
+                    help="Bienenelfe-Mini only: how many of the model's 50 expert layers llama.cpp may keep in VRAM "
+                         "(the rest stream from system RAM). Setup picks the largest number the card fits at the chosen "
+                         "context; a value above that is lowered with a warning, never silently raised")
     ap.add_argument("--rope-scaling", choices=["none", "linear", "yarn"],
                     help="the RoPE extension for a context past the model's trained 262144: linear (position "
                          "interpolation) or yarn - llama.cpp's types. Omitted with a scaled context, the setup "
@@ -15443,8 +15667,8 @@ def main() -> int:
     if getattr(a, "dsv41_package", None):              # DeepSeek's engine package: no longer offered (strata_control/retired.py)
         say("  " + retired.NOT_OFFERED)
         return 2
-    if a.model and a.model not in MODELS and a.family not in PREVIEW_FAMILIES and a.family not in HY4_FAMILIES and a.family not in INKLING_FAMILIES and a.family not in LING32_FAMILIES and a.family not in MINICPM5_FAMILIES and a.family not in NANBEIGE_FAMILIES and a.family not in QWEN4_FAMILIES:
-        ap.error(f"--model {a.model} is a size of " + ", ".join(f"--family {f}" for f, d in {**PREVIEW_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **QWEN4_FAMILIES}.items()
+    if a.model and a.model not in MODELS and a.family not in PREVIEW_FAMILIES and a.family not in HY4_FAMILIES and a.family not in INKLING_FAMILIES and a.family not in LING32_FAMILIES and a.family not in MINICPM5_FAMILIES and a.family not in NANBEIGE_FAMILIES and a.family not in BIENENELFE_FAMILIES and a.family not in QWEN4_FAMILIES:
+        ap.error(f"--model {a.model} is a size of " + ", ".join(f"--family {f}" for f, d in {**PREVIEW_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **QWEN4_FAMILIES}.items()
                                                               if a.model in sizes_of_family(d)))
     if a.set_source:                                   # the Download source setting: kept beside settings.json (source_home(), tools/download_source.py); nothing is downloaded
         path = download_source.save(source_home(), a.set_source)
@@ -15513,7 +15737,8 @@ def main() -> int:
             a.gpus = ",".join(str(i) for i in order)
         else:
             a.gpu = order[0]
-    _fams = {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **QWEN4_FAMILIES}
+    _fams = {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES,
+             **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **QWEN4_FAMILIES}
     say("Strata - " + (_fams[a.family]["title"] if a.family in _fams else "Qwen3.8-Flash-Next")
         + " on a normal PC (a GPU + system RAM + CPU)")
     have = installed_configs()
@@ -15589,9 +15814,9 @@ def main() -> int:
         targets = calibration_targets(have, a.model, a.family)
         if not targets:                                # #2036: --model names a model that is not installed
             names = ", ".join(sorted({choices_from_config(c)["model"] or c.stem for c in have}))
-            own_fams = set(OWN_PATH_FAMILIES) | set(HY4_FAMILIES) | set(INKLING_FAMILIES) | set(LING32_FAMILIES) | set(MINICPM5_FAMILIES) | set(NANBEIGE_FAMILIES)
+            own_fams = set(OWN_PATH_FAMILIES) | set(HY4_FAMILIES) | set(INKLING_FAMILIES) | set(LING32_FAMILIES) | set(MINICPM5_FAMILIES) | set(NANBEIGE_FAMILIES) | set(BIENENELFE_FAMILIES)
             installed_own = sorted({choices_from_config(c)["family"] for c in have} & own_fams)
-            own_models = {m for f in own_fams for m in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES}[f].get("models", {})}
+            own_models = {m for f in own_fams for m in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES}[f].get("models", {})}
             asked_own = a.family in own_fams or str(a.model or "").upper() in own_models
             if installed_own and (asked_own or not (a.model or a.family)):   # fork (mini_strata): qwen36/Inkling ARE installed — calibration just does not apply to their engine path
                 fail(f"--calibrate: {' or '.join(installed_own)} runs on its own engine path: --calibrate tunes the Flash-Next engine settings and has nothing to measure here",
@@ -15879,14 +16104,14 @@ def main() -> int:
     # The Flash-Next families (qwen, swift, coder, unsloth, gyro, nvfp4), Ornith, Hy4-Flash, Inkling-2-Mini and
     # Ling-3.2 are off the menu; --family still installs any of them.  Qwen4 is runnable now: our own Qwen4-MINI IQ2_XXS build (4 GB cards, klapp 2026-12-09) installs from Hugging Face with its Loop adapter.
     fams = []
-    rest = [f for f in OWN_PATH_FAMILIES if f == "qwen36"] + [*MINICPM5_FAMILIES, *NANBEIGE_FAMILIES, *QWEN4_FAMILIES]   # fork: qwen36 only, no ornith
+    rest = [f for f in OWN_PATH_FAMILIES if f == "qwen36"] + [*MINICPM5_FAMILIES, *NANBEIGE_FAMILIES, *BIENENELFE_FAMILIES, *QWEN4_FAMILIES]   # fork: qwen36 only, no ornith
     if a.family:
         family = a.family
     else:
         cyan, reset = menu_colour("36")
         rec_fam = "qwen36" if "qwen36" in rest else rest[0]      # fork: the own-path 2-bit model is the recommendation
         for i, f in enumerate(rest, 1):
-            d = {**OWN_PATH_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **QWEN4_FAMILIES}[f]
+            d = {**OWN_PATH_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **QWEN4_FAMILIES}[f]
             note = ""                                          # fork (09.12.2026): Qwen4 is runnable (our Qwen4-MINI build): the old "[not implemented yet]" note is gone
             say(f"  {i}) {cyan}{d['title']:20s}{reset} {d['by']} - {d['about']}{note}"
                 + ("   (recommended for this PC)" if f == rec_fam else ""))
@@ -15904,6 +16129,8 @@ def main() -> int:
         return install_minicpm5(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in NANBEIGE_FAMILIES:                    # Nanbeige: llama.cpp engine, its own steps 2-7
         return install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
+    if family in BIENENELFE_FAMILIES:                  # Bienenelfe-Mini: llama.cpp engine of a PINNED commit (no release carries it), its own steps 2-7
+        return install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in QWEN4_FAMILIES:                       # Qwen4-35B-A3B: the engine of the shape q4_lite (strata-q4-lite), the build by the PC, its own steps 2-7
         return install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     fam = FAMILIES[family]

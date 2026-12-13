@@ -1,0 +1,119 @@
+"""Bienenelfe-Mini setup contract: family table, pinned files, the pinned llama.cpp commit, the folder helpers
+and the VRAM calibration of the expert layers. The calibration is pinned to the two measured klapp runs of
+13.12.2026 (Q4_K_M 19 layers, Q6_K 14 layers at ctx 32768 on the RTX A2000 4 GB) - a test that pins the old
+number would block a recalibration, so update both together."""
+from __future__ import annotations
+
+import argparse
+import sys
+import tempfile
+from pathlib import Path
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import setup
+
+
+class BienenelfeSetup(unittest.TestCase):
+    def test_family_table(self):
+        fam = setup.BIENENELFE_FAMILIES["bienenelfe"]
+        self.assertEqual(fam["arch"], "bienenelfe1")
+        self.assertEqual(fam["file"], "Bienenelfe-Mini-{q}.gguf")
+        self.assertEqual(set(fam["models"]), {"Q4_K_M", "Q6_K"})     # the two quants the user tested
+        self.assertEqual(set(fam["sha256"]),
+                         {"Bienenelfe-Mini-Q4_K_M.gguf", "Bienenelfe-Mini-Q6_K.gguf"})
+        # the size/sha pins must agree between the family table and the module-level dict
+        for name, (size, sha) in fam["sha256"].items():
+            self.assertEqual(setup.BIENENELFE_FILES[name], (size, sha), name)
+        self.assertEqual(setup.BIENENELFE_FILES["Bienenelfe-Mini-Q4_K_M.gguf"][0], 7999028928)
+        self.assertEqual(setup.BIENENELFE_FILES["Bienenelfe-Mini-Q6_K.gguf"][0], 10766593728)
+        # 50 layers x 2 KV heads x 128 dims x 2 (K+V) x 2 bytes
+        self.assertEqual(fam["kv_bytes_per_token"], 51200)
+
+    def test_revision_pinned(self):
+        self.assertIn("Aleph-Alpha/Bienenelfe-Mini-GGUF", setup.HF_REVISIONS)
+
+    def test_llama_commit_pinned_and_newer_than_every_release(self):
+        # the whole reason this family needs a source build: the commit that carries bienenelfe1 support
+        self.assertEqual(setup.BIENENELFE_LLAMA_REF, "6790357")
+        # the family must ask for the pinned commit, never for the daily release pack
+        import inspect
+        src = inspect.getsource(setup.install_bienenelfe)
+        self.assertIn("ensure_commit", src)
+        self.assertNotIn("llama_engine.ensure(", src)
+
+    def test_context_band(self):
+        self.assertEqual(setup.BIENENELFE_DEFAULT_CONTEXT, 65536)      # the mini_strata 64k standard
+        self.assertEqual(setup.BIENENELFE_CONTEXT_4GB, 32768)          # the measured klapp band
+        self.assertEqual(setup.bienenelfe_ctx_cap(4.0), 32768)
+        self.assertEqual(setup.bienenelfe_ctx_cap(16.0), 65536)
+        self.assertIsNone(setup.bienenelfe_ctx_cap(0.0))
+
+    def test_gpu_layer_calibration(self):
+        q4 = setup.BIENENELFE_FILES["Bienenelfe-Mini-Q4_K_M.gguf"][0]
+        q6 = setup.BIENENELFE_FILES["Bienenelfe-Mini-Q6_K.gguf"][0]
+        # the two measured klapp anchors of 13.12.2026 (RTX A2000 4 GB, ctx 32768, q8_0 KV)
+        self.assertEqual(setup.bienenelfe_gpu_layers(4.0, q4, 32768), 19)
+        self.assertEqual(setup.bienenelfe_gpu_layers(4.0, q6, 32768), 14)
+        # a 16 GB card carries every expert layer
+        self.assertEqual(setup.bienenelfe_gpu_layers(16.0, q4, 65536), setup.BIENENELFE_LAYERS_TOTAL)
+        # --gpu-layers is honoured when it fits and lowered when it does not (never raised)
+        self.assertEqual(setup.bienenelfe_gpu_layers(4.0, q4, 32768, 10), 10)
+        self.assertEqual(setup.bienenelfe_gpu_layers(4.0, q4, 32768, 50), 19)
+        # unknown card -> no calibration
+        self.assertIsNone(setup.bienenelfe_gpu_layers(0.0, q4, 32768))
+        # a longer context costs layers on the same card
+        self.assertLess(setup.bienenelfe_gpu_layers(4.0, q4, 65536), 19)
+
+    def test_config_shape(self):
+        # serve warns about --reasoning-effort inside args and strips draft flags when drafting is "off"
+        # (the nanbeige lesson of 12.12.2026): reasoning goes in as config keys, drafting stays manual.
+        import inspect
+        src = inspect.getsource(setup.install_bienenelfe)
+        self.assertNotIn("--reasoning-effort", src)
+        self.assertNotIn("--reasoning-budget", src)
+        self.assertIn('"drafting": "manual"', src)
+        self.assertIn('"reasoning_effort": "low"', src)
+        self.assertIn('"reasoning_budget_tokens": 512', src)
+        # the measured recipe: expert layers in VRAM by --n-cpu-moe, streamed load, q8_0 KV, small batch
+        self.assertIn('"--n-cpu-moe"', src)
+        self.assertIn('"--load-mode", "none"', src)
+        self.assertIn('"-b", "512"', src)
+
+    def test_folder_and_have(self):
+        a = argparse.Namespace(gguf_dir=None, models_dir="/tmp/bienenelfe-test-models")
+        self.assertEqual(setup.bienenelfe_folder(a), Path("/tmp/bienenelfe-test-models/bienenelfe"))
+        with tempfile.TemporaryDirectory() as tmp:
+            dst = Path(tmp) / "Bienenelfe-Mini-Q4_K_M.gguf"
+            self.assertFalse(setup.bienenelfe_have(a, dst))
+            dst.write_bytes(b"x")
+            # size differs from the pin -> not "have" (no .done mark, no --gguf-dir)
+            self.assertFalse(setup.bienenelfe_have(a, dst))
+            # with --gguf-dir an existing file counts as have
+            own = argparse.Namespace(gguf_dir=str(dst))
+            self.assertTrue(setup.bienenelfe_have(own, dst))
+
+    def test_installer_wired(self):
+        self.assertTrue(callable(setup.install_bienenelfe))
+        # reachable through the menu list, the --family choices and every gate that merges the family dicts
+        rest = ([f for f in setup.OWN_PATH_FAMILIES if f == "qwen36"]
+                + [*setup.MINICPM5_FAMILIES, *setup.NANBEIGE_FAMILIES, *setup.BIENENELFE_FAMILIES, *setup.QWEN4_FAMILIES])
+        self.assertIn("bienenelfe", rest)
+        for gate in ("choices_from_config", "calibration_targets"):
+            src = __import__("inspect").getsource(getattr(setup, gate))
+            self.assertIn("BIENENELFE_FAMILIES", src, gate)
+        # the model sizes must be accepted by --model as well
+        src = __import__("inspect").getsource(setup.main)
+        self.assertIn("BIENENELFE_FAMILIES", src)
+
+    def test_nanbeige_gates_closed_too(self):
+        # 13.12.2026 audit: NANBEIGE_FAMILIES was missing from several gates (the same class of gap that
+        # rejects --family X --model Y outright). Every gate that merges the family dicts must know it.
+        import inspect
+        for gate in ("choices_from_config", "calibration_targets", "main"):
+            src = inspect.getsource(getattr(setup, gate))
+            self.assertIn("NANBEIGE_FAMILIES", src, gate)
+
+
+if __name__ == "__main__":
+    unittest.main()
