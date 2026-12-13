@@ -13172,7 +13172,12 @@ def install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adop
     # in VRAM, the rest streamed from RAM; q8_0 KV, flash attention, and the small batch that keeps the
     # prompt buffer inside a 4 GB card. DRY is a server-side knob (not a request parameter), so it belongs here.
     args = ["--model", str(gguf), "--max-context", str(ctx),
-            "-ngl", "99", "--n-cpu-moe", str(BIENENELFE_LAYERS_TOTAL - layers), "--load-mode", "none",
+            # --n-cpu-moe is the WRAPPER's knob (it replaces the wrapper's blanket --cpu-moe: both push expert
+            # buffer overrides and passing both would keep every expert in RAM).  --moe-cache-mib 0 because the
+            # measured run has no GPU expert cache - the wrapper's 2404 MiB default would eat a 4 GB card.
+            # -ngl 99 comes from the wrapper itself; --load-mode none keeps llama.cpp from mmap-ing the experts.
+            "--n-cpu-moe", str(BIENENELFE_LAYERS_TOTAL - layers), "--moe-cache-mib", "0",
+            "--load-mode", "none",
             "-ctk", kv, "-ctv", kv, "-fa", "on", "-b", "512", "-ub", "512", "-np", "1",
             "--dry-multiplier", "0.8", "--dry-base", "1.75", "--dry-allowed-length", "2", "--dry-penalty-last-n", "1024"]
     cfg = {"exe": exe, "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),

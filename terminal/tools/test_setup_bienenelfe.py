@@ -79,6 +79,14 @@ class BienenelfeSetup(unittest.TestCase):
         self.assertIn('"--n-cpu-moe"', src)
         self.assertIn('"--load-mode", "none"', src)
         self.assertIn('"-b", "512"', src)
+        # the wrapper's blanket --cpu-moe and its 2404 MiB GPU expert cache must both be answered:
+        # --n-cpu-moe replaces the first (both push expert buffer overrides, together they keep ALL experts
+        # in RAM), and the measured klapp run has no GPU expert cache at all.
+        self.assertIn('"--moe-cache-mib", "0"', src)
+        self.assertNotIn('"-ngl", "99"', src)          # the wrapper already sets -ngl 99
+        wrap = (Path(__file__).resolve().parents[1] / "tools" / "strata-minicpm5").read_text(encoding="utf-8")
+        self.assertIn('["--n-cpu-moe", str(ncmoe)] if ncmoe is not None else ["--cpu-moe"]', wrap)
+        self.assertIn('"--n-cpu-moe", type=int, default=None', wrap)
 
     def test_folder_and_have(self):
         a = argparse.Namespace(gguf_dir=None, models_dir="/tmp/bienenelfe-test-models")
