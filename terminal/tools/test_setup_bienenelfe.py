@@ -91,10 +91,13 @@ class BienenelfeSetup(unittest.TestCase):
         import inspect
         src = inspect.getsource(setup.install_bienenelfe)
         self.assertNotIn("--reasoning-effort", src)
-        self.assertNotIn("--reasoning-budget", src)
         self.assertIn('"drafting": "manual"', src)
         self.assertIn('"reasoning_effort": "low"', src)
-        self.assertIn('"reasoning_budget_tokens": 512', src)
+        # Measured on klapp 13.12.2026: serve closes thinking at reasoning_budget_tokens, but llama.cpp cuts it
+        # at its OWN --reasoning-budget first, and the protocol wrapper's default is 128 - so a config of 512
+        # was decoration.  Both layers now name one constant.
+        self.assertIn('"--reasoning-budget", str(BIENENELFE_THINK_BUDGET)', src)
+        self.assertIn('"reasoning_budget_tokens": BIENENELFE_THINK_BUDGET', src)
         # the measured recipe: expert layers in VRAM by --n-cpu-moe, streamed load, q8_0 KV, small batch
         self.assertIn('"--n-cpu-moe"', src)
         self.assertIn('"--load-mode", "none"', src)

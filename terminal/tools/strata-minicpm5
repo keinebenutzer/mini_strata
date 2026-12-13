@@ -85,18 +85,43 @@ class Engine:
         self.ctx = args.max_context
         self.port = free_port()
         moe = gguf_is_moe(args.model)
-        cmd = [str(HERE / "llama-server"), "-m", str(args.model), "-c", str(self.ctx),
-               "-ngl", "99", "-fa", "on", "-ctk", "q4_0", "-ctv", "q4_0"]
+        # What the caller already named for llama.cpp.  The wrapper's own defaults used to be appended
+        # unconditionally, and llama.cpp answers a repeated scalar flag with
+        # "DEPRECATED: argument specified multiple times ... only last value will be used" - so a family that
+        # asked for q8_0 KV got `q4_0` in the command line and q8_0 only by the accident of coming last, and a
+        # config thinking budget of 512 was cut to this file's default of 128.  A named flag is now left alone.
+        given = {tok for tok in list(args.llama_arg or []) + list(getattr(args, "extra_llama", []))
+                 if tok.startswith("-")}
+
+        def named(*flags) -> bool:
+            return any(f in given for f in flags)
+
+        cmd = [str(HERE / "llama-server"), "-m", str(args.model), "-c", str(self.ctx)]
+        if not named("-ngl"):
+            cmd += ["-ngl", "99"]
+        if not named("-fa"):
+            cmd += ["-fa", "on"]
+        if not named("-ctk"):
+            cmd += ["-ctk", "q4_0"]
+        if not named("-ctv"):
+            cmd += ["-ctv", "q4_0"]
         if moe:
             # --cpu-moe and --n-cpu-moe both PUSH buffer overrides for the expert tensors (common/arg.cpp
             # pushes llm_ffn_exps_cpu_override() / llm_add_n_cpu_ffn_overrides() into one list).  Passing both
             # would keep every expert in RAM and silently undo a per-layer split, so the knob replaces the
             # blanket flag: --n-cpu-moe N keeps the FIRST N layers' experts in RAM, the rest stay on the GPU.
             ncmoe = getattr(args, "n_cpu_moe", None)
-            cmd += (["--n-cpu-moe", str(ncmoe)] if ncmoe is not None else ["--cpu-moe"])
-            cmd += ["--moe-cache-mib", str(args.moe_cache_mib), "--moe-cache-cpu-share", "1.0"]
-        cmd += ["--reasoning-effort", args.reasoning_effort, "--reasoning-budget", str(args.reasoning_budget),
-               # NEUTRAL sampling defaults: llama.cpp's server would otherwise fill in repeat_penalty 1.1,
+            if not named("--cpu-moe", "--n-cpu-moe"):
+                cmd += (["--n-cpu-moe", str(ncmoe)] if ncmoe is not None else ["--cpu-moe"])
+            if not named("--moe-cache-mib"):
+                cmd += ["--moe-cache-mib", str(args.moe_cache_mib)]
+            if not named("--moe-cache-cpu-share"):
+                cmd += ["--moe-cache-cpu-share", "1.0"]
+        if not named("--reasoning-effort"):
+            cmd += ["--reasoning-effort", args.reasoning_effort]
+        if not named("--reasoning-budget"):
+            cmd += ["--reasoning-budget", str(args.reasoning_budget)]
+        cmd += [# NEUTRAL sampling defaults: llama.cpp's server would otherwise fill in repeat_penalty 1.1,
                # temp 0.8, top_k 40, top_p 0.8, min_p 0.0 for a request that names no key — serve's engines all
                # sample neutrally unless the request asks otherwise.  A GEN key still overrides each of these.
                "--temp", "0.0", "--top-k", "0", "--top-p", "1.0", "--min-p", "0.0", "--repeat-penalty", "1.0",

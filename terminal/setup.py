@@ -11749,6 +11749,10 @@ BIENENELFE_FILES = {
 }
 BIENENELFE_DEFAULT_CONTEXT = 65536              # the mini_strata 64k standard, and it fits the 4 GB card (see bienenelfe_kv_bytes)
 BIENENELFE_KV = "q8_0"                          # -ctk/-ctv as measured on the 4 GB card
+BIENENELFE_THINK_BUDGET = 512                   # the config's thinking budget AND the engine's --reasoning-budget:
+                                                # serve closes thinking at reasoning_budget_tokens, but llama.cpp
+                                                # cuts it first at its own budget (the wrapper's default was 128),
+                                                # so the two layers have to name the same number
 BIENENELFE_LAYERS_TOTAL = 50                    # the model's layer count (bienenelfe1.block_count)
 BIENENELFE_SWA_LAYERS = 40                      # bienenelfe1.attention.sliding_window_pattern: 40 of the 50 layers are windowed
 BIENENELFE_FULL_LAYERS = 10                     # only these keep the whole context in the KV cache
@@ -13200,6 +13204,9 @@ def install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adop
             # measured run has no GPU expert cache - the wrapper's 2404 MiB default would eat a 4 GB card.
             # -ngl 99 comes from the wrapper itself; --load-mode none keeps llama.cpp from mmap-ing the experts.
             "--n-cpu-moe", str(BIENENELFE_LAYERS_TOTAL - layers), "--moe-cache-mib", "0",
+            # the engine's own thinking cap has to be the config's, or llama.cpp closes the thinking earlier
+            # than serve's reasoning_budget_tokens and the config number is decoration
+            "--reasoning-budget", str(BIENENELFE_THINK_BUDGET),
             "--load-mode", "none",
             "-ctk", kv, "-ctv", kv, "-fa", "on", "-b", "512", "-ub", "512", "-np", "1",
             "--dry-multiplier", "0.8", "--dry-base", "1.75", "--dry-allowed-length", "2", "--dry-penalty-last-n", "1024"]
@@ -13207,7 +13214,7 @@ def install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adop
            "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"], "backend": "cuda",
            "gpu": gpu["index"], "gpus_asked": True, "parallel": 1,
            "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port,
-           "drafting": "manual", "reasoning_effort": "low", "reasoning_budget_tokens": 512}
+           "drafting": "manual", "reasoning_effort": "low", "reasoning_budget_tokens": BIENENELFE_THINK_BUDGET}
     if a.host:
         cfg["host"] = a.host
     if a.api_key:

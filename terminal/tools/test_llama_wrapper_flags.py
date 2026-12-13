@@ -1,0 +1,90 @@
+"""The protocol wrapper must not fight the caller over llama.cpp's flags.
+
+Measured on klapp 13.12.2026 with the Bienenelfe config: the wrapper appended its own `-fa on -ctk q4_0
+-ctv q4_0` and `--reasoning-budget 128` in front of the family's arguments, and llama.cpp answered
+"DEPRECATED: argument specified multiple times ... only last value will be used".  The KV choice survived only
+because the caller's arguments happen to come last, and the config's thinking budget of 512 was cut to 128 by
+the wrapper's default - a number nobody chose.  A flag the caller names is now left to the caller; the defaults
+stay for the families that name nothing (MiniCPM5, Nanbeige).
+"""
+import importlib.machinery
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+HERE = Path(__file__).resolve().parent
+
+
+def load_wrapper():
+    spec = importlib.util.spec_from_loader("strata_minicpm5",
+                                          loader=importlib.machinery.SourceFileLoader(
+                                              "strata_minicpm5", str(HERE / "strata-minicpm5")))
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def args_with(**over):
+    base = dict(max_context=65536, model="model.gguf", n_cpu_moe=31, moe_cache_mib=0,
+                reasoning_effort="low", reasoning_budget=128, draft_model=None, spec_type="none",
+                spec_draft_n_max=5, llama_arg=[], extra_llama=[])
+    base.update(over)
+    return SimpleNamespace(**base)
+
+
+def command(mod, args) -> list[str]:
+    """The llama.cpp command line the wrapper would start, without starting anything."""
+    seen = {}
+
+    class NoStart:
+        def __init__(self, cmd, **kw):
+            seen["cmd"] = list(cmd)
+            self.returncode = None
+
+        def poll(self):
+            return 0
+
+    real_popen, real_moe = mod.subprocess.Popen, mod.gguf_is_moe
+    mod.subprocess.Popen, mod.gguf_is_moe = NoStart, lambda path: True
+    try:
+        mod.Engine(args)
+    finally:
+        mod.subprocess.Popen, mod.gguf_is_moe = real_popen, real_moe
+    return seen["cmd"]
+
+
+def count(cmd, flag) -> int:
+    return sum(1 for tok in cmd if tok == flag)
+
+
+class WrapperFlagTest(unittest.TestCase):
+    def setUp(self):
+        self.mod = load_wrapper()
+
+    def test_a_named_flag_is_not_repeated(self):
+        cmd = command(self.mod, args_with(llama_arg=["--n-cpu-moe", "31", "--moe-cache-mib", "0",
+                                                     "--reasoning-budget", "512",
+                                                     "-ctk", "q8_0", "-ctv", "q8_0", "-fa", "on"]))
+        for flag in ("-ctk", "-ctv", "-fa", "--reasoning-budget", "--moe-cache-mib", "--n-cpu-moe"):
+            self.assertEqual(count(cmd, flag), 1, f"{flag} appears twice: {cmd}")
+        self.assertEqual(cmd[cmd.index("-ctk") + 1], "q8_0")
+        self.assertEqual(cmd[cmd.index("--reasoning-budget") + 1], "512")
+
+    def test_the_defaults_stay_for_a_caller_that_names_nothing(self):
+        cmd = command(self.mod, args_with(n_cpu_moe=None))
+        self.assertEqual(cmd[cmd.index("-ctk") + 1], "q4_0")
+        self.assertEqual(cmd[cmd.index("--reasoning-budget") + 1], "128")
+        self.assertIn("--cpu-moe", cmd)                       # the blanket flag when no layer split is asked
+        self.assertNotIn("--n-cpu-moe", cmd)
+
+    def test_the_layer_split_still_replaces_the_blanket_flag(self):
+        cmd = command(self.mod, args_with())
+        self.assertNotIn("--cpu-moe", cmd)                    # n_cpu_moe=31 is set in args_with
+        self.assertEqual(cmd[cmd.index("--n-cpu-moe") + 1], "31")
+
+
+if __name__ == "__main__":
+    unittest.main()
