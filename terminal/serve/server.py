@@ -10561,8 +10561,44 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
               f"chat: {', '.join(hub.servers)}", flush=True)
         hub.start()
         atexit.register(hub.close)                      # the servers Strata started end with it
+    # The silent-slowdown gate: a foreign engine on this card is why a first test reads single-digit t/s
+    try:
+        from serve import gpu_busy
+        own = {os.getpid()}
+        proc0 = getattr(svc, "proc", None)
+        if proc0 is not None:
+            own.add(proc0.pid)
+        others = gpu_busy.foreign_engine_processes(svc.gpu_index, own) if svc.gpu_index is not None else []
+        if others:
+            detail = ", ".join(f"PID {p} ({m} MiB)" for p, m in others)
+            total = gpu_busy.card_total_mib(svc.gpu_index)
+            if total is not None and total <= 6500:
+                print(f"[strata] ANOTHER ENGINE IS ON THIS GPU: {detail}. On a card this size a second engine makes "
+                      f"the first one crawl or die - stop it first (nvidia-smi shows it), then start again.", flush=True)
+                raise SystemExit(2)
+            print(f"[strata] WARNING: another engine is already on this GPU: {detail} - expect slower answers", flush=True)
+    except SystemExit:
+        raise
+    except Exception as exc:
+        print(f"[strata] the GPU-busy check did not run ({exc})", flush=True)
     httpd = serve(svc, host=a.host, port=a.port)
     bound_port = httpd.server_address[1]               # --port 0: report the port the OS actually assigned
+    # Warm-up: the first request after a start pays load and warmup costs that read like broken hardware; pay them now
+    def _warmup():
+        import json as _json
+        import urllib.request as _ur
+        body = _json.dumps({"model": svc.model, "messages": [{"role": "user", "content": "."}],
+                            "max_tokens": 8, "stream": False}).encode()
+        req = _ur.Request(f"http://127.0.0.1:{bound_port}/v1/chat/completions", data=body,
+                          headers={"Content-Type": "application/json"})
+        if svc.api_key:
+            req.add_header("X-API-Key", svc.api_key)
+        try:
+            _ur.urlopen(req, timeout=600).read()
+            print("[strata] warm-up: the engine has made its first tokens", flush=True)
+        except Exception as exc:
+            print(f"[strata] warm-up skipped ({exc})", flush=True)
+    threading.Thread(target=_warmup, daemon=True, name="strata-warmup").start()
     svc.start_idle_unload()
     svc.start_vision_idle()
     here = "[::1]" if a.host == "::" else "127.0.0.1" if a.host in ("0.0.0.0", "") else f"[{a.host}]" if ":" in a.host else a.host
