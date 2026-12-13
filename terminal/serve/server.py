@@ -10568,6 +10568,11 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         proc0 = getattr(svc, "proc", None)
         if proc0 is not None:
             own.add(proc0.pid)
+            try:  # the engine is a wrapper that spawns llama-server: its whole family must not count as foreign
+                import psutil
+                own |= {c.pid for c in psutil.Process(proc0.pid).children(recursive=True)}
+            except Exception:
+                pass
         others = gpu_busy.foreign_engine_processes(svc.gpu_index, own) if svc.gpu_index is not None else []
         if others:
             detail = ", ".join(f"PID {p} ({m} MiB)" for p, m in others)
