@@ -18,6 +18,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -294,6 +295,20 @@ def main() -> int:
         print("strata-minicpm5 --serve needs --model <MiniCPM5 GGUF>", file=sys.stderr)
         return 2
     eng = Engine(a)
+
+    # A serve that dies (Ctrl-C, closed terminal = SIGHUP, systemd stop = SIGTERM) used to leave the
+    # llama-server it started running on its internal 127.0.0.1 port - an orphan that then blocks the
+    # next start at the GPU-busy gate and shows up as a stray localhost engine.  Forward every teardown
+    # signal to the engine so it never outlives this wrapper.  shutdown() is idempotent (poll-guarded).
+    def _teardown(signum, frame):
+        eng.shutdown()
+        raise SystemExit(0)
+    for _sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        try:
+            signal.signal(_sig, _teardown)
+        except (ValueError, OSError, AttributeError):
+            pass
+
     eng.wait_ready()
     print("INFO variant=minicpm5-llama", flush=True)
     print(f"INFO llama_port={eng.port}", flush=True)
