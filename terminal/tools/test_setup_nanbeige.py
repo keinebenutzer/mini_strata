@@ -57,7 +57,7 @@ class NanbeigeSetup(unittest.TestCase):
         cap16 = setup.nanbeige_ctx_cap(16.0, q4, df)
         self.assertIsNotNone(cap16)
         self.assertGreaterEqual(cap16, 65536)
-        # klapp's 4 GB card: Q4_K_M + drafter lands on the proven 8192 (12.12.2026: 11264 loads but the
+        # a 4 GB card: Q4_K_M + drafter lands on the proven 8192 (12.12.2026: 11264 loads but the
         # first generation OOMs on the pp buffer; 8192 runs at 84-88 t/s with DFlash2 on)
         cap4 = setup.nanbeige_ctx_cap(4.0, q4, df)
         self.assertEqual(cap4, 8192)
@@ -78,7 +78,7 @@ class NanbeigeSetup(unittest.TestCase):
 
     def test_config_shape(self):
         # serve warns about --reasoning-effort inside args and strips --draft-model when drafting is "off" -
-        # the klapp crash of 12.12.2026. The installer must write reasoning as config keys and drafting manual.
+        # the 4 GB crash of 12.12.2026. The installer must write reasoning as config keys and drafting manual.
         import inspect
         src = inspect.getsource(setup.install_nanbeige)
         self.assertNotIn("--reasoning-effort", src)
@@ -109,7 +109,7 @@ class NanbeigeSetup(unittest.TestCase):
         self.assertIn("nanbeige", rest)
 
     def test_q3_class_warns_about_coding(self):
-        # user finding 10.12.2026: the Q3 class is fast but unfit for coding - the menu must say so
+        # measured finding 10.12.2026: the Q3 class is fast but unfit for coding - the menu must say so
         models = setup.NANBEIGE_FAMILIES["nanbeige"]["models"]
         for q in ("IQ3_XXS", "Q3_K_M", "IQ3_S"):
             self.assertIn("not for coding", models[q]["about"], q)

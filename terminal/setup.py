@@ -131,7 +131,7 @@ HF_REVISIONS = {
     "ornith-ai/Ornith-1.5-35B-A3B-GGUF": "12393612fd4f730ff5aadc23e9b8f9648aa49ceb",                 # 2026-08-24
     "openbmb/MiniCPM5-15B-A2.5B-GGUF": "9f0e57b2c67d789c4d746ea10090653fa37886c9",                   # 2026-12-06 (Q4_K_M / Q8_0)
     "openbmb/MiniCPM5-15B-A2.5B-DSpark-GGUF": "fbb7871fae0a29ca526185497e6aafe15e024e99",            # 2026-12-06 (llama.cpp's DSpark drafter)
-    "keinebenutzer/MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf": "5e50db3e507e7f5906d036596357a26a56c62184", # 2026-12-06 (the user's Q4_K_M DSpark drafter, the size klapp's line runs)
+    "keinebenutzer/MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf": "5e50db3e507e7f5906d036596357a26a56c62184", # 2026-12-06 (the Q4_K_M DSpark drafter we ship, the size the 4 GB line runs)
     "Nanbeige/Nanbeige4.3-3B-GGUF": "fe50591c889c2beeb957f0bc39a9bec23783846f",           # 2026-12-09 (verified via HF API)
     "aj9o9/Nanbeige4.3-3B-Dflash2-GGUF": "7c3a7c7f0b919f0ee104d08f19c7923c6d032e02",           # 2026-12-09 (verified via HF API, was c7c67e...)
     "ngquocvinh/Nanbeige4.3-3B-GGUF": "d89f90cb776d51fa06e4b56ef2478b3c1f5aa21c",             # 2026-12-10 (community Q3/IQ3 quants; per-file sha256 pins below)
@@ -10830,13 +10830,13 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     args = ["--native", str(gguf), "--max-context", str(ctx), "--prefill", prefill]
     if drafter == "dflash2" and draft is not None:
         args += ["--draft", "dflash2", "--draft-model", str(draft), "--draft-conf", "0.35",
-                 "--draft-fallback", "none", "--no-mtp-block"]   # no-mtp-block: the MTP block's VRAM becomes the drafter's (measured klapp 03.12)
+                 "--draft-fallback", "none", "--no-mtp-block"]   # no-mtp-block: the MTP block's VRAM becomes the drafter's (measured 03.12 on 4 GB)
     elif fam.get("mtp") and drafter != "off":          # the MTP draft head: qwen36 has one
         args += ["--mtp", str(fam["mtp"])]
     if a.kv in ("int8", "q4_0"):                       # the own path's --kv (q36_engine): int8 / 4-bit rotated (fp16/fp8/fp4/turbo3 arrive via kv)
         args += ["--kv", a.kv]
     if model == "UD-IQ2_XXS" and vram_gb <= 6.5 and "--expert-vram" not in args:
-        ev = 0.0 if drafter == "dflash2" else max(vram_gb - 3.7, 0.3)   # DFlash2 on 4 GB: the card's room belongs to the drafter (measured klapp 03.12: hybrid experts 0 of 256 in VRAM, 0.74 GiB free); the MTP recipe keeps its 0.3 slice
+        ev = 0.0 if drafter == "dflash2" else max(vram_gb - 3.7, 0.3)   # DFlash2 on 4 GB: the card's room belongs to the drafter (measured 03.12 on 4 GB: hybrid experts 0 of 256 in VRAM, 0.74 GiB free); the MTP recipe keeps its 0.3 slice
         args += ["--expert-vram", f"{ev:.1f}"]
     if kv:
         args += ["--kv", kv]
@@ -11675,7 +11675,7 @@ MINICPM5_FILES = {
     "MiniCPM5-15B-A2.5B-Q4_K_M.gguf": (9115883936, "658e7b698a9ad0a7bd061b9a676a48c5c6acc0cf8bb98e327d6b3c8b306cf523"),
     "MiniCPM5-15B-A2.5B-Q8_0.gguf": (15971711008, "ae49af3be3980a40dd8761b9674e73b1324ff1e51afe25044ae3480eb2180f03"),
 }
-DF_MINICPM5_FILES = {"MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf": (255246240, "05bf547d6b2087ac3db22e15cf1cfcd3fc772d9c6018e382b6816dd527f5ce84"),  # the user's Q4_K_M drafter (measured on 8gb), the size klapp's line runs
+DF_MINICPM5_FILES = {"MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf": (255246240, "05bf547d6b2087ac3db22e15cf1cfcd3fc772d9c6018e382b6816dd527f5ce84"),  # our own Q4_K_M drafter (measured on 8gb), the size the 4 GB line runs
                      "MiniCPM5-15B-A2.5B-DSpark.gguf": (862445472, "13841d58795d722acfe260b30f8ef2bcd7dfa83709309287d399bb7ecd46df9e")}
 NANBEIGE_FILES = {
     "Nanbeige4.3-3B-Q4_K_M.gguf": (2793675360, "13e6af49c47760a4f05cb438ca6d0828ff351f937e9f3fd78ae87a54b23c67d8"),
@@ -11685,8 +11685,8 @@ NANBEIGE_FILES = {
     "Nanbeige4.3-3B-IQ3_S.gguf": (2004736928, "76b9162cd9e5fbfe82d5f8b12d34adcd22c29e1a862663856295dfb63aa1b976"),
 }
 NANBEIGE_DEFAULT_CONTEXT = 65536                # 64k default (mini_strata convention); smaller cards are calibrated down
-NANBEIGE_KV_BYTES_PER_TOKEN_Q4_0 = 64 * 1024    # calibrated on klapp (12.12.2026): the raw 44 KiB/token (start-nanbeige.sh) misses the loop layers KV rows - at 11264 the model loads but generation OOMs (pp buffer); 8192 is proven (3901/4014 MiB, DFlash2 on, 84-88 t/s). 64 KiB lands the 4GB card exactly on that value; 16GB cards stay at the 64k default.
-NANBEIGE_RESERVE_GIB = 0.45                     # CUDA context + compute buffers (measured on klapp: ~400-470 MiB at 8k)
+NANBEIGE_KV_BYTES_PER_TOKEN_Q4_0 = 64 * 1024    # calibrated on a 4 GB card (12.12.2026): the raw 44 KiB/token (start-nanbeige.sh) misses the loop layers KV rows - at 11264 the model loads but generation OOMs (pp buffer); 8192 is proven (3901/4014 MiB, DFlash2 on, 84-88 t/s). 64 KiB lands the 4GB card exactly on that value; 16GB cards stay at the 64k default.
+NANBEIGE_RESERVE_GIB = 0.45                     # CUDA context + compute buffers (measured on a 4 GB card: ~400-470 MiB at 8k)
 DF_NANBEIGE_FILES = {"Nanbeige4.3-3B-Dflash2-Q4_K_M.gguf": (513918272, "f54c9c5eab425cf163e4a56292ed096581d0886be1f99d42cc199765a060fb7c")}
 MINICPM5_CONTEXTS = (8192, 16384, 32768, 65536)
 MINICPM5_DEFAULT_CONTEXT = 8192
@@ -11760,7 +11760,7 @@ BIENENELFE_WINDOW = 513                         # bienenelfe1.attention.sliding_
 BIENENELFE_KV_VALUES_PER_LAYER_TOKEN = 2 * 128 * 2      # attention.head_count_kv 2 x key/value length 128 x K and V
 BIENENELFE_KV_BYTES_PER_VALUE = {"q8_0": 1.125, "q4_0": 0.5625, "fp16": 2.0}   # llama.cpp blocks incl. their scale
 BIENENELFE_EXPERT_SHARE = 0.9497                # expert params / all params from the GGUF geometry: 384 experts x 3 x 1024 x 192 x 50 = 11.325B of 11.925B
-BIENENELFE_BUFFER_BYTES = 280 * 1024 ** 2       # compute buffers and llama.cpp's own overhead, backed out of the klapp run (Q6_K at 14 layers: 3707 MiB measured, 3418 of them weights and KV)
+BIENENELFE_BUFFER_BYTES = 280 * 1024 ** 2       # compute buffers and llama.cpp's own overhead, backed out of a measured 4 GB run (Q6_K at 14 layers: 3707 MiB measured, 3418 of them weights and KV)
 BIENENELFE_RESERVE_BYTES = 128 * 1024 ** 2      # what the card keeps free
 BIENENELFE_LAYERS_4GB = {"Q4_K_M": 19, "Q6_K": 14}   # the user's measured picks on the RTX A2000 4 GB (13.12.2026, 97 t/s decode)
 
@@ -11849,7 +11849,7 @@ def bienenelfe_gpu_layers(vram_gib: float, model_bytes: int, ctx: int, asked: in
 
     Derived from the GGUF geometry, not fitted: 94.97% of the file is expert weights (384 experts x 3 tensors
     x 1024 x 192 x 50 layers of 11.925B parameters), the KV cache follows the sliding-window pattern above,
-    and the 280 MiB of buffers is what the measured klapp run of 13.12.2026 left over (Q6_K at 14 layers:
+    and the 280 MiB of buffers is what the measured 4 GB run of 13.12.2026 left over (Q6_K at 14 layers:
     3707 MiB used, 3418 MiB of them weights and KV). That formula lands on both measured anchors by itself -
     Q4_K_M 20 and Q6_K 14 layers at 65536 on the RTX A2000 4 GB - and the family keeps the user's proven
     19/14 there. `asked` (from --gpu-layers) is honoured when it fits, lowered with a warning when it does not."""
@@ -13011,7 +13011,7 @@ def install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     if model not in fam["models"]:
         fail(f"{fam['title']} has no {model} model file", "choose: " + ", ".join(fam["models"]))
     if model != "Q4_K_M":
-        # user finding 10.12.2026 (klapp, IQ3_S + DFlash2): the Q3 class is fast but unfit for coding
+        # measured finding 10.12.2026 (4 GB card, IQ3_S + DFlash2): the Q3 class is fast but unfit for coding
         warn(f"{model}: the Q3 class is fast but was found unfit for coding (user test 10.12.2026: the code looks "
              "nice, yet is full of errors) - Q4_K_M is the choice when code quality matters")
     ctx = a.context or NANBEIGE_DEFAULT_CONTEXT
@@ -13089,11 +13089,11 @@ def install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     step(7, "writing the start script")
     args = ["--model", str(gguf), "--max-context", str(ctx)]
     if draft is not None:
-        # the measured best configuration (klapp, 09.12.2026): DFlash2 drafter Q4_K_M with n-max 5
+        # the measured best configuration (4 GB card, 09.12.2026): DFlash2 drafter Q4_K_M with n-max 5
         args += ["--draft-model", str(draft), "--spec-type", "draft-dflash2", "--spec-draft-n-max", "5"]
     cfg = {"exe": exe, "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"), "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"], "backend": "cuda", "gpu": gpu["index"], "gpus_asked": True, "parallel": 1, "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port, "drafting": "manual", "reasoning_effort": "low", "reasoning_budget_tokens": 128}
     if vram_gib and vram_gib < 8:
-        # 4GB cards (klapp recipe, proven 12.12.2026): the wrapper pins -fit off and llama.cpp defaults to
+        # 4GB cards (4 GB recipe, proven 12.12.2026): the wrapper pins -fit off and llama.cpp defaults to
         # -b 2048 - the first generation then OOMs on the pp buffer. The wrapper passes unknown args through,
         # last flag wins. (drafting manual + reasoning keys: serve reads them outside args, 12.12.2026 fix)
         args += ["-fit", "on", "-b", "512", "-ub", "512"]
@@ -13195,7 +13195,7 @@ def install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adop
     run([sys.executable, str(ROOT / "tools" / "strata_tokenizer.py"), "--gguf", str(gguf), "--out", str(pack)], env=dict(os.environ))
     ok(f"tokenizer: {pack / 'tokenizer'}")
     step(7, "writing the start script")
-    # the measured klapp recipe of 13.12.2026 (RTX A2000 4 GB): -ngl 99 with the expert layers llama.cpp may keep
+    # the measured 4 GB recipe of 13.12.2026 (RTX A2000 4 GB): -ngl 99 with the expert layers llama.cpp may keep
     # in VRAM, the rest streamed from RAM; q8_0 KV, flash attention, and the small batch that keeps the
     # prompt buffer inside a 4 GB card. DRY is a server-side knob (not a request parameter), so it belongs here.
     args = ["--model", str(gguf), "--max-context", str(ctx),
@@ -13445,12 +13445,12 @@ def qwen4_loop_wanted(a, build=None, backend=None) -> bool:
     if word == "on" and not qwen4_family.loop_ready(build, backend):
         warn(qwen4_family.loop_coming_note(build, backend))       # coming: --loop on behaves as off (no key, no flags, no download)
         return False
-    return word == "on" if word in ("on", "off") else bool(qwen4_family.gguf_loop_default(build))   # fork: Qwen4-MINI ships with Loop ON (its own adapter, the proven klapp recipe); the family default (off) for the rest
+    return word == "on" if word in ("on", "off") else bool(qwen4_family.gguf_loop_default(build))   # fork: Qwen4-MINI ships with Loop ON (its own adapter, the proven 4 GB recipe); the family default (off) for the rest
 
 
 def qwen4_drafter_choice(a, model, backend) -> str:
     """fork (0.2.29+): the DFlash2 drafter of a GGUF build — the MiniCPM5 DSpark question as the pattern, and the standard here:
-    measured on klapp's RTX A2000 Laptop 4 GB (09.12.): ~59 t/s with DFlash2 vs ~54.6 t/s without (same VRAM recipe), 53-73 % of the
+    measured on an RTX A2000 Laptop 4 GB (09.12.): ~59 t/s with DFlash2 vs ~54.6 t/s without (same VRAM recipe), 53-73 % of the
     drafts accepted.  Offered on CUDA only where the engine reports dflash2=1 (qwen4_family.dflash2_ready); `--drafter dflash2` forces
     it, any other `--drafter` word keeps the plain start.  Returns "dflash2" or "off"."""
     if not qwen4_family.is_gguf_build(model) or str(backend or "cuda").strip().lower() != "cuda":
@@ -16137,7 +16137,7 @@ def main() -> int:
         feed_models_setup(getattr(a, "feed", None))    # the signed feed's models, listed after the built-in ones (nothing happens when it has none)
     # fork (07.12.2026, note updated 12.12.2026): the model menu lists only this fork's four families - Qwen3.6 (qwen36), MiniCPM5, Nanbeige and Qwen4.
     # The Flash-Next families (qwen, swift, coder, unsloth, gyro, nvfp4), Ornith, Hy4-Flash, Inkling-2-Mini and
-    # Ling-3.2 are off the menu; --family still installs any of them.  Qwen4 is runnable now: our own Qwen4-MINI IQ2_XXS build (4 GB cards, klapp 2026-12-09) installs from Hugging Face with its Loop adapter.
+    # Ling-3.2 are off the menu; --family still installs any of them.  Qwen4 is runnable now: our own Qwen4-MINI IQ2_XXS build (4 GB cards, 2026-12-09) installs from Hugging Face with its Loop adapter.
     fams = []
     rest = [f for f in OWN_PATH_FAMILIES if f == "qwen36"] + [*MINICPM5_FAMILIES, *NANBEIGE_FAMILIES, *BIENENELFE_FAMILIES, *QWEN4_FAMILIES]   # fork: qwen36 only, no ornith
     if a.family:

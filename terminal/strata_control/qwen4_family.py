@@ -230,7 +230,7 @@ def loop_coming_note(build=None, backend=None) -> str:
 
 def loop_coda(build) -> str | None:
     """The `--loop-coda` of a build: "compact" ONLY for the Compact .strata build; "universal" for Balanced, Ultra and the GGUF build (UD-Q4_K_XL), and for anything unknown (the default).  None for a row that
-    names none (fork: Qwen4-MINI — the proven klapp start passes --loop-adapter and --loop-passes only and lets the engine decide)."""
+    names none (fork: Qwen4-MINI — the proven 4 GB start passes --loop-adapter and --loop-passes only and lets the engine decide)."""
     row = GGUF_QUANTS.get(str(build or ""))
     if row is not None and "loop_coda" in row:
         return row["loop_coda"]
@@ -869,7 +869,7 @@ GGUF_BUILDS = ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q5_K_XL", "UD-Q6_K_X
 #: kernels (ENGINE_FEATURE_MIN["gsq_rco"]).  The Control's default build, the order of the six and the default `--spec 3` are unchanged.
 GSQ_BUILDS = ("GSQ-RCO-IQ2_S", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S")   # the three GSQ-RCO builds, appended after the six (was GGUF_BUILDS[6:]; the fork's Qwen4-MINI sits behind them, so the slice is spelled out)
 GGUF_BUILD = "UD-Q4_K_XL"                                     # the default GGUF build (the old single name: every caller that names no quant means this one)
-MINI_BUILD = "Qwen4-MINI"                                     # fork (mini_strata 0.2.29): our own IQ2_XXS quant of Qwen4-35B-A3B (HF keinebenutzer/Qwen4-35B-A3B-MINI-IQ2_XXS): one GGUF, no shards, no draft layer in the file, its Loop adapter travels with it; the setup's standard pick (measured on klapp, RTX A2000 Laptop 4 GB: 54 t/s steady, peaks to 115 t/s at 65536 context)
+MINI_BUILD = "Qwen4-MINI"                                     # fork (mini_strata 0.2.29): our own IQ2_XXS quant of Qwen4-35B-A3B (HF keinebenutzer/Qwen4-35B-A3B-MINI-IQ2_XXS): one GGUF, no shards, no draft layer in the file, its Loop adapter travels with it; the setup's standard pick (measured on a 4 GB card, RTX A2000 Laptop 4 GB: 54 t/s steady, peaks to 115 t/s at 65536 context)
 GGUF_TITLE = "UD-Q4_K_XL (Unsloth GGUF)"
 ALL_BUILDS = BUILDS + GGUF_BUILDS
 GGUF_REPO = "unsloth/Qwen4-35B-A3B-GGUF"                   # public Hugging Face, never re-hosted
@@ -927,14 +927,14 @@ GGUF_QUANTS = {
                       "remote": "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
                       "mtp_patch": {"offset": 16_127_157_536, "old_sha256": "8f6eca998b30c253110c9916abcdc6d3ce659e771036feed1d918c92e92beb6e"}},
     # fork (mini_strata 0.2.29, 2026-12-09): OUR OWN Qwen4-MINI IQ2_XXS quant (owner: "unser LLM in das Setup einbinden, Standard-Auswahl auf 1 Qwen4-MINI").  Experts IQ2_XXS, dense side Q4_K, HC/PLE Q8_0: the smallest
-    # Qwen4 build, made for 4 GB cards (measured on klapp, RTX A2000 Laptop 4 GB: 54 t/s steady, peaks to 115 t/s at 65536 context).  Row keys the other rows do not have:
+    # Qwen4 build, made for 4 GB cards (measured on a 4 GB card, RTX A2000 Laptop 4 GB: 54 t/s steady, peaks to 115 t/s at 65536 context).  Row keys the other rows do not have:
     #   mtp_none                  the file has no draft layer (no blk.40) and the BF16 route was never run for this quant: MTP is off for this build (qwen4_family.mtp_ready, setup install_qwen4)
     #   loop_file / loop_default  its Loop adapter is the repo's own loop_adapter_mlx.safetensors (the family's Qwen4-35B-A3B-Loop.safetensors does not fit it), and Loop is ON by default for this build
-    #   loop_coda: None           the proven klapp start passes --loop-adapter and --loop-passes only (no --loop-coda: the engine decides)
-    #   run_args                  the calibrated 4 GB recipe (klapp 2026-12-09): prefill 512, vram-reserve 300, batch 1 — replaces GGUF_RUN_ARGS for this build (gguf_run_args)
-    #   kv_resident               16384 at 65536 context (the proven klapp config; the generic unsloth_kv_resident_default rule would say 4096 for a 4 GB card)
-    #   ctx_default               65536 (the proven klapp recipe; the family default 128K stays for every other build)
-    # The PLE table is Unsloth's IQ4_NL shard 2 (same bytes as for the UD builds), the picture reader mmproj-BF16 as for every GGUF build.  trunk_view / pack measured on klapp 2026-12-09.
+    #   loop_coda: None           the proven 4 GB start passes --loop-adapter and --loop-passes only (no --loop-coda: the engine decides)
+    #   run_args                  the calibrated 4 GB recipe (4 GB 2026-12-09): prefill 512, vram-reserve 300, batch 1 — replaces GGUF_RUN_ARGS for this build (gguf_run_args)
+    #   kv_resident               16384 at 65536 context (the proven 4 GB config; the generic unsloth_kv_resident_default rule would say 4096 for a 4 GB card)
+    #   ctx_default               65536 (the proven 4 GB recipe; the family default 128K stays for every other build)
+    # The PLE table is Unsloth's IQ4_NL shard 2 (same bytes as for the UD builds), the picture reader mmproj-BF16 as for every GGUF build.  trunk_view / pack measured on a 4 GB card 2026-12-09.
     "Qwen4-MINI": {"title": "Qwen4-MINI IQ2_XXS (our own quant)", "hint": "the smallest: made for 4 GB cards", "top1": None, "kl": None, "vram_min_gib": 4.0, "extra_gb": 11.5,
                    "trunk_view": 10_309_704_800, "pack": 786_197_421, "ple": "IQ4_NL", "bpw": 2.75,
                    "repo": "keinebenutzer/Qwen4-35B-A3B-MINI-IQ2_XXS", "revision": None, "remote": "Qwen4-35B-A3B-MINI-IQ2_XXS.gguf",
@@ -1136,7 +1136,7 @@ def kv_default(build) -> str:
 
 def df2_recipe(build=None) -> dict:
     """fork: a row that pins its own DFlash2 recipe (Qwen4-MINI on a 4 GB card: the drafter and its head eat ~1.2 GiB, so the resident
-    KV window shrinks to 4096 and the prefill to 128 — measured on klapp's RTX A2000 Laptop 4 GB, 09.12.: ~59 t/s with the drafter vs
+    KV window shrinks to 4096 and the prefill to 128 — measured on an RTX A2000 Laptop 4 GB, 09.12.: ~59 t/s with the drafter vs
     ~54.6 without, same VRAM basis; the expert cache pinned to 120 slots, measured on the 4 GB card and running well).  {} when the row names none: the plain recipe runs with the drafter too."""
     return dict(GGUF_QUANTS.get(build if build in GGUF_QUANTS else GGUF_BUILD, {}).get("df2_recipe") or {})
 
@@ -1324,7 +1324,7 @@ def gguf_loop_file(build=None):
 
 
 def gguf_loop_default(build=None) -> bool:
-    """Is Loop ON by default for this build?  A row's `loop_default` (fork: Qwen4-MINI ships with Loop on — the proven klapp recipe), else the family's DEFAULT_LOOP."""
+    """Is Loop ON by default for this build?  A row's `loop_default` (fork: Qwen4-MINI ships with Loop on — the proven 4 GB recipe), else the family's DEFAULT_LOOP."""
     return bool(GGUF_QUANTS[_quant(build)].get("loop_default", DEFAULT_LOOP))
 
 
@@ -1466,7 +1466,7 @@ def gguf_engine_args(trunk, ple_shard, *, pack=None, profile=None, mtp_rt=None, 
     out += (list(rec["run_args"]) if rec.get("run_args") else gguf_run_args(backend, build=q))
     if kv_flag_wanted(backend):
         out += ["--kv", kv if kv_ready(q, kv) else kv_default(q)]          # the K/V format (default int8: same quality as fp16, faster prompt reading); a format not ready (fp8 for now) becomes the default
-    out += loop_engine_args(loop, q)             # the build's coda (universal for the Unsloth GGUFs; none for Qwen4-MINI — the proven klapp start)
+    out += loop_engine_args(loop, q)             # the build's coda (universal for the Unsloth GGUFs; none for Qwen4-MINI — the proven 4 GB start)
     if vision:
         out += ["--vision"]                      # a bare flag: the picture reader is the run config's "vision" section (strata-vision with the mmproj), as for Flash-Next
     out += (([ENGINE_FILE_FLAGS["mtp"], str(mtp_rt)] + gguf_spec_args(spec_k)) if mtp_rt and not loop_drops_mtp(q, backend, loop) else GGUF_PLAIN_SPEC)      # Loop on: no --mtp (loop_drops_mtp)

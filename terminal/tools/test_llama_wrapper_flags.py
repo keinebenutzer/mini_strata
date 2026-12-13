@@ -1,6 +1,6 @@
 """The protocol wrapper must not fight the caller over llama.cpp's flags.
 
-Measured on klapp 13.12.2026 with the Bienenelfe config: the wrapper appended its own `-fa on -ctk q4_0
+Measured on a 4 GB card 13.12.2026 with the Bienenelfe config: the wrapper appended its own `-fa on -ctk q4_0
 -ctv q4_0` and `--reasoning-budget 128` in front of the family's arguments, and llama.cpp answered
 "DEPRECATED: argument specified multiple times ... only last value will be used".  The KV choice survived only
 because the caller's arguments happen to come last, and the config's thinking budget of 512 was cut to 128 by

@@ -40,7 +40,7 @@ DFlash2** (`--drafter dflash2`; `--drafter mtp` fällt auf die MTP-Kette des
 Modellfiles zurück, `--mtp 2`); das Draft-File ist pinned (570.468.544 B,
 SHA-256 `986b8f24…`, ethanwtodd's GGUF-Build von incoai's DFlash2) — ein
 liegender `*.df2p` im Modellordner wird wiederverwendet, sonst lädt setup
-das GGUF und packt es selbst. Seit dem Port von `agent/hermes-dflash2-q36`
+das GGUF und packt es selbst. Seit dem Port von our `dflash2-q36` port
 zieht der q36-Ebenenloop an den
 Blöcken 2, 7, 12, 17, 23, 28, 33, 38 die hidden-Zustände aus dem Modell und
 gibt sie an einen DFlash2-Drafter (`--draft dflash2 --draft-model <pfad>.df2p
@@ -53,10 +53,10 @@ Wizard für UD-IQ2_XXS `--kv q4_0` (Hadamard-rotiert, 0,56 KiB/Token/Ebene — d
 fp32-Standard braucht 2,93 GiB bei 64K und stirbt auf 4 GB) und empfiehlt 32K
 Kontext; `--kv turbo3` (0,44) bleibt als Kontextfenster-Knopf wählbar, und 64K
 bleibt wählbar. Dem Drafter gibt er `--expert-vram 0.0` (bewiesener
-klapp-Schnitt DFlash2@52K no-mtp-block 03.12 mit 0,74 GiB frei).
+4-GB-Schnitt DFlash2@52K no-mtp-block 03.12 mit 0,74 GiB frei).
 
 Gemessen (A4000 16 GB, sm_86, Build `build-df2`, IQ2_XXS.mq8, 128 Tokens,
-greedy): **MTP2 187,3 Token/s gegen DFlash2 243,0 Token/s (+30 %)**. Auf klapp
+greedy): **MTP2 187,3 Token/s gegen DFlash2 243,0 Token/s (+30 %)**. Auf der 4-GB-Karte
 (4 GB) ist der Lauf mit `--kv turbo3 --draft dflash2` noch nicht nachgemessen.
 
 ## KV-Modus turbo3 auf dem q36-Pfad

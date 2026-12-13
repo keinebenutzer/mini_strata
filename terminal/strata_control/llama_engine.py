@@ -35,14 +35,14 @@ from strata_control import engine_component as ec
 from strata_control import shape_engine
 
 API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=3"
-#: CUDA major versions the releases carry an ubuntu x64 pack for, newest first. klapp's driver (595.x) runs both;
+#: CUDA major versions the releases carry an ubuntu x64 pack for, newest first. a 595.x driver runs both;
 #: 12 is the default because it is what the owner's llama_update.sh has always fetched.
 CUDA_MAJORS = ("12", "13")
 KEEP = 2                                        # llama.cpp moves daily: keep the newest two packs, drop the rest
 BIN_RE = r"^llama-b(\d+)-bin-ubuntu-cuda-%s[.\d]*-x64\.tar\.gz$"
 CUDART_RE = r"^cudart-llama-b\d+-bin-ubuntu-cuda-%s[.\d]*-x64\.tar\.gz$"
 FOLDER_RE = r"^(\d+)-linux-x86_64-cuda(\d+)$"
-#: llama.cpp's ubuntu CUDA packs are built for these cards (the release notes' list; sm_86 is klapp's A2000).
+#: llama.cpp's ubuntu CUDA packs are built for these cards (the release notes' list; sm_86 is an A2000 4 GB card).
 ARCHS = ("sm_75", "sm_80", "sm_86", "sm_89", "sm_90")
 
 #: The llama.cpp lane of this fork, pinned to ONE commit instead of "the newest release" (13.12.2026).

@@ -1,6 +1,6 @@
 """fork (0.2.29+): the setup's DFlash2 question for the Qwen4 GGUF builds — the MiniCPM5 DSpark pattern, and the standard here.
 
-Measured on klapp's RTX A2000 Laptop 4 GB (09.12.): ~59 t/s with DFlash2 vs ~54.6 t/s without (same VRAM recipe), 53-73 % of the drafts accepted.  The drafter and its head eat
+Measured on an RTX A2000 Laptop 4 GB (09.12.): ~59 t/s with DFlash2 vs ~54.6 t/s without (same VRAM recipe), 53-73 % of the drafts accepted.  The drafter and its head eat
 about 1.2 GiB, so the Qwen4-MINI row pins its own df2_recipe: K/V q4_0, resident KV window 4096, prefill 128 (the plain row: int8, 16384, 512).  Loop and DFlash2 do not run
 together: the drafter is the default and takes the Loop out (an explicit --loop on keeps the Loop and drops the drafter instead).
 

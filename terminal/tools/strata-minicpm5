@@ -126,7 +126,7 @@ class Engine:
                # sample neutrally unless the request asks otherwise.  A GEN key still overrides each of these.
                "--temp", "0.0", "--top-k", "0", "--top-p", "1.0", "--min-p", "0.0", "--repeat-penalty", "1.0",
                "--no-context-shift", "--cache-ram", str(self.ctx),
-               # -fit off: with --cpu-moe the experts live in RAM on purpose (the proven klapp line);
+               # -fit off: with --cpu-moe the experts live in RAM on purpose (the proven 4 GB line);
                # llama.cpp's fit-params would otherwise rewrite -ngl around that design.
                "-fit", "off",
                "--host", "127.0.0.1", "--port", str(self.port)]

@@ -1,5 +1,5 @@
 """Bienenelfe-Mini setup contract: family table, pinned files, the pinned llama.cpp commit, the folder helpers
-and the VRAM calibration of the expert layers. The calibration is pinned to the two measured klapp runs of
+and the VRAM calibration of the expert layers. The calibration is pinned to the two measured 4 GB runs of
 13.12.2026 (Q4_K_M 19 layers, Q6_K 14 layers at ctx 32768 on the RTX A2000 4 GB) - a test that pins the old
 number would block a recalibration, so update both together."""
 from __future__ import annotations
@@ -93,7 +93,7 @@ class BienenelfeSetup(unittest.TestCase):
         self.assertNotIn("--reasoning-effort", src)
         self.assertIn('"drafting": "manual"', src)
         self.assertIn('"reasoning_effort": "low"', src)
-        # Measured on klapp 13.12.2026: serve closes thinking at reasoning_budget_tokens, but llama.cpp cuts it
+        # Measured on a 4 GB card 13.12.2026: serve closes thinking at reasoning_budget_tokens, but llama.cpp cuts it
         # at its OWN --reasoning-budget first, and the protocol wrapper's default is 128 - so a config of 512
         # was decoration.  Both layers now name one constant.
         self.assertIn('"--reasoning-budget", str(BIENENELFE_THINK_BUDGET)', src)
@@ -104,7 +104,7 @@ class BienenelfeSetup(unittest.TestCase):
         self.assertIn('"-b", "512"', src)
         # the wrapper's blanket --cpu-moe and its 2404 MiB GPU expert cache must both be answered:
         # --n-cpu-moe replaces the first (both push expert buffer overrides, together they keep ALL experts
-        # in RAM), and the measured klapp run has no GPU expert cache at all.
+        # in RAM), and the measured 4 GB run has no GPU expert cache at all.
         self.assertIn('"--moe-cache-mib", "0"', src)
         self.assertNotIn('"-ngl", "99"', src)          # the wrapper already sets -ngl 99
         wrap = (Path(__file__).resolve().parents[1] / "tools" / "strata-minicpm5").read_text(encoding="utf-8")
