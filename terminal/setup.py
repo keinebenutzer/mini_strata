@@ -13124,7 +13124,8 @@ def install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adop
         fail(f"{fam['title']} runs on NVIDIA for now", "choose another family for this card")
     if multi or (getattr(a, "parallel", None) or 1) != 1 or (getattr(a, "replicas", None) or 1) != 1:
         fail("Bienenelfe currently runs on one GPU with one inference slot", "choose one GPU with --gpu N")
-    model = a.model or "Q4_K_M"
+    names = ["Q4_K_M", "Q6_K"]
+    model = a.model or names[int(ask("Which size?", [str(i) for i in range(1, len(names) + 1)], "1", a.yes)) - 1]
     if model not in fam["models"]:
         fail(f"{fam['title']} has no {model} model file", "choose: " + ", ".join(fam["models"]))
     ok(f"engine: llama.cpp, source build of commit {BIENENELFE_LLAMA_REF} (no release carries this model yet)")
