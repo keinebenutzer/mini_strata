@@ -1,5 +1,12 @@
 """Synthetic byte-level BPE tests for the MiniCPM5 pre-tokenization rule."""
+import sys
 import unittest
+from pathlib import Path
+
+# strata_tokenizer.py sits in this same folder, and `python -m unittest tools.test_...` puts the checkout's
+# terminal/ on the path but not tools/ itself. Run this test with the runtime packages as well
+# (--with regex,numpy,jinja2): strata_tokenizer imports regex at module level.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from strata_tokenizer import Tokenizer, BYTE_TO_UNICODE, pre_tokenizer_kind
 
 class MiniCPM5TokenizerTest(unittest.TestCase):
