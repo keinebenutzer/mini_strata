@@ -1,0 +1,160 @@
+"""test_llama_commit_pin.py: the llama.cpp lane pinned to ONE commit (13.12.2026, Bienenelfe1).
+
+A family whose model support is in llama.cpp's master but in no release runs on a compiled commit pack. The three
+things that keep that pack alive next to the daily release fetches, and the two things that must stay as they were:
+
+    python -m unittest tools.test_llama_commit_pin -v        (from terminal/)
+"""
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from strata_control import engine_component as ec            # noqa: E402
+from strata_control import llama_engine as le                # noqa: E402
+from strata_control import shape_engine as se                # noqa: E402
+
+SHA = "6790357d4f99d81e3ead72b4e7f64e33467d6066"
+
+
+class PinnedLane(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        mock.patch.dict(os.environ, {ec.ENV_DIR: str(Path(self.tmp.name) / "components")}).start()
+        self.addCleanup(mock.patch.stopall)
+        self.engine = se.root(se.MINICPM5_SHAPE) / "engine"
+        self.engine.mkdir(parents=True)
+
+    def pack(self, name: str, *, commit: str | None = None, ref: str | None = None) -> Path:
+        """An installed package of the shape, shaped like the real ones: manifest over every file, BUILD.json stamp."""
+        folder = self.engine / name
+        folder.mkdir(parents=True)
+        (folder / "llama-server").write_text("binary")
+        (folder / se.exe_name(se.MINICPM5_SHAPE)).write_bytes(le._wrapper_source().read_bytes())   # the checkout's own wrapper
+        (folder / se.exe_name(se.MINICPM5_SHAPE)).chmod(0o755)      # verify() wants the entrypoint executable
+        m = re.fullmatch(le.FOLDER_RE, name)
+        self.assertIsNotNone(m, f"{name} does not match FOLDER_RE")
+        files = [{"path": p.name, "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+                  "bytes": p.stat().st_size} for p in sorted(folder.iterdir())]
+        (folder / ec.MANIFEST).write_text(json.dumps(
+            le.manifest_dict(se.MINICPM5_SHAPE, int(m.group(1)), m.group(2), files, archs=["sm_86"])), encoding="utf-8")
+        stamp = {"version": m.group(1), "shape": se.MINICPM5_SHAPE, "source": f"llama.cpp b{m.group(1)}",
+                 "cuda": m.group(2), "archs": ["sm_86"], "portable": False}
+        if commit:
+            stamp.update({"commit": commit, "ref": ref or commit, "portable": True})
+        (folder / "BUILD.json").write_text(json.dumps(stamp), encoding="utf-8")
+        return folder
+
+    # ---------------------------------------------------------------- the release path stays as it was
+
+    def test_prune_still_keeps_the_two_newest_packs(self):
+        kept = [self.pack("300-linux-x86_64-cuda12"), self.pack("400-linux-x86_64-cuda12")]
+        gone = [self.pack("100-linux-x86_64-cuda12"), self.pack("200-linux-x86_64-cuda12")]
+        le.prune(se.MINICPM5_SHAPE, say=lambda _m: None)
+        for folder in kept:
+            self.assertTrue(folder.is_dir(), f"{folder.name} was dropped")
+        for folder in gone:
+            self.assertFalse(folder.exists(), f"{folder.name} survived the KEEP rule")
+
+    def test_ensure_without_a_pin_fetches_the_newest_release(self):
+        """No pin, no installed pack: the release path runs exactly as before (the network is mocked, nothing fetched)."""
+        assets = {"llama-b13171-bin-ubuntu-cuda-12.8-x64.tar.gz": "https://example.invalid/a.tar.gz",
+                  "cudart-llama-b13171-bin-ubuntu-cuda-12.8-x64.tar.gz": "https://example.invalid/b.tar.gz"}
+        with mock.patch.object(le, "LLAMA_PIN", {"ref": None}), \
+                mock.patch.object(le, "newest_release", return_value=("b13171", assets)) as newest, \
+                mock.patch.object(le, "_extract") as extract, \
+                mock.patch.object(le, "_verify", return_value="version: 1.1.1-dev (build 13171)"):
+            folder = le.ensure(se.MINICPM5_SHAPE, say=lambda _m: None)
+        newest.assert_called_once()
+        self.assertEqual(folder.name, "13171-linux-x86_64-cuda12")
+        self.assertTrue(extract.called)
+
+    # ---------------------------------------------------------------- the pin
+
+    def test_installed_commit_finds_the_pack_and_ignores_release_packs(self):
+        self.pack("13171-linux-x86_64-cuda12")                       # a fetched release: no commit member
+        commit_pack = self.pack("13235-linux-x86_64-cuda12", commit=SHA)
+        self.assertEqual(le.installed_commit(se.MINICPM5_SHAPE, "6790357")[2], commit_pack)
+        self.assertEqual(le.installed_commit(se.MINICPM5_SHAPE, SHA)[2], commit_pack)
+        self.assertIsNone(le.installed_commit(se.MINICPM5_SHAPE, "deadbee"))
+        self.assertIsNone(le.installed_commit(se.MINICPM5_SHAPE, "6790357", cuda_major="13"))
+
+    def test_prune_never_drops_a_commit_pack_holding_the_lane(self):
+        """A newer release pack must not remove the compiled commit the pinned family needs."""
+        commit_pack = self.pack("13235-linux-x86_64-cuda12", commit=SHA)
+        releases = [self.pack(f"{n}-linux-x86_64-cuda12") for n in (13100, 13200, 13300)]
+        le.prune(se.MINICPM5_SHAPE, say=lambda _m: None)
+        self.assertTrue(commit_pack.is_dir(), "the commit pack was pruned")
+        self.assertTrue(releases[2].is_dir() and releases[1].is_dir(), "the two newest releases must stay")
+        self.assertFalse(releases[0].exists(), "the oldest release should still go")
+
+    def test_prune_never_drops_the_pinned_folder(self):
+        pinned = self.pack("13171-linux-x86_64-cuda12")
+        le._pin(se.root(se.MINICPM5_SHAPE), pinned.name)
+        for n in (13200, 13300, 13400):
+            self.pack(f"{n}-linux-x86_64-cuda12")
+        le.prune(se.MINICPM5_SHAPE, say=lambda _m: None)
+        self.assertTrue(pinned.is_dir(), "the pinned pack was pruned")
+        self.assertEqual(le.pinned_build(se.MINICPM5_SHAPE)[2], pinned)
+
+    def test_ensure_answers_with_the_pinned_pack_and_never_asks_github(self):
+        """The release path used by MiniCPM5 and Nanbeige leaves a pinned lane alone: no fetch, no re-pin, no prune."""
+        commit_pack = self.pack("13235-linux-x86_64-cuda12", commit=SHA)
+        le._pin(se.root(se.MINICPM5_SHAPE), commit_pack.name)
+        with mock.patch.object(le, "newest_release", side_effect=AssertionError("the release path must not run")), \
+                mock.patch.object(le, "_extract", side_effect=AssertionError("nothing may be downloaded")):
+            folder = le.ensure(se.MINICPM5_SHAPE, say=lambda _m: None)
+        self.assertEqual(folder, commit_pack)
+
+    def test_ensure_commit_reuses_the_installed_pack_without_building(self):
+        commit_pack = self.pack("13235-linux-x86_64-cuda12", commit=SHA)
+        with mock.patch.object(le.subprocess, "Popen", side_effect=AssertionError("nothing may be compiled")), \
+                mock.patch.object(le, "_verify", return_value="version: 1.1.1-dev (build 92, commit 6790357)") as verify:
+            folder = le.ensure_commit(se.MINICPM5_SHAPE, "6790357", say=lambda _m: None, archs=("86",))
+        self.assertEqual(folder, commit_pack)
+        verify.assert_called_once()
+        self.assertEqual(ec.pinned_folder(se.root(se.MINICPM5_SHAPE)), commit_pack.name)
+
+    def test_ensure_commit_fails_loudly_and_keeps_the_release_path_closed(self):
+        """A failed compile is an OSError with the tool's own line: no silent fallback to a release pack."""
+        def fake(cmd, **_kw):
+            class P:
+                stdout = iter(["cmake: error: no CUDA toolkit"])
+                def wait(self):
+                    return 1
+            return P()
+        with mock.patch.object(le.subprocess, "Popen", side_effect=fake), \
+                mock.patch.object(le, "newest_release", side_effect=AssertionError("no fallback to a release")):
+            with self.assertRaises(OSError) as got:
+                le.ensure_commit(se.MINICPM5_SHAPE, "6790357", say=lambda _m: None, archs=("86",))
+        self.assertIn("no CUDA toolkit", str(got.exception))
+        self.assertEqual([], [f.name for f in self.engine.iterdir()])
+
+    def test_folder_name_matches_the_folder_rule(self):
+        self.assertTrue(re.fullmatch(le.FOLDER_RE, le.folder_name(13235, "12")))
+
+    def test_the_idempotency_gate_notices_a_wrapper_that_is_no_longer_the_checkout_s(self):
+        """The pack hashes its protocol wrapper; when the checkout's wrapper has moved on, the pack is re-staged
+        (the compile is a no-op) instead of serving the fork's old glue.  terminal/tools/strata-minicpm5 is edited
+        on its own lane, so this is the path that keeps a compiled pack in step with it."""
+        from tools import llama_commit_build as tool
+        folder = self.pack("13235-linux-x86_64-cuda12", commit=SHA)
+        self.assertEqual(tool.completeness(folder, se.MINICPM5_SHAPE, SHA, ["sm_86"]), "")
+        newer = Path(self.tmp.name) / "wrapper-of-a-later-checkout"
+        newer.write_text("#!/usr/bin/env python3\n# a newer wrapper\n", encoding="utf-8")
+        with mock.patch.object(le, "_wrapper_source", return_value=newer):
+            why = tool.completeness(folder, se.MINICPM5_SHAPE, SHA, ["sm_86"])
+        self.assertIn("protocol wrapper", why)
+
+
+if __name__ == "__main__":
+    unittest.main()
