@@ -12171,6 +12171,12 @@ def install_minicpm5(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         args = ["--model", str(gguf), "--max-context", str(ctx)]
         if draft is not None:
             args += ["--draft-model", str(draft)]
+        vram_gb = (gpu or {}).get("vram_gb") or 0
+        if 0 < vram_gb <= 6.5:
+            # the measured small-card line (as Bienenelfe, 13.12.2026): no GPU expert cache - llama.cpp's
+            # --moe-cache-mib is a GPU cache and the wrapper's 2404 MiB default reserves a third of a 4 GB
+            # card - and the small batch that keeps the prompt buffer inside the card.
+            args += ["--moe-cache-mib", "0", "-b", "512", "-ub", "512"]
     cfg = {"exe": exe, "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
            "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"], "minicpm_engine": selected,
            "backend": "cuda", "gpu": gpu["index"], "gpus_asked": True, "parallel": 1,
