@@ -32,6 +32,7 @@ class Target:
     key: str                           # real key, or the placeholder
     model: str
     context: int = 32768
+    vision: bool = False
 
     @property
     def base(self) -> str:
@@ -101,6 +102,12 @@ def _is_hy4(t: Target) -> bool:
     return (t.model or "").strip().lower().startswith("hy4-flash")
 
 
+# fork (mini_strata 0.2.31 merge): the helper stays as upstream has it — the mini fork never offers the
+# inkling-2-mini family, so it is inert here, and upstream's 0.2.31 opencode_file calls it.
+def _is_inkling(t: Target) -> bool:
+    return (t.model or "").strip().lower().startswith("inkling-2-mini")
+
+
 def _display_name(t: Target) -> str:
     m = (t.model or "").lower()
     if m.startswith("hy4-flash"):
@@ -120,10 +127,25 @@ def opencode_file(t: Target) -> str:
     return _j({"$schema": "https://opencode.ai/config.json", "model": f"strata/{t.model}",
                "compaction": {"auto": True, "buffer": max(1024, t.input_limit - compact_at(t))},
                "share": "disabled",
-               "provider": {"strata": {"npm": "@ai-sdk/openai-compatible", "name": "Strata (local)",
-                                       "options": {"baseURL": t.base, "apiKey": t.key},
-                                       "models": {t.model: {"name": _display_name(t), "tool_call": True, "reasoning": True,
-                                                            "limit": {"context": t.context, "input": t.input_limit, "output": t.output_cap}}}}}})
+               "providers": {"strata": {"package": "@opencode/ai/providers/openai-compatible", "name": "Strata (local)",
+                                        "settings": {"baseURL": t.base, "apiKey": t.key},
+                                        "models": {t.model: {
+                                            "name": _display_name(t),
+                                            "type": "chat",
+                                            "capabilities": {
+                                                "tools": True,
+                                                "input": ["text", "image"] if t.vision else ["text"],
+                                                "output": ["text"],
+                                                "reasoning": {"supported": not _is_inkling(t), "effort": ["low", "medium", "high"],
+                                                              "toggle": not _is_inkling(t)},
+                                            },
+                                            "compatibility": {"reasoningField": "reasoning_content"},
+                                            "variants": [
+                                                {"id": "low", "settings": {"reasoningEffort": "low"}, "body": {"reasoning_budget_tokens": 2048}},
+                                                {"id": "none", "body": {"reasoning_effort": "none"}},
+                                                {"id": "budget", "body": {"reasoning_budget_tokens": 4096}},
+                                            ],
+                                            "limit": {"context": t.context, "input": t.input_limit, "output": t.output_cap}}}}}})
 
 
 def codex_file(t: Target) -> str:
@@ -316,8 +338,8 @@ def server_root(url: str) -> str:
     return root[:-3].rstrip("/") if root.lower().endswith("/v1") else root
 
 
-def target(url: str, key: str | None, model: str, context: int | None = None) -> Target:
-    return Target(url=server_root(url), key=key or PLACEHOLDER_KEY, model=model or "strata", context=int(context or 32768))
+def target(url: str, key: str | None, model: str, context: int | None = None, *, vision: bool = False) -> Target:
+    return Target(url=server_root(url), key=key or PLACEHOLDER_KEY, model=model or "strata", context=int(context or 32768), vision=vision)
 
 
 def render(h: Harness, t: Target) -> dict:

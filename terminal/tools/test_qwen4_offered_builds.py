@@ -87,10 +87,10 @@ class OfferedBuilds(unittest.TestCase):
             self.assertEqual(F.offered_builds("sycl"), tuple(g for g in F.GGUF_BUILDS if g != F.MINI_BUILD) + tuple(F.BUILDS))
             self.assertEqual(F.default_build_for("sycl"), "UD-Q4_K_XL")
         with mock.patch.object(F, "engine_has_program", return_value=True), mock.patch.object(F, "installed_engine_version", lambda components=None: None):   # an installed engine that holds it: on cuda / hip as before; on Intel only with the capability flag
-            self.assertEqual(F.offered_builds("hip"), tuple(F.BUILDS) + tuple(g for g in F.GGUF_BUILDS if g != "GSQ-RCO-Q2_K_XL" and g != F.MINI_BUILD))
+            self.assertEqual(F.offered_builds("hip"), tuple(F.BUILDS) + tuple(g for g in F.GGUF_BUILDS if g not in ("GSQ-RCO-Q2_K_XL", "UkisAI-GSQ-RCO-Q2_K_XL", F.MINI_BUILD)))   # fork: our Qwen4-MINI is a CUDA offer
             self.assertEqual(F.offered_builds("sycl"), tuple(g for g in F.GGUF_BUILDS if g != F.MINI_BUILD))
         with mock.patch.object(F, "engine_has_program", return_value=False), mock.patch.object(F, "installed_engine_version", lambda components=None: None):  # an old engine without it on cuda keeps the tiers listed (the page says it needs a newer engine)
-            self.assertEqual(F.offered_builds("cuda"), tuple(F.BUILDS) + tuple(g for g in F.GGUF_BUILDS if g != "GSQ-RCO-Q2_K_XL"))   # fork: Qwen4-MINI stays on cuda (its engine); only the Intel-only Q2_K_XL is hidden here
+            self.assertEqual(F.offered_builds("cuda"), tuple(F.BUILDS) + tuple(g for g in F.GGUF_BUILDS if g not in ("GSQ-RCO-Q2_K_XL", "UkisAI-GSQ-RCO-Q2_K_XL")))   # fork: Qwen4-MINI stays on cuda (its engine); only the Intel-only Q2_K_XL ones are hidden here
 
     def test_the_table_is_what_the_packaging_scripts_build(self):
         for backend, names in SCRIPTS.items():
@@ -109,13 +109,13 @@ class OfferedBuilds(unittest.TestCase):
                 if name == "intel":
                     self.assertEqual(models, [g for g in F.GGUF_BUILDS if g != F.MINI_BUILD], "only what runs without a tier-declaring port: the GGUF builds, UD-Q4_K_XL first")   # fork (0.2.29): our Qwen4-MINI is CUDA-only
                 elif rows:
-                    want = list(F.BUILDS) + [g for g in F.GGUF_BUILDS if g != "GSQ-RCO-Q2_K_XL" and (name != "mac" or g not in F.GSQ_BUILDS) and (name == "nvidia" or g != F.MINI_BUILD)]          # (a Mac never lists ISTA-DASLab's GSQ-RCO builds; fork (0.2.29): AMD and Mac never list our Qwen4-MINI either — its engine is the CUDA one)
+                    want = list(F.BUILDS) + [g for g in F.GGUF_BUILDS if g not in ("GSQ-RCO-Q2_K_XL", "UkisAI-GSQ-RCO-Q2_K_XL") and (name != "mac" or g not in F.GSQ_BUILDS) and (name == "nvidia" or g != F.MINI_BUILD)]          # (a Mac never lists ISTA-DASLab's GSQ-RCO builds; fork (0.2.29): AMD and Mac never list our Qwen4-MINI either — its engine is the CUDA one)
                     self.assertEqual(models, want, name)
 
     def test_the_0_2_28_app_gets_no_gsq_rco_rows_and_the_next_app_does(self):
         """Control 0.1.76 under the 0.2.28 app (STRATA_APP_VERSION from the desktop shell): GSQ-RCO is Terminal-only until app 0.2.29 (owner 12-07)."""
         h = hw("nvidia", "RTX 4090", 24.0)
-        for app, gsq in (("0.2.28", False), ("garbage", False), ("0.2.29", True), (None, True)):
+        for app, gsq, q4km in (("0.2.28", False, False), ("garbage", False, False), ("0.2.29", True, False), ("0.2.30", True, False), ("0.2.31", True, True), (None, True, True)):          # q4km: UD-Q4_K_M is in the app's tables from 0.2.31
             with self.subTest(app=app), tempfile.TemporaryDirectory() as d, mock.patch.dict("os.environ", {} if app is None else {"STRATA_APP_VERSION": app}), \
                     mock.patch.object(F, "installed_engine_version", lambda components=None: None):
                 s = M.Strata(Path(d), HERE.parent)
@@ -123,7 +123,7 @@ class OfferedBuilds(unittest.TestCase):
                     rows = [f for f in s.model_table(h) if f["family"] == F.FAMILY]
                 models = [size["model"] for f in rows for size in f["sizes"]]
                 self.assertTrue(models, app)
-                self.assertEqual(models, list(F.BUILDS) + [g for g in F.GGUF_BUILDS if g != "GSQ-RCO-Q2_K_XL" and (gsq or (g not in F.GSQ_BUILDS and g != F.MINI_BUILD))], app)          # fork (0.2.29): the old app hides our Qwen4-MINI too (its lists never knew it)
+                self.assertEqual(models, list(F.BUILDS) + [g for g in F.GGUF_BUILDS if g not in ("GSQ-RCO-Q2_K_XL", "UkisAI-GSQ-RCO-Q2_K_XL") and (gsq or (g not in F.GSQ_BUILDS and g != F.MINI_BUILD)) and (q4km or g not in ("UD-Q4_K_M", *F.ABL_BUILDS, *F.UKIS_BUILDS))], app)          # fork (0.2.29): the old app hides our Qwen4-MINI too (its lists never knew it)
 
 
 if __name__ == "__main__":
