@@ -5,6 +5,7 @@ answers crawl. This module lists the compute apps nvidia-smi sees on a given GPU
 refuse, on cards where two engines cannot coexist) at start instead of leaving the user with a mystery.
 """
 import subprocess
+from pathlib import Path
 
 
 def _nvidia_smi(query, gpu=None):
@@ -62,6 +63,22 @@ def gpu_processes(gpu, exclude_pids=()):
     return found
 
 
+def _engine_like(pid):
+    """True when the process behind a GPU compute app can be an inference engine.
+
+    nvidia-smi lists every compute app, and a desktop process (the remote-desktop server on a laptop
+    keeps ~120 MiB) is not one: counting it refused every start on a 4 GB card. A process whose name
+    cannot be read stays counted - the gate must stay conservative for the case it was built for.
+    """
+    try:
+        comm = Path(f"/proc/{pid}/comm").read_text().strip().lower()
+    except Exception:
+        return True
+    if not comm:
+        return True
+    return comm.startswith(("llama", "strata", "gguf", "vllm", "python"))
+
+
 def foreign_engine_processes(gpu, own_pids=()):
     """The compute apps on this GPU that are not ours - what serve must announce before the first answer crawls."""
-    return gpu_processes(gpu, exclude_pids=set(own_pids))
+    return [(pid, mib) for pid, mib in gpu_processes(gpu, exclude_pids=set(own_pids)) if _engine_like(pid)]
