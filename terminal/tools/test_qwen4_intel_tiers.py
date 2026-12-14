@@ -16,8 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from strata_control import qwen4_family as F, qwen4_fit  # noqa: E402
 
 TIERS = tuple(F.BUILDS)
-UD = tuple(g for g in F.GGUF_BUILDS if g not in F.GSQ_BUILDS)
-ALL_GGUFS = tuple(F.GGUF_BUILDS)
+UD = tuple(g for g in F.GGUF_BUILDS if g not in F.GSQ_BUILDS and g != F.MINI_BUILD)   # fork (mini_strata): Qwen4-MINI rides in GGUF_BUILDS but its row says cuda-only, so it is never part of an Intel offer
+ALL_GGUFS = tuple(g for g in F.GGUF_BUILDS if g != F.MINI_BUILD)                      # fork: on sycl the MINI row stays hidden whatever the engine version
 FLAG = F.ENGINE_CAPABILITY_FLAGS["sycl_tiers"]
 
 
@@ -84,6 +84,7 @@ class Offer(unittest.TestCase):
         for backend in ("cuda", "hip"):
             for kw in ({"declares": True}, {"declares": False}):
                 offered, default = self.offered(backend=backend, **kw)
+                # fork: the Qwen4-MINI row shares the GSQ engine-version gate (these cases run an 0.1.75 engine), so it is not offered here either
                 self.assertEqual(offered, TIERS + UD, (backend, kw))
                 self.assertEqual(default, "Compact", (backend, kw))
 
