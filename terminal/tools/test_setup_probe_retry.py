@@ -64,7 +64,10 @@ class ProbeRetry(unittest.TestCase):
     def test_parallel_download_uses_the_probe(self):
         text = (ROOT / "setup.py").read_text(encoding="utf-8")
         at = text.index("def parallel_download(")
-        self.assertIn("if not _probe_ranges(src):", text[at:at + 800])
+        # the body of that def, not a fixed window: upstream's 0.2.31 (W1-16) grew
+        # the signature and docstring past 800 chars, which broke the window pin
+        end = text.index("\ndef ", at + 1)
+        self.assertIn("if not _probe_ranges(src):", text[at:end])
 
 
 if __name__ == "__main__":
