@@ -55,6 +55,12 @@ def build_two(parent: Path, version: str, key: dict, *, second: bool = True) -> 
 
 
 class Installed(TS.Base):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.dict(os.environ, {"STRATA_QWEN4_ON_MAIN": "0"})       # these tests are about the standalone host: the route default (it reads this PC's card) stays out
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def put(self, second: bool = True, version: str = "0.2.30") -> Path:
         """The package copied into <components>/shapes/q4_lite/engine/ (what the install leaves); returns its folder."""
         folder = build_two(self.root / f"two-{version}-{int(second)}", version, self.key, second=second)
