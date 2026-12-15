@@ -1,6 +1,6 @@
 """The Inkling-2-Mini lineup of 0.2.23 (owner decision 2026-11-26).
 
-Offered, in this order everywhere: the Strata packs SQ-20, SQ-15, SQ-10; GSQ-RCO IQ3_S (ISTA-DASLab); Unsloth UD-Q4_K_XL.
+Offered, in this order everywhere: the Strata packs SQ-20, SQ-15, SQ-10; GSQ-RCO IQ3_S (ISTA-DASLab); Unsloth UD-Q4_K_XL; our own Inkling-MINI IQ2_XXS (keinebenutzer).
 The other nine Unsloth quants are not offered any more, but an install that has one keeps working and shows it as installed, "no longer offered".
 DFlash 2 is the only drafter of every build: its file is fetched beside every model, no DSpark file is fetched, and without the file there is no drafter.
 
@@ -25,7 +25,7 @@ from strata_control import inkling_fit as T  # noqa: E402
 
 import setup  # noqa: E402
 
-OFFERED = ("SQ-20", "SQ-15", "SQ-10", "GSQ-RCO-IQ3_S", "UD-Q4_K_XL")
+OFFERED = ("SQ-20", "SQ-15", "SQ-10", "GSQ-RCO-IQ3_S", "UD-Q4_K_XL", "Inkling-MINI")
 LEGACY = ("UD-Q8_K_XL", "UD-Q4_K_M", "UD-IQ4_XS", "UD-Q3_K_XL", "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-IQ2_XXS", "UD-IQ1_M", "UD-IQ1_S")
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 
@@ -85,7 +85,7 @@ class Pins(unittest.TestCase):
         self.assertEqual(F.pins_for(F.UNSLOTH_OFFERED_FILE), [F.FILES[F.UNSLOTH_OFFERED_FILE], (17_629_759_456, "e62d463c135ffe283df8d94b279a96ca145ac128b52ce854478613045bf4de15")])
 
     def test_only_the_offered_files_are_downloads(self):
-        self.assertEqual(set(F.FILES), {F.SQ20_FILE, "Inkling-2-Mini-SQ-15.strata", "Inkling-2-Mini-SQ-10.strata", F.VISION_FILE, F.GSQ_IQ3S_FILE, F.UNSLOTH_OFFERED_FILE})
+        self.assertEqual(set(F.FILES), {F.SQ20_FILE, "Inkling-2-Mini-SQ-15.strata", "Inkling-2-Mini-SQ-10.strata", F.VISION_FILE, F.GSQ_IQ3S_FILE, F.UNSLOTH_OFFERED_FILE, F.MINI_IQ2XXS_FILE})
         for b in LEGACY:
             self.assertNotIn(T.BUILDS[b]["file"], F.FILES, b)
             self.assertIn(T.BUILDS[b]["file"], F.LEGACY_FILES, b)                    # but a file an install has is recognised
@@ -98,7 +98,7 @@ class Pins(unittest.TestCase):
             self.assertRegex(sha, r"^[0-9a-f]{64}$", name)
 
     def test_every_download_goes_through_a_pinned_commit(self):
-        for name in (F.GSQ_IQ3S_FILE, F.UNSLOTH_OFFERED_FILE):
+        for name in (F.GSQ_IQ3S_FILE, F.UNSLOTH_OFFERED_FILE, F.MINI_IQ2XXS_FILE):
             for src in F.sources_for(name, env={}):
                 self.assertRegex(src["base"], r"/resolve/[0-9a-f]{40}$", name)
         # a quant that is no longer offered keeps its own (0.2.22) commit, so a check of a file already there still goes to the bytes it was pinned to
@@ -129,12 +129,14 @@ class Pins(unittest.TestCase):
         self.assertEqual(len(F.sources(env={})), 1)
         self.assertEqual(len(F.gguf_sources(env={})), 1)
         self.assertEqual(len(F.gsq_sources(env={})), 1)
+        self.assertEqual(len(F.mini_sources(env={})), 1)
 
     def test_a_mirror_still_wins_for_every_file(self):
         env = {F.SOURCE_ENV: "https://example.org/mirror"}
         for name in (F.SQ20_FILE, F.GSQ_IQ3S_FILE, F.UNSLOTH_OFFERED_FILE):
             self.assertEqual(F.sources_for(name, env=env)[0]["base"], "https://example.org/mirror", name)
         self.assertEqual(F.sources_for(F.GSQ_IQ3S_FILE, env={F.GSQ_SOURCE_ENV: "https://example.org/g"})[0]["base"], "https://example.org/g")
+        self.assertEqual(F.sources_for(F.MINI_IQ2XXS_FILE, env={F.MINI_SOURCE_ENV: "https://example.org/m"})[0]["base"], "https://example.org/m")
 
     def test_credit_and_licences(self):
         self.assertEqual(F.BUILD_CREDIT["GSQ-RCO-IQ3_S"], "GSQ + RCO by IST Austria DASLab, Apache-2.0")
@@ -160,7 +162,7 @@ class Order(unittest.TestCase):
     def test_the_nine_other_unsloth_quants_are_legacy_and_everything_still_knows_them(self):
         self.assertEqual(T.LEGACY_ORDER, LEGACY)
         self.assertEqual(tuple(setup.INKLING_FAMILIES[F.FAMILY]["legacy_models"]), LEGACY)
-        self.assertEqual(set(T.GGUF_ORDER), {"GSQ-RCO-IQ3_S", "UD-Q4_K_XL", *LEGACY})
+        self.assertEqual(set(T.GGUF_ORDER), {"GSQ-RCO-IQ3_S", "UD-Q4_K_XL", "Inkling-MINI", *LEGACY})
         for b in LEGACY:
             self.assertIn(b, T.BUILDS)
             self.assertFalse(F.is_offered(b))
@@ -173,7 +175,7 @@ class Order(unittest.TestCase):
     def test_nothing_recommends_or_menus_a_legacy_quant(self):
         for vram, ram in ((4, 16), (8, 32), (12, 64), (16, 32), (24, 64), (48, 128)):
             self.assertIn(T.recommend(vram, ram, False)["build"], T.STRATA_ORDER)
-        self.assertEqual(len(setup.inkling_menu_lines(12.0, 32.0, False)), 5)
+        self.assertEqual(len(setup.inkling_menu_lines(12.0, 32.0, False)), 6)
 
     def test_download_size_counts_the_model_the_vision_file_and_the_dflash2_file(self):
         for b in OFFERED:
@@ -186,6 +188,8 @@ class Order(unittest.TestCase):
 
     def test_files_of(self):
         self.assertEqual(F.files_of("SQ-20"), [F.SQ20_FILE, F.VISION_FILE])
+        self.assertEqual(F.files_of("Inkling-MINI", vision=False), [F.MINI_IQ2XXS_FILE])
+        self.assertEqual(F.files_of("Inkling-MINI", True, drafter=True), [F.MINI_IQ2XXS_FILE, F.VISION_FILE, F.DFLASH2_FILE])
         self.assertEqual(F.files_of("GSQ-RCO-IQ3_S", vision=False), [F.GSQ_IQ3S_FILE])
         self.assertEqual(F.files_of("UD-Q4_K_XL", True, drafter=True), [F.UNSLOTH_OFFERED_FILE, F.VISION_FILE, F.DFLASH2_FILE])
         self.assertEqual(F.files_of("UD-Q4_K_XL", True, dspark=True), [F.UNSLOTH_OFFERED_FILE, F.VISION_FILE])      # the old switch is ignored: no DSpark file
@@ -223,7 +227,7 @@ class Order(unittest.TestCase):
                 sq15 = next(x for x in self._ink_sizes(s) if x["model"] == "SQ-15")
                 self.assertEqual(sq15.get("update_available", False), want, vision)
 
-    def test_the_model_table_lists_the_five_in_order_and_hides_the_rest(self):
+    def test_the_model_table_lists_the_offered_in_order_and_hides_the_rest(self):
         sizes = self._ink_sizes(self._strata())
         self.assertEqual([x["model"] for x in sizes], list(OFFERED))
         self.assertTrue(all(x.get("offered", True) for x in sizes))
@@ -279,6 +283,7 @@ class Order(unittest.TestCase):
         self.assertEqual(f(19_346_685_952, "Inkling-2-Mini-SQ-20.strata"), "SQ-20")
         self.assertEqual(f(11_425_259_648, "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf"), "GSQ-RCO-IQ3_S")
         self.assertEqual(f(17_629_760_736, "Inkling-2-Mini-UD-Q4_K_XL.gguf"), "UD-Q4_K_XL")
+        self.assertEqual(f(9_894_187_040, "Inkling-2-Mini-MINI-IQ2_XXS.gguf"), "Inkling-MINI")
         for b in LEGACY:
             self.assertEqual(f(8_000_000_000, T.BUILDS[b]["file"]), b)
 
@@ -363,12 +368,14 @@ class NoDsparkFetch(unittest.TestCase):
                 self.assertNotIn("dspark", n.lower())
                 self.assertNotEqual(n, F.MTP_FILE)
         community = setup.INKLING_COMMUNITY_SOURCES
-        for key in ("gguf", "gsq"):
+        for key in ("gguf", "gsq", "mini"):
             self.assertNotIn("dspark", community[key])
             self.assertEqual(community[key]["dflash2"], F.DFLASH2_FILE)
         self.assertEqual(community["gsq"]["repo"], F.GSQ_REPO)
         self.assertEqual(community["gguf"]["repo"], F.UNSLOTH_REPO)
+        self.assertEqual(community["mini"]["repo"], F.MINI_REPO)
         self.assertEqual(list(community["gguf"]["models"]), ["UD-Q4_K_XL"])
+        self.assertEqual(list(community["mini"]["models"]), ["Inkling-MINI"])
 
     def test_the_old_files_are_still_recognised_never_fetched(self):
         self.assertIn(F.DSPARK_GGUF_FILE, F.LEGACY_FILES)
@@ -585,7 +592,7 @@ class Credits(unittest.TestCase):
         for other in ("Inco AI", "z-lab"):
             self.assertNotIn(other, paragraph, other)
 
-    def test_the_docs_list_the_five_builds_and_the_gsq_credit(self):
+    def test_the_docs_list_the_offered_builds_and_the_gsq_credit(self):
         readme = (ROOT.parent / "README.md").read_text(encoding="utf-8")
         i = readme.index("<b>Inkling 2 Mini</b>")
         section = readme[i:readme.index("</details>", i)]
@@ -596,6 +603,8 @@ class Credits(unittest.TestCase):
             self.assertNotIn(gone.replace("_", "\\_"), section, gone)
         self.assertLess(section.index("**Strata**"), section.index("**GSQ-RCO**"))
         self.assertLess(section.index("**GSQ-RCO**"), section.index("**Unsloth**"))
+        self.assertIn("Inkling-MINI (9.89 GB)", section)
+        self.assertIn("hf download hf://keinebenutzer/Inkling-2-Mini-MINI-IQ2_XXS", section)
         models = (ROOT.parent / "docs" / "MODELS.md").read_text(encoding="utf-8")
         self.assertIn("GSQ + RCO by IST Austria DASLab, Apache-2.0", models)
 

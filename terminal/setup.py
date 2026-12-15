@@ -955,6 +955,20 @@ INKLING_COMMUNITY_SOURCES = {
         "sha256": {inkling_family.UNSLOTH_OFFERED_FILE: inkling_family.UNSLOTH_OFFERED_PIN},
         "dflash2": inkling_family.DFLASH2_FILE,
     },
+    "mini": {
+        "title": "Inkling-2-Mini (Inkling-MINI IQ2_XXS GGUF, our own quant)",
+        "repo": inkling_family.MINI_REPO,
+        "format": "gguf",
+        "arch": "inkling2_loop",
+        "exe": "component:strata-inkling",
+        "recommended_default": False,
+        "credit": inkling_family.BUILD_CREDIT["Inkling-MINI"],
+        # our own IQ2_XXS quant (keinebenutzer): the smallest build, made for 4 GiB cards; install with --family inkling-2-mini --model Inkling-MINI
+        "models": {"Inkling-MINI": {"file": inkling_fit.BUILDS["Inkling-MINI"]["file"], "ram_gb": int(-(-inkling_fit.BUILDS["Inkling-MINI"]["footprint_gb"] // 1)),
+                                    "about": inkling_family.BUILD_ABOUT["Inkling-MINI"]}},
+        "sha256": {inkling_family.MINI_IQ2XXS_FILE: inkling_family.MINI_IQ2XXS_PIN},
+        "dflash2": inkling_family.DFLASH2_FILE,                 # the same DFlash 2 drafter as every other build (the repo's mix file is byte-identical to the pin)
+    },
 }
 
 

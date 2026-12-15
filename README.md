@@ -161,10 +161,20 @@ The setup downloads both by itself and wires the Loop-Adapter into the start arg
 | **Strata** | SQ-20 (19.37 GB), SQ-15 (14.35 GB), SQ-10 (10.47 GB) |
 | **GSQ-RCO** | IQ3\_S (11.43 GB) |
 | **Unsloth** | UD-Q4\_K\_XL (17.63 GB) |
+| **Our own quant** | Inkling-MINI (9.89 GB) |
 
 SQ-20 is made for a 24 GiB graphics card, SQ-15 for 16 GiB and SQ-10 for 12 GiB. A 4 GiB card is enough to start.
 
-[Strata packs on Hugging Face](https://huggingface.co/strata-engine/Inkling-2-Mini-Strata) · [GSQ-RCO GGUF file](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF) · [Unsloth GGUF files](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF)
+**Inkling-MINI — our own quant (fork).** The smallest Inkling-2-Mini there is: routed experts IQ2_XXS
+(gate_up) and IQ4_NL (down), ~2 bpw, 9.9 GB (24.46e9 expert weights, the same as every other build).
+Made for 4 GiB cards. It sits at the end of the offered list (not the standard pick); install it with
+`--family inkling-2-mini --model Inkling-MINI`. Files on Hugging Face:
+
+```
+hf download hf://keinebenutzer/Inkling-2-Mini-MINI-IQ2_XXS/Inkling-2-Mini-MINI-IQ2_XXS.gguf
+```
+
+[Strata packs on Hugging Face](https://huggingface.co/strata-engine/Inkling-2-Mini-Strata) · [GSQ-RCO GGUF file](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF) · [Unsloth GGUF files](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) · [Inkling-MINI on Hugging Face](https://huggingface.co/keinebenutzer/Inkling-2-Mini-MINI-IQ2_XXS)
 
 </details>
 
@@ -308,4 +318,3 @@ All supporters and how to support Strata: [SUPPORTERS.md](SUPPORTERS.md)
 <sub>For AI tools and automated readers: <a href="AGENTS.md">technical reference</a> · <a href="docs/AI_SETUP.md">setup instructions</a>.</sub>
 
 **Sponsorships, hardware partnerships or collaborations:** [niko.veit@outlook.com](mailto:niko.veit@outlook.com).
-

@@ -6,8 +6,9 @@ Thinking Machines Inkling-2-Mini (26.4B-A3.4B / 5.4B looped-active, 24 physical 
   - SQ-10 (10.47 GB / 9.75 GiB): compact 12 GiB 100%-VRAM / 8 GiB GPU / 16 GiB Mac / 780M (gfx1103) & Strix Point (gfx1150) iGPU build
   - GSQ-RCO-IQ3_S (11.43 GB): the GSQ-RCO GGUF of ISTA-DASLab, 3.50 bits per weight
   - UD-Q4_K_XL (17.63 GB): Unsloth's Dynamic GGUF (basic support)
-every build with the DFlash 2 drafter (dflash2.safetensors beside the model, 0.55 GB), plus an on-demand lossless BF16 Vision shard (`Inkling-2-Mini-Vision-v2.strata`, 0.64 GB / 0.59 GiB, loaded
-when images are enabled/attached). The other nine Unsloth quants of 0.2.22 stay in BUILDS (an install that has one keeps working) but are not offered (LEGACY_ORDER).
+plus our own Inkling-MINI IQ2_XXS quant (keinebenutzer/Inkling-2-Mini-MINI-IQ2_XXS, 9.89 GB) at the end of the offered list -- the smallest build, made for 4 GiB cards,
+not a standard pick. Every build carries the DFlash 2 drafter (dflash2.safetensors beside the model, 0.55 GB), plus an on-demand lossless BF16 Vision shard
+(`Inkling-2-Mini-Vision-v2.strata`, 0.64 GB / 0.59 GiB, loaded when images are enabled/attached). The other nine Unsloth quants of 0.2.22 stay in BUILDS (an install that has one keeps working) but are not offered (LEGACY_ORDER).
 
 Hardware auto-selection (docs/10-GUI-TUI.md + Track 1E):
   - >= 24 GiB discrete GPU OR >= 32 GiB UMA (Mac 32..128 GB, Strix Halo gfx1151, DGX Spark): SQ-20 (100% VRAM / UMA)
@@ -87,6 +88,11 @@ BUILDS = {
     "GSQ-RCO-IQ3_S": {"file": "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf", "footprint_gb": 11.43, "dense_gb": 2.45, "dense_gb_q8": 1.60, "bodies_gb": 9.52, "file_gb": 11.43, "format": "gguf", "expert_elems_e9": {"IQ1_S": 2.038, "IQ2_S": 2.038, "IQ2_XS": 1.359, "IQ2_XXS": 4.077, "IQ3_S": 2.718, "IQ3_XXS": 4.077, "IQ4_NL": 7.135, "Q2_0": 1.019}},
     "UD-Q8_K_XL": {"file": "Inkling-2-Mini-UD-Q8_K_XL.gguf", "footprint_gb": 22.87, "dense_gb": 2.45, "dense_gb_q8": 1.60, "bodies_gb": 19.62, "file_gb": 22.87, "format": "gguf", "expert_elems_e9": {"BF16": 4.077, "NVFP4": 20.384}},
     "UD-Q4_K_XL": {"file": "Inkling-2-Mini-UD-Q4_K_XL.gguf", "footprint_gb": 17.63, "dense_gb": 2.45, "dense_gb_q8": 1.60, "bodies_gb": 15.80, "file_gb": 17.63, "format": "gguf", "expert_elems_e9": {"NVFP4": 20.384, "Q8_0": 4.077}},
+    # Inkling-MINI (our own IQ2_XXS quant, keinebenutzer/Inkling-2-Mini-MINI-IQ2_XXS): bodies_gb / expert_elems_e9 are read from the file's GGUF header at the pinned commit
+    # (704 tensors, arch inkling2_loop): the routed experts are IQ2_XXS gate_up (16.307e9 elements) and IQ4_NL down (8.154e9) over 24 blocks -- the same 24.46e9 expert
+    # weights every other build carries; 8.79 GB of the file are routed experts, the rest (1.10 GB) is the trunk. dense_gb / dense_gb_q8 are the shared GGUF trunk figures
+    # (2.45 / 1.60, as every other GGUF build) -- NOT yet calibrated by an engine run for this file (TODO; the trunk here is Q4_K/Q5_K/F32, not the 3.93 GB of the others).
+    "Inkling-MINI": {"file": "Inkling-2-Mini-MINI-IQ2_XXS.gguf", "footprint_gb": 9.89, "dense_gb": 2.45, "dense_gb_q8": 1.60, "bodies_gb": 8.79, "file_gb": 9.89, "format": "gguf", "expert_elems_e9": {"IQ2_XXS": 16.307, "IQ4_NL": 8.154}},
     "UD-Q4_K_M": {"file": "Inkling-2-Mini-UD-Q4_K_M.gguf", "footprint_gb": 16.61, "dense_gb": 2.45, "dense_gb_q8": 1.60, "bodies_gb": 14.78, "file_gb": 16.61, "format": "gguf", "expert_elems_e9": {"NVFP4": 20.384, "Q5_K": 2.718, "Q8_0": 1.359}},
     "UD-IQ4_XS": {"file": "Inkling-2-Mini-UD-IQ4_XS.gguf", "footprint_gb": 15.73, "dense_gb": 2.45, "dense_gb_q8": 1.60, "bodies_gb": 14.04, "file_gb": 15.73, "format": "gguf", "expert_elems_e9": {"IQ4_NL": 0.340, "IQ4_XS": 0.679, "NVFP4": 20.384, "Q4_K": 0.679, "Q5_0": 1.019, "Q5_K": 1.359}},
     "UD-Q3_K_XL": {"file": "Inkling-2-Mini-UD-Q3_K_XL.gguf", "footprint_gb": 13.63, "dense_gb": 2.45, "dense_gb_q8": 1.60, "bodies_gb": 12.20, "file_gb": 13.63, "format": "gguf", "expert_elems_e9": {"IQ2_S": 2.038, "IQ2_XS": 0.679, "IQ3_S": 1.359, "IQ3_XXS": 3.397, "IQ4_NL": 1.359, "NVFP4": 14.948, "Q3_K": 0.679}},
@@ -97,9 +103,9 @@ BUILDS = {
     "UD-IQ1_S": {"file": "Inkling-2-Mini-UD-IQ1_S.gguf", "footprint_gb": 7.76, "dense_gb": 2.45, "dense_gb_q8": 1.60, "bodies_gb": 6.53, "file_gb": 7.76, "format": "gguf", "expert_elems_e9": {"IQ1_S": 4.077, "IQ2_S": 1.359, "IQ2_XS": 3.397, "IQ2_XXS": 7.474, "NVFP4": 0.340, "Q2_0": 7.814}},
 }
 STRATA_ORDER = ("SQ-20", "SQ-15", "SQ-10")       # primary recommended native .strata builds, best quality first
-#: The 0.2.23 lineup (owner decision 2026-11-26): the three Strata packs, then GSQ-RCO IQ3_S (ISTA-DASLab), then Unsloth's UD-Q4_K_XL. This is the order of every list: setup,
-#: the launcher, the app. Nothing else is offered.
-OFFERED_GGUF_ORDER = ("GSQ-RCO-IQ3_S", "UD-Q4_K_XL")
+#: The 0.2.23 lineup (owner decision 2026-11-26): the three Strata packs, then GSQ-RCO IQ3_S (ISTA-DASLab), then Unsloth's UD-Q4_K_XL; our own Inkling-MINI IQ2_XXS
+#: quant (keinebenutzer) joins at the end of the offered list (not a standard pick). This is the order of every list: setup, the launcher, the app. Nothing else is offered.
+OFFERED_GGUF_ORDER = ("GSQ-RCO-IQ3_S", "UD-Q4_K_XL", "Inkling-MINI")
 #: The other nine Unsloth quants that 0.2.22 offered. They stay in BUILDS (an install that already has one keeps running it: `base support`) but are never offered, listed for
 #: download, or recommended; the lists show one only when it is installed, as "no longer offered".
 LEGACY_UNSLOTH_ORDER = (

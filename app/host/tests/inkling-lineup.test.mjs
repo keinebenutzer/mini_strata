@@ -1,6 +1,6 @@
 /**
  * The Inkling-2-Mini lineup of 0.2.23 (owner decision 2026-11-26) in the app:
- * Strata packs first (SQ-20, SQ-15, SQ-10), then GSQ-RCO IQ3_S, then Unsloth UD-Q4_K_XL; a quant that is no longer offered is listed only
+ * Strata packs first (SQ-20, SQ-15, SQ-10), then GSQ-RCO IQ3_S, then Unsloth UD-Q4_K_XL, then our own Inkling-MINI IQ2_XXS; a quant that is no longer offered is listed only
  * while it is installed, last, marked "no longer offered"; DFlash 2 is the one drafting word.
  */
 import test from 'node:test';
@@ -21,20 +21,20 @@ const size = (model, extra = {}) => ({
   id: `inkling-2-mini-${model.toLowerCase()}`, model, about: '', download_gb: 12, ram_needed_gb: 12, experts_gb: 10, on_this_pc: 'fits', installed: false, images: true, ...extra,
 });
 const family = sizes => ({ family: 'inkling-2-mini', title: 'Inkling-2-Mini', about: '', images: true, sizes });
-const OFFERED = ['SQ-20', 'GSQ-RCO-IQ3_S', 'UD-Q4_K_XL', 'SQ-15', 'SQ-10'];
+const OFFERED = ['SQ-20', 'GSQ-RCO-IQ3_S', 'UD-Q4_K_XL', 'SQ-15', 'SQ-10', 'Inkling-MINI'];
 const inkling = families => catalog.nativeCatalogModels(families).find(g => g.family === 'inkling-2-mini');
 
-test('the five offered versions are listed in the owner order (SQ-20, GSQ-RCO IQ3_S, UD-Q4_K_XL first, then SQ-15, SQ-10), whatever order Control sent them in', () => {
-  const asSent = ['UD-Q4_K_XL', 'GSQ-RCO-IQ3_S', 'SQ-10', 'SQ-15', 'SQ-20'];
+test('the offered versions are listed in the owner order (SQ-20, GSQ-RCO IQ3_S, UD-Q4_K_XL first, then SQ-15, SQ-10, then Inkling-MINI), whatever order Control sent them in', () => {
+  const asSent = ['UD-Q4_K_XL', 'GSQ-RCO-IQ3_S', 'SQ-10', 'SQ-15', 'SQ-20', 'Inkling-MINI'];
   assert.deepEqual(inkling([family(asSent.map(m => size(m)))]).sizes.map(s => s.model), OFFERED);
   assert.deepEqual(inkling([family(OFFERED.map(m => size(m)))]).sizes.map(s => s.model), OFFERED);
   assert.deepEqual(OFFERED.filter(m => catalog.isInklingPrimary(m)), ['SQ-20', 'GSQ-RCO-IQ3_S', 'UD-Q4_K_XL']);
 });
 
-test('the primary trio (SQ-20, GSQ-RCO IQ3_S, UD-Q4_K_XL) comes first, followed by SQ-15 and SQ-10', () => {
-  const sent = ['SQ-15', 'UD-Q4_K_XL', 'SQ-10', 'GSQ-RCO-IQ3_S', 'SQ-20'];
+test('the primary trio (SQ-20, GSQ-RCO IQ3_S, UD-Q4_K_XL) comes first, followed by SQ-15, SQ-10 and Inkling-MINI', () => {
+  const sent = ['SQ-15', 'UD-Q4_K_XL', 'SQ-10', 'GSQ-RCO-IQ3_S', 'SQ-20', 'Inkling-MINI'];
   assert.deepEqual(catalog.orderInklingSizes(sent.map(m => ({ model: m }))).map(s => s.model), OFFERED);
-  assert.deepEqual(OFFERED.map(m => catalog.inklingRank(m)), [0, 1, 2, 3, 4]);
+  assert.deepEqual(OFFERED.map(m => catalog.inklingRank(m)), [0, 1, 2, 3, 4, 5]);
   assert.ok(catalog.inklingRank('SQ-99') > catalog.inklingRank('SQ-10'), 'an unknown Strata pack goes after the known ones');
   assert.ok(catalog.inklingRank('UD-Q8_K_XL', false) > catalog.inklingRank('SQ-10'), 'a legacy quant is last');
 });
@@ -45,7 +45,7 @@ test('a quant that is no longer offered is hidden unless it is installed, then i
   assert.deepEqual(shown.map(s => s.model), [...OFFERED, 'UD-Q8_K_XL']);
   assert.equal(shown.at(-1).offered, false);
   assert.equal(shown.at(-1).installed, true);
-  assert.ok(shown.slice(0, 5).every(s => s.offered !== false));
+  assert.ok(shown.slice(0, 6).every(s => s.offered !== false));
 });
 
 test('labels: GSQ-RCO is its own edition, UD-Q4_K_XL omits redundant Unsloth prefix in title, the Strata packs have none', () => {
@@ -57,6 +57,8 @@ test('labels: GSQ-RCO is its own edition, UD-Q4_K_XL omits redundant Unsloth pre
   assert.equal(catalog.catalogVersionLabel(by['GSQ-RCO-IQ3_S']), 'GSQ-RCO · IQ3_S');
   assert.equal(catalog.catalogVersionLabel(by['UD-Q4_K_XL']), 'UD-Q4_K_XL');
   assert.equal(catalog.nativeVersionLabel('SQ-20'), 'Lossless');
+  assert.equal(by['Inkling-MINI'].edition, '');
+  assert.equal(catalog.catalogVersionLabel(by['Inkling-MINI']), 'Inkling-MINI');
 });
 
 test('the version list builds its Inkling rows in that order, shows the credit and the no-longer-offered tag, and names GSQ-RCO', () => {

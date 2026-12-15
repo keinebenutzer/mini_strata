@@ -5,6 +5,8 @@
  */
 export const INKLING_ARCH = 'inkling2_loop';
 export const INKLING_FAMILY = 'inkling-2-mini';
+/** The offered Inkling-2-Mini GGUF builds (inkling_fit.OFFERED_GGUF_ORDER), our own Inkling-MINI IQ2_XXS quant last. A catalog mirror of the Python side. */
+export const INKLING_GGUF_BUILDS = ['GSQ-RCO-IQ3_S', 'UD-Q4_K_XL', 'Inkling-MINI'];
 export const isInkling = config => config?.arch === INKLING_ARCH || config?.exe === 'component:strata-inkling' || /(^|[\\/:])strata-inkling(\.exe)?$/i.test(String(config?.exe ?? ''));
 export const isInklingFamily = family => family === INKLING_FAMILY;
 /** Return the `--vision <path>` shard from an Inkling-2-Mini run config's args, or null if absent. */

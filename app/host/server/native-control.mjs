@@ -83,6 +83,7 @@ const INKLING_DISK_PINS={
  'SQ-10':[['Inkling-2-Mini-SQ-10.strata',10471526400]],
  'GSQ-RCO-IQ3_S':[['Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf',11425259648]],
  'UD-Q4_K_XL':[['Inkling-2-Mini-UD-Q4_K_XL.gguf',17629760736],['Inkling-2-Mini-UD-Q4_K_XL.gguf',17629759456]],
+ 'Inkling-MINI':[['Inkling-2-Mini-MINI-IQ2_XXS.gguf',9894187040]],
 };
 const INKLING_VISION_PINS=[['Inkling-2-Mini-Vision-v2.strata',636551168],['Inkling-2-Mini-Vision.strata',636526592]];
 const INKLING_DFLASH2_PINS=[551600700,989975616];
