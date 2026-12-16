@@ -93,7 +93,7 @@ class TestInklingUnslothDirectCatalog(unittest.TestCase):
             ink = next((f for f in table if f["family"] == "inkling-2-mini"), None)
             self.assertIsNotNone(ink)
             names = [row["model"] for row in ink["sizes"]]
-            self.assertEqual(names, ["SQ-20", "SQ-15", "SQ-10", "GSQ-RCO-IQ3_S", "UD-Q4_K_XL"])       # 0.2.23: only these are offered, in this order
+            self.assertEqual(names, ["SQ-20", "SQ-15", "SQ-10", "GSQ-RCO-IQ3_S", "UD-Q4_K_XL", "Inkling-MINI"])       # the offered builds, in this order (our own Inkling-MINI last)
             for q in EXPECTED_UNSLOTH_QUANTS:
                 if q != "UD-Q4_K_XL":
                     self.assertNotIn(q, names)
@@ -108,7 +108,7 @@ class TestInklingUnslothDirectCatalog(unittest.TestCase):
             with mock.patch.object(cat.strata, "inkling_visible", return_value=True):
                 rows = cat.rows(hw)
             ink_rows = [r for r in rows if r.family == "inkling-2-mini"]
-            self.assertEqual([r.model for r in ink_rows], ["SQ-20", "SQ-15", "SQ-10", "GSQ-RCO-IQ3_S", "UD-Q4_K_XL"])
+            self.assertEqual([r.model for r in ink_rows], ["SQ-20", "SQ-15", "SQ-10", "GSQ-RCO-IQ3_S", "UD-Q4_K_XL", "Inkling-MINI"])
             tui_ud = next(r for r in ink_rows if r.model == "GSQ-RCO-IQ3_S")
             self.assertEqual(tui_ud.verdict, "fits")
             self.assertTrue(all(r.offered for r in ink_rows))

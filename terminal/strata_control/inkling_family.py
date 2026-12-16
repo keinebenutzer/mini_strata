@@ -85,6 +85,15 @@ GSQ_REPO = "ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF"                  # Apache-2
 GSQ_COMMIT = "357051619a8805c032e58a9976cea9bddb0832cd"                # head on 2026-11-26 (16:20 UTC)
 GSQ_IQ3S_FILE = "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf"
 GSQ_IQ3S_PIN = (11_425_259_648, "8a3515374c3cd9b65a1677b17e805bb1e32df8e98756e5f0d2fe1837d62aa4cb")
+#: Our own IQ2_XXS quant of Inkling-2-Mini (keinebenutzer): the smallest build, made for 4 GiB cards. Pinned to the repository's head commit (2026-12-10);
+#: the file's bytes and SHA-256 are the quantized file's own (16gb pipeline ~/langsam/inkling_eigen: mainline llama.cpp 279ba5e + imatrix, PIPELINE_DONE).
+#: GGUF header (read from the file at this pin): arch inkling2_loop, 704 tensors, 26.07e9 elements; the routed experts are IQ2_XXS gate_up (16.307e9) and
+#: IQ4_NL down (8.154e9) over 24 blocks -- the same 24.46e9 expert weights every other build carries.
+MINI_REPO = "keinebenutzer/Inkling-2-Mini-MINI-IQ2_XXS"
+MINI_COMMIT = "12b694060f0789554958df791e923af11cca6aee"
+MINI_BUILD = "Inkling-MINI"
+MINI_IQ2XXS_FILE = "Inkling-2-Mini-MINI-IQ2_XXS.gguf"
+MINI_IQ2XXS_PIN = (9_894_187_040, "c32e0ffb5d1b2e15e2b9324e4ab6a9a60ca80bff61e1f5d0e6d85d62d3694b6c")
 #: The card's vision projector (llama.cpp's clip file). Strata's engine does not read it (pictures use the Vision shard); the pin is here so a copy that is already on disk is recognised.
 GSQ_MMPROJ_FILE = "mmproj-Inkling-2-Mini-BF16.gguf"
 GSQ_MMPROJ_PIN = (641_806_176, "4f8608d079a581c585b502b456630d935066e2382c53aa4b2aef0a231505b4ba")
@@ -92,6 +101,7 @@ GSQ_MMPROJ_PIN = (641_806_176, "4f8608d079a581c585b502b456630d935066e2382c53aa4b
 BUILD_CREDIT = {
     "GSQ-RCO-IQ3_S": "GSQ + RCO by IST Austria DASLab, Apache-2.0",
     "UD-Q4_K_XL": "Unsloth Dynamic quantization, Apache-2.0",
+    "Inkling-MINI": "Our own IQ2_XXS quantization of Inkling-2-Mini (Apache-2.0 base)",
 }
 
 #: Unsloth Dynamic GGUF files as 0.2.22 pinned them (commit UNSLOTH_OLD_COMMIT; exact byte sizes & LFS SHA-256 digests). Since 0.2.23 only UD-Q4_K_XL is offered, from the refreshed
@@ -120,6 +130,7 @@ FILES = {
     VISION_FILE: (636_551_168, "34a176505276729b58744fc9ee40a5005bbff9a590d8e1f7dbe82baf33ef07d5"),
     GSQ_IQ3S_FILE: GSQ_IQ3S_PIN,
     UNSLOTH_OFFERED_FILE: UNSLOTH_OFFERED_PIN,
+    MINI_IQ2XXS_FILE: MINI_IQ2XXS_PIN,
 }
 #: Files that are no longer downloaded but are still recognised (an install that has them keeps working): the 0.2.22 SQ-20 and Vision, every other Unsloth quant,
 #: the 0.2.22 pin of UD-Q4_K_XL, Unsloth's DSpark and picture-projector files, the GSQ-RCO projector.
@@ -190,6 +201,7 @@ BUILD_ABOUT = {
     "SQ-10": "compact high-speed build: 100% GPU on 12 GiB cards, 16 GiB Macs, 4–8 GiB hybrid cards, and Radeon 780M / Strix Point 890M iGPUs; DFlash 2 drafter",
     "GSQ-RCO-IQ3_S": "3.5-bit GGUF (11.4 GB), keeps 99.2% of the base model's task average (model card): for 12–16 GiB GPUs or hybrid RAM; DFlash 2 drafter",
     "UD-Q4_K_XL": "Unsloth Dynamic ~4.5-bit GGUF: high-quality GGUF for 16–24 GiB GPUs or hybrid RAM (basic support); DFlash 2 drafter",
+    "Inkling-MINI": "Our own ~2-bit IQ2_XXS GGUF (9.9 GB): the smallest Inkling-2-Mini, made for 4 GiB cards; DFlash 2 drafter",
 }
 #: The quants Strata 0.2.22 offered that 0.2.23 does not. They are never listed for download; an install that already has one keeps running it and the lists show it
 #: as installed, "no longer offered" (their text below is what such a row says).
@@ -211,7 +223,7 @@ def is_gguf_build(build: str | None) -> bool:
 
 
 def is_offered(build: str | None) -> bool:
-    """True for the five builds 0.2.23 offers (inkling_fit.ORDER); False for a legacy quant that may only be installed already."""
+    """True for the builds the family offers (inkling_fit.ORDER); False for a legacy quant that may only be installed already."""
     return str(build or "") in inkling_fit.ORDER
 
 
@@ -332,6 +344,7 @@ SOURCES_FILE = Path(__file__).resolve().parents[1] / "data" / "inkling-sources.j
 SOURCE_ENV = "STRATA_INKLING_SOURCE"
 GGUF_SOURCE_ENV = "STRATA_INKLING_GGUF_SOURCE"
 GSQ_SOURCE_ENV = "STRATA_INKLING_GSQ_SOURCE"
+MINI_SOURCE_ENV = "STRATA_INKLING_MINI_SOURCE"
 
 
 def _is_commit(text: str) -> bool:
@@ -400,6 +413,18 @@ def gsq_sources(env: dict | None = None, cfg: dict | None = None, shipped: Path 
     return out + _shipped("gsq_sources", {"kind": "http", "base": hf_base(GSQ_REPO, GSQ_COMMIT)}, shipped)
 
 
+def mini_sources(env: dict | None = None, cfg: dict | None = None, shipped: Path | None = None) -> list[dict]:
+    """Download sources for our own Inkling-MINI IQ2_XXS GGUF: config `inkling_mini_source`, env STRATA_INKLING_MINI_SOURCE, STRATA_INKLING_SOURCE (a local mirror of everything),
+    then the pinned keinebenutzer commit (MINI_COMMIT)."""
+    env = os.environ if env is None else env
+    out = _normalise((cfg or {}).get("inkling_mini_source"))
+    if env.get(MINI_SOURCE_ENV):
+        out += _normalise(env[MINI_SOURCE_ENV])
+    if env.get(SOURCE_ENV):
+        out += _normalise(env[SOURCE_ENV])
+    return out + _shipped("mini_sources", {"kind": "http", "base": hf_base(MINI_REPO, MINI_COMMIT)}, shipped)
+
+
 DRAFTER_SOURCE_ENV = "STRATA_INKLING_DRAFTER_SOURCE"
 
 
@@ -425,6 +450,8 @@ def sources_for(name: str, env: dict | None = None, cfg: dict | None = None, shi
         return drafter_sources(env=env, cfg=cfg)
     if name in (GSQ_IQ3S_FILE, GSQ_MMPROJ_FILE):
         return gsq_sources(env=env, cfg=cfg, shipped=shipped)
+    if name == MINI_IQ2XXS_FILE:
+        return mini_sources(env=env, cfg=cfg, shipped=shipped)
     if name in UNSLOTH_GGUF_FILES and name != UNSLOTH_OFFERED_FILE:      # a quant that is no longer offered: its 0.2.22 commit (a file that is already there is checked against it)
         return [s if s.get("base") != hf_base(UNSLOTH_REPO, UNSLOTH_COMMIT) else {**s, "base": hf_base(UNSLOTH_REPO, UNSLOTH_OLD_COMMIT)}
                 for s in gguf_sources(env=env, cfg=cfg, shipped=shipped)]

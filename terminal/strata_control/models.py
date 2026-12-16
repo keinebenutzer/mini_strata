@@ -379,6 +379,8 @@ def _inkling_build_for_bytes(total_bytes: int, name: str = "") -> str:
         return "SQ-15"
     if "sq-10" in low or "sq_10" in low:
         return "SQ-10"
+    if "mini-iq2_xxs" in low:                                # our own Inkling-MINI IQ2_XXS (Inkling-2-Mini-MINI-IQ2_XXS.gguf); "inkling-mini" is not a contiguous substring here
+        return "Inkling-MINI"
     from strata_control import inkling_fit
     for b in inkling_fit.GGUF_ORDER:                    # every GGUF build the engine reads: the offered ones and the quants that are no longer offered
         if b.lower() in low:
