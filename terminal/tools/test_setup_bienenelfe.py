@@ -19,16 +19,33 @@ class BienenelfeSetup(unittest.TestCase):
         fam = setup.BIENENELFE_FAMILIES["bienenelfe"]
         self.assertEqual(fam["arch"], "bienenelfe1")
         self.assertEqual(fam["file"], "Bienenelfe-Mini-{q}.gguf")
-        self.assertEqual(set(fam["models"]), {"Q4_K_M", "Q6_K"})     # the two quants the user tested
+        self.assertEqual(set(fam["models"]), {"Q4_K_M", "Q6_K", "FREI-Q4_K_M"})   # the two quants the user tested + our uncensored build
         self.assertEqual(set(fam["sha256"]),
-                         {"Bienenelfe-Mini-Q4_K_M.gguf", "Bienenelfe-Mini-Q6_K.gguf"})
+                         {"Bienenelfe-Mini-Q4_K_M.gguf", "Bienenelfe-Mini-Q6_K.gguf", "Bienenelfe-Mini-FREI-Q4_K_M.gguf"})
         # the size/sha pins must agree between the family table and the module-level dict
         for name, (size, sha) in fam["sha256"].items():
             self.assertEqual(setup.BIENENELFE_FILES[name], (size, sha), name)
         self.assertEqual(setup.BIENENELFE_FILES["Bienenelfe-Mini-Q4_K_M.gguf"][0], 7999028928)
         self.assertEqual(setup.BIENENELFE_FILES["Bienenelfe-Mini-Q6_K.gguf"][0], 10766593728)
+        self.assertEqual(setup.BIENENELFE_FILES["Bienenelfe-Mini-FREI-Q4_K_M.gguf"][0], 7999028704)
         # 50 layers x 2 KV heads x 128 dims x 2 (K+V) x 2 bytes
         self.assertEqual(fam["kv_bytes_per_token"], 10 * 2 * 128 * 2 * 1.125)   # only the 10 full layers grow
+
+    def test_frei_build(self):
+        # the FREI build is our own abliteration of the same base: a different artifact (224 B smaller
+        # than the aligned Q4_K_M), its own repository, and the same 4 GB recipe as Q4_K_M
+        fam = setup.BIENENELFE_FAMILIES["bienenelfe"]
+        self.assertEqual(fam["file"].format(q="FREI-Q4_K_M"), "Bienenelfe-Mini-FREI-Q4_K_M.gguf")
+        self.assertIn("keinebenutzer/Bienenelfe-Mini-FREI", fam["hf_by_file"]["Bienenelfe-Mini-FREI-Q4_K_M.gguf"])
+        self.assertIn("keinebenutzer/Bienenelfe-Mini-FREI", setup.HF_REVISIONS)   # hf() only resolves pinned repositories
+        self.assertEqual(setup.BIENENELFE_LAYERS_4GB["FREI-Q4_K_M"], setup.BIENENELFE_LAYERS_4GB["Q4_K_M"])
+        # same size class -> the geometry fit reads the same on the 4 GB card
+        frei = setup.BIENENELFE_FILES["Bienenelfe-Mini-FREI-Q4_K_M.gguf"][0]
+        q4 = setup.BIENENELFE_FILES["Bienenelfe-Mini-Q4_K_M.gguf"][0]
+        self.assertEqual(setup.bienenelfe_gpu_layers(4.0, frei, 65536), setup.bienenelfe_gpu_layers(4.0, q4, 65536))
+        # the size menu offers all three and --model accepts the FREI key
+        import inspect
+        self.assertIn('"FREI-Q4_K_M"]', inspect.getsource(setup.install_bienenelfe))
 
     def test_revision_pinned(self):
         self.assertIn("Aleph-Alpha/Bienenelfe-Mini-GGUF", setup.HF_REVISIONS)

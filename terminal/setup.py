@@ -137,7 +137,8 @@ HF_REVISIONS = {
     "Nanbeige/Nanbeige4.3-3B-GGUF": "fe50591c889c2beeb957f0bc39a9bec23783846f",           # 2026-12-09 (verified via HF API)
     "aj9o9/Nanbeige4.3-3B-Dflash2-GGUF": "7c3a7c7f0b919f0ee104d08f19c7923c6d032e02",           # 2026-12-09 (verified via HF API, was c7c67e...)
     "ngquocvinh/Nanbeige4.3-3B-GGUF": "d89f90cb776d51fa06e4b56ef2478b3c1f5aa21c",             # 2026-12-10 (community Q3/IQ3 quants; per-file sha256 pins below)
-    "Aleph-Alpha/Bienenelfe-Mini-GGUF": "f6781ff8130aed18b546452ba1e925618be47099"            # 2026-12-12 (verified via HF API; Q4_K_M / Q6_K, the two the user tested)
+    "Aleph-Alpha/Bienenelfe-Mini-GGUF": "f6781ff8130aed18b546452ba1e925618be47099",           # 2026-12-12 (verified via HF API; Q4_K_M / Q6_K, the two the user tested)
+    "keinebenutzer/Bienenelfe-Mini-FREI": "71d8b579aebf8582dfbdbdc88011c20776230855"          # 2026-12-16 (our own Heretic abliteration of the same base; FREI-Q4_K_M is the size the 4 GB line runs)
 }
 
 
@@ -11855,6 +11856,9 @@ BIENENELFE_LLAMA_REF = "6790357"
 BIENENELFE_FILES = {
     "Bienenelfe-Mini-Q4_K_M.gguf": (7999028928, "3a78395348400a418bcd308401c8092ece5f352810a46087382c6b4057feb25c"),
     "Bienenelfe-Mini-Q6_K.gguf": (10766593728, "baa00d4a5c69996c809f94d8035f79d62cbc6c41b6f3559e7693c11acee1a022"),
+    # our own abliteration of the same base (Heretic, 2026-12): a DIFFERENT artifact from the aligned
+    # Q4_K_M (224 B smaller), so it carries its own pin and its own repository (hf_by_file below).
+    "Bienenelfe-Mini-FREI-Q4_K_M.gguf": (7999028704, "10c7fe597ec34d7776421bd24fd48a99b228cb46484f938c410c3514a7e259e6"),
 }
 BIENENELFE_DEFAULT_CONTEXT = 65536              # the mini_strata 64k standard, and it fits the 4 GB card (see bienenelfe_kv_bytes)
 BIENENELFE_KV = "q8_0"                          # -ctk/-ctv as measured on the 4 GB card
@@ -11871,7 +11875,7 @@ BIENENELFE_KV_BYTES_PER_VALUE = {"q8_0": 1.125, "q4_0": 0.5625, "fp16": 2.0}   #
 BIENENELFE_EXPERT_SHARE = 0.9497                # expert params / all params from the GGUF geometry: 384 experts x 3 x 1024 x 192 x 50 = 11.325B of 11.925B
 BIENENELFE_BUFFER_BYTES = 280 * 1024 ** 2       # compute buffers and llama.cpp's own overhead, backed out of a measured 4 GB run (Q6_K at 14 layers: 3707 MiB measured, 3418 of them weights and KV)
 BIENENELFE_RESERVE_BYTES = 128 * 1024 ** 2      # what the card keeps free
-BIENENELFE_LAYERS_4GB = {"Q4_K_M": 19, "Q6_K": 14}   # the user's measured picks on the RTX A2000 4 GB (13.12.2026, 97 t/s decode)
+BIENENELFE_LAYERS_4GB = {"Q4_K_M": 19, "Q6_K": 14, "FREI-Q4_K_M": 19}   # the user's measured picks on the RTX A2000 4 GB (13.12.2026, 97 t/s decode); FREI-Q4_K_M shares Q4_K_M's size class and its measured pick
 
 BIENENELFE_FAMILIES = {
     "bienenelfe": {
@@ -11886,7 +11890,10 @@ BIENENELFE_FAMILIES = {
         "name": "bienenelfe-mini",
         "license": "Aleph-Alpha's license: https://huggingface.co/Aleph-Alpha/Bienenelfe-Mini",
         "models": {"Q4_K_M": {"about": "4-bit, the coding choice - 19 expert layers fit a 4 GB card", "ram_gb": 8},
-                   "Q6_K": {"about": "6-bit, the quality pick - 1.35x the experts, so ~14 layers on a 4 GB card", "ram_gb": 12}},
+                   "Q6_K": {"about": "6-bit, the quality pick - 1.35x the experts, so ~14 layers on a 4 GB card", "ram_gb": 12},
+                   "FREI-Q4_K_M": {"about": "4-bit, uncensored (our Heretic abliteration of this base) - same size class, same 19 layers on a 4 GB card", "ram_gb": 8}},
+        # one file of this family does not live in the family's own repository: the FREI build is ours
+        "hf_by_file": {"Bienenelfe-Mini-FREI-Q4_K_M.gguf": hf("keinebenutzer/Bienenelfe-Mini-FREI")},
         "sha256": BIENENELFE_FILES,
         # marginal KV cost per extra token: only the 10 full-attention layers grow with the context, the 40
         # windowed ones stop at 513 tokens (bienenelfe_kv_bytes), so this is NOT 50 layers' worth
@@ -11926,7 +11933,8 @@ def bienenelfe_fetch(a, table: dict, name: str, folder: Path, own: bool) -> Path
         return dst
     if own:
         fail(f"{dst} is missing", f"put {name} in {folder}, or drop --gguf-dir to download it")
-    download(table["hf"] + name, dst, name)
+    # one file of the family lives outside the family repository (the FREI build: hf_by_file)
+    download(table.get("hf_by_file", {}).get(name, table["hf"]) + name, dst, name)
     verify_sha256(dst, *table["sha256"][name], own=own)
     return dst
 
@@ -13654,7 +13662,7 @@ def install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     say("All set.")
 
 def install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
-    """Steps 2-7 for Bienenelfe-Mini GGUF (`model`: Q4_K_M, Q6_K). The architecture is not in the Strata engine,
+    """Steps 2-7 for Bienenelfe-Mini GGUF (`model`: Q4_K_M, Q6_K, FREI-Q4_K_M). The architecture is not in the Strata engine,
     so it rides the llama.cpp lane - but not on the daily release pack: bienenelfe1 support is newer than every
     llama.cpp release, so the family asks for a source build of the pinned commit (BIENENELFE_LLAMA_REF). The
     same build serves MiniCPM5 and Nanbeige, which is why all three share one component."""
@@ -13669,7 +13677,7 @@ def install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adop
         fail(f"{fam['title']} runs on NVIDIA for now", "choose another family for this card")
     if multi or (getattr(a, "parallel", None) or 1) != 1 or (getattr(a, "replicas", None) or 1) != 1:
         fail("Bienenelfe currently runs on one GPU with one inference slot", "choose one GPU with --gpu N")
-    names = ["Q4_K_M", "Q6_K"]
+    names = ["Q4_K_M", "Q6_K", "FREI-Q4_K_M"]
     for i, m in enumerate(names, 1):                    # show what each size is: ask() only offers 1/2, so without this the person cannot see Q6_K
         d = fam["models"][m]
         gb = fam["sha256"][fam["file"].format(q=m)][0] / 1e9

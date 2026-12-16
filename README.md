@@ -7,8 +7,9 @@
 > für den q36-Pfad (Qwen3.6-35B-A3B), MiniCPM5 als native Engine-Quellinstallation
 > neben der llama.cpp-Engine ([docs/MINICPM5_NATIVE.md](docs/MINICPM5_NATIVE.md)),
 > **Nanbeige4.3-3B** (3B-looped-Modell auf der llama.cpp-Engine, optionaler DFlash2-Drafter,
-> ab 4 GB VRAM), **Bienenelfe-Mini** (llama.cpp-Engine eines gepinnten Commits, Q4_K_M/Q6_K,
-> ab 4 GB VRAM) und **Qwen4-MINI** — unser eigenes Quant von Qwen4-35B-A3B (Experten IQ2_XXS,
+> ab 4 GB VRAM), **Bienenelfe-Mini** (llama.cpp-Engine eines gepinnten Commits, Q4_K_M/Q6_K und
+> **FREI-Q4_K_M** — unsere unzensierte Variante,
+> [HF](https://huggingface.co/keinebenutzer/Bienenelfe-Mini-FREI), ab 4 GB VRAM) und **Qwen4-MINI** — unser eigenes Quant von Qwen4-35B-A3B (Experten IQ2_XXS,
 > 2,75 bpw), Standard-Auswahl im Qwen4-Setup, gemessen bis 115 Token/s auf 4-GB-Laptop-GPU
 > ([README-Modelle](#models), [HF](https://huggingface.co/keinebenutzer/Qwen4-35B-A3B-MINI-IQ2_XXS)) —
 > dazu **Inkling-2-Mini** mit unserem Eigenquant **Inkling-MINI IQ2_XXS** (9,9 GB,
