@@ -86,7 +86,7 @@ GSQ_COMMIT = "357051619a8805c032e58a9976cea9bddb0832cd"                # head on
 GSQ_IQ3S_FILE = "Inkling-2-Mini-GSQ-RCO-IQ3_S.gguf"
 GSQ_IQ3S_PIN = (11_425_259_648, "8a3515374c3cd9b65a1677b17e805bb1e32df8e98756e5f0d2fe1837d62aa4cb")
 #: Our own IQ2_XXS quant of Inkling-2-Mini (keinebenutzer): the smallest build, made for 4 GiB cards. Pinned to the repository's head commit (2026-12-10);
-#: the file's bytes and SHA-256 are the quantized file's own (16gb pipeline ~/langsam/inkling_eigen: mainline llama.cpp 279ba5e + imatrix, PIPELINE_DONE).
+#: the file's bytes and SHA-256 are the quantized file's own (quantized with mainline llama.cpp 279ba5e + imatrix, PIPELINE_DONE).
 #: GGUF header (read from the file at this pin): arch inkling2_loop, 704 tensors, 26.07e9 elements; the routed experts are IQ2_XXS gate_up (16.307e9) and
 #: IQ4_NL down (8.154e9) over 24 blocks -- the same 24.46e9 expert weights every other build carries.
 MINI_REPO = "keinebenutzer/Inkling-2-Mini-MINI-IQ2_XXS"
