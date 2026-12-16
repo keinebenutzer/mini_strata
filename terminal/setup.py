@@ -11891,7 +11891,7 @@ BIENENELFE_FAMILIES = {
         "license": "Aleph-Alpha's license: https://huggingface.co/Aleph-Alpha/Bienenelfe-Mini",
         "models": {"Q4_K_M": {"about": "4-bit, the coding choice - 19 expert layers fit a 4 GB card", "ram_gb": 8},
                    "Q6_K": {"about": "6-bit, the quality pick - 1.35x the experts, so ~14 layers on a 4 GB card", "ram_gb": 12},
-                   "FREI-Q4_K_M": {"about": "4-bit, uncensored (our Heretic abliteration of this base) - same size class, same 19 layers on a 4 GB card", "ram_gb": 8}},
+                   "FREI-Q4_K_M": {"about": "4-bit, uncensored (our Heretic abliteration of this base) - same size class, same 19 layers on a 4 GB card. WARNING: currently defective - the abliteration was too aggressive and degrades output quality; a fixed build is in progress", "ram_gb": 8}},
         # one file of this family does not live in the family's own repository: the FREI build is ours
         "hf_by_file": {"Bienenelfe-Mini-FREI-Q4_K_M.gguf": hf("keinebenutzer/Bienenelfe-Mini-FREI")},
         "sha256": BIENENELFE_FILES,
