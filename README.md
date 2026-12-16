@@ -2,16 +2,20 @@
 > Qwen3.6-35B-A3B (MoE, 35 Mrd.) mit Experten im Arbeitsspeicher — gemessen 35–38 Token/s
 > Decode (q4_0 mit MTP2) auf einer RTX A2000 Laptop 4 GB. Alles dazu: [MINI.md](MINI.md) ·
 > Ablauf: [LESEN.md](LESEN.md).
-> Basis ist Upstream [Niko1221/Strata](https://github.com/Niko1221/Strata) v0.2.29
-> (Engine 0.1.77, MIT). Das Setup-Menü trägt vier Familien: 2-Bit-Expertenunterstützung
+> Basis ist Upstream [Niko1221/Strata](https://github.com/Niko1221/Strata) v0.2.32
+> (Engine 0.1.81, MIT). Das Setup-Menü trägt sechs Familien: 2-Bit-Expertenunterstützung
 > für den q36-Pfad (Qwen3.6-35B-A3B), MiniCPM5 als native Engine-Quellinstallation
 > neben der llama.cpp-Engine ([docs/MINICPM5_NATIVE.md](docs/MINICPM5_NATIVE.md)),
 > **Nanbeige4.3-3B** (3B-looped-Modell auf der llama.cpp-Engine, optionaler DFlash2-Drafter,
+> ab 4 GB VRAM), **Bienenelfe-Mini** (llama.cpp-Engine eines gepinnten Commits, Q4_K_M/Q6_K,
 > ab 4 GB VRAM) und **Qwen4-MINI** — unser eigenes Quant von Qwen4-35B-A3B (Experten IQ2_XXS,
 > 2,75 bpw), Standard-Auswahl im Qwen4-Setup, gemessen bis 115 Token/s auf 4-GB-Laptop-GPU
-> ([README-Modelle](#models), [HF](https://huggingface.co/keinebenutzer/Qwen4-35B-A3B-MINI-IQ2_XXS)).
-> Inkling-2-Mini, Ornith, Hy4-Flash, Ling-3.2-Air und die Flash-Next-Familien sind ebenfalls
-> im Baum enthalten — nicht im Menü, aber über `--family` installierbar.
+> ([README-Modelle](#models), [HF](https://huggingface.co/keinebenutzer/Qwen4-35B-A3B-MINI-IQ2_XXS)) —
+> dazu **Inkling-2-Mini** mit unserem Eigenquant **Inkling-MINI IQ2_XXS** (9,9 GB,
+> Small-Card-Empfehlung unter 11 GB VRAM, gemessen ~16 Token/s auf 4-GB-Laptop-GPU,
+> [HF](https://huggingface.co/keinebenutzer/Inkling-2-Mini-MINI-IQ2_XXS)).
+> Ornith, Hy4-Flash, Ling-3.2-Air und die Flash-Next-Familien sind ebenfalls im Baum enthalten —
+> nicht im Menü, aber über `--family` installierbar.
 
 > **Engine-Bau: der CUDA-Compiler muss gefunden werden.** Dieser Fork baut die Engine selbst (nur sein Code
 > nimmt die 2-Bit-Experten). `setup.sh` sucht `nvcc` an vier Stellen: PATH, `$CUDA_HOME`/`$CUDA_PATH`,
@@ -167,8 +171,9 @@ SQ-20 is made for a 24 GiB graphics card, SQ-15 for 16 GiB and SQ-10 for 12 GiB.
 
 **Inkling-MINI — our own quant (fork).** The smallest Inkling-2-Mini there is: routed experts IQ2_XXS
 (gate_up) and IQ4_NL (down), ~2 bpw, 9.9 GB (24.46e9 expert weights, the same as every other build).
-Made for 4 GiB cards. It sits at the end of the offered list (not the standard pick); install it with
-`--family inkling-2-mini --model Inkling-MINI`. Files on Hugging Face:
+Made for 4 GiB cards: below 11 GiB of card memory the setup recommends it (the fork's small-card
+build), and Inkling-2-Mini is back in the interactive menu. `--family inkling-2-mini --model
+Inkling-MINI` installs it on any machine. Files on Hugging Face:
 
 ```
 hf download hf://keinebenutzer/Inkling-2-Mini-MINI-IQ2_XXS/Inkling-2-Mini-MINI-IQ2_XXS.gguf

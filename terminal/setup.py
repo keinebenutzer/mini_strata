@@ -965,7 +965,8 @@ INKLING_COMMUNITY_SOURCES = {
         "exe": "component:strata-inkling",
         "recommended_default": False,
         "credit": inkling_family.BUILD_CREDIT["Inkling-MINI"],
-        # our own IQ2_XXS quant (keinebenutzer): the smallest build, made for 4 GiB cards; install with --family inkling-2-mini --model Inkling-MINI
+        # our own IQ2_XXS quant (keinebenutzer): the smallest build, made for 4 GiB cards -- the fork's small-card
+        # pick below 11 GiB of card memory (inkling_fit.recommend); listed in the interactive menu too
         "models": {"Inkling-MINI": {"file": inkling_fit.BUILDS["Inkling-MINI"]["file"], "ram_gb": int(-(-inkling_fit.BUILDS["Inkling-MINI"]["footprint_gb"] // 1)),
                                     "about": inkling_family.BUILD_ABOUT["Inkling-MINI"]}},
         "sha256": {inkling_family.MINI_IQ2XXS_FILE: inkling_family.MINI_IQ2XXS_PIN},
@@ -17391,18 +17392,20 @@ def main() -> int:
             say(f"  The files in {a.gguf_dir} are {FAMILIES[a.family]['title']} {a.model}: using them (no question to answer).")
     if not a.family and not a.yes and FEED_MODELS is None:
         feed_models_setup(getattr(a, "feed", None))    # the signed feed's models, listed after the built-in ones (nothing happens when it has none)
-    # fork (07.12.2026, note updated 12.12.2026): the model menu lists only this fork's four families - Qwen3.6 (qwen36), MiniCPM5, Nanbeige and Qwen4.
-    # The Flash-Next families (qwen, swift, coder, unsloth, gyro, nvfp4), Ornith, Hy4-Flash, Inkling-2-Mini and
-    # Ling-3.2 are off the menu; --family still installs any of them.  Qwen4 is runnable now: our own Qwen4-MINI IQ2_XXS build (4 GB cards, 2026-12-09) installs from Hugging Face with its Loop adapter.
+    # fork (07.12.2026, note updated 2026-12-16): the model menu lists this fork's families - Qwen3.6 (qwen36), MiniCPM5,
+    # Nanbeige, Bienenelfe, Qwen4 and, since the owner decision of 2026-12-16 ("full integration of our own quant"),
+    # Inkling-2-Mini again (our Inkling-MINI IQ2_XXS build is the small-card pick below 11 GiB of card memory).
+    # The Flash-Next families (qwen, swift, coder, unsloth, gyro, nvfp4), Ornith, Hy4-Flash and Ling-3.2 are off the
+    # menu; --family still installs any of them.  Qwen4 is runnable now: our own Qwen4-MINI IQ2_XXS build (4 GB cards, 2026-12-09) installs from Hugging Face with its Loop adapter.
     fams = []
-    rest = [f for f in OWN_PATH_FAMILIES if f == "qwen36"] + [*MINICPM5_FAMILIES, *NANBEIGE_FAMILIES, *BIENENELFE_FAMILIES, *QWEN4_FAMILIES]   # fork: qwen36 only, no ornith
+    rest = [f for f in OWN_PATH_FAMILIES if f == "qwen36"] + [*MINICPM5_FAMILIES, *NANBEIGE_FAMILIES, *BIENENELFE_FAMILIES, *QWEN4_FAMILIES] + [f for f in INKLING_FAMILIES if inkling_offered(a)]   # fork: qwen36 only, no ornith; inkling back on the menu (2026-12-16)
     if a.family:
         family = a.family
     else:
         cyan, reset = menu_colour("36")
         rec_fam = "qwen36" if "qwen36" in rest else rest[0]      # fork: the own-path 2-bit model is the recommendation
         for i, f in enumerate(rest, 1):
-            d = {**OWN_PATH_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **QWEN4_FAMILIES}[f]
+            d = {**OWN_PATH_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **QWEN4_FAMILIES, **INKLING_FAMILIES}[f]
             note = ""                                          # fork (09.12.2026): Qwen4 is runnable (our Qwen4-MINI build): the old "[not implemented yet]" note is gone
             say(f"  {i}) {cyan}{d['title']:20s}{reset} {d['by']} - {d['about']}{note}"
                 + ("   (recommended for this PC)" if f == rec_fam else ""))

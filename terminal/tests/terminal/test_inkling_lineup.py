@@ -174,8 +174,23 @@ class Order(unittest.TestCase):
 
     def test_nothing_recommends_or_menus_a_legacy_quant(self):
         for vram, ram in ((4, 16), (8, 32), (12, 64), (16, 32), (24, 64), (48, 128)):
-            self.assertIn(T.recommend(vram, ram, False)["build"], T.STRATA_ORDER)
+            self.assertIn(T.recommend(vram, ram, False)["build"], T.ORDER)
         self.assertEqual(len(setup.inkling_menu_lines(12.0, 32.0, False)), 6)
+
+    def test_the_small_card_pick_is_our_own_quant(self):
+        """Fork decision 2026-12-16 ("full integration of our own quant"): below 11 GiB of card memory the
+        recommendation is our own Inkling-MINI IQ2_XXS build (made for 4 GiB cards); from 11 GiB up the SQ
+        packs stay the recommendation, quality AND speed mode alike."""
+        for preference in ("quality", "speed"):
+            for vram, ram in ((4, 16), (8, 32), (10, 32)):
+                rec = T.recommend(vram, ram, False, preference=preference)
+                self.assertEqual(rec["build"], "Inkling-MINI", f"vram={vram} preference={preference}")
+            for vram, ram in ((12, 64), (16, 32), (24, 64)):
+                self.assertIn(T.recommend(vram, ram, False, preference=preference)["build"], T.STRATA_ORDER)
+        # the recommendation is what the interactive size menu defaults to (setup.py install_inkling2)
+        rec = T.recommend(4, 16, False)["build"]
+        order = list(OFFERED)
+        self.assertEqual(order.index(rec) + 1, order.index("Inkling-MINI") + 1)
 
     def test_download_size_counts_the_model_the_vision_file_and_the_dflash2_file(self):
         for b in OFFERED:

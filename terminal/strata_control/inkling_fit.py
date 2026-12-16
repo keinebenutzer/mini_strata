@@ -6,8 +6,8 @@ Thinking Machines Inkling-2-Mini (26.4B-A3.4B / 5.4B looped-active, 24 physical 
   - SQ-10 (10.47 GB / 9.75 GiB): compact 12 GiB 100%-VRAM / 8 GiB GPU / 16 GiB Mac / 780M (gfx1103) & Strix Point (gfx1150) iGPU build
   - GSQ-RCO-IQ3_S (11.43 GB): the GSQ-RCO GGUF of ISTA-DASLab, 3.50 bits per weight
   - UD-Q4_K_XL (17.63 GB): Unsloth's Dynamic GGUF (basic support)
-plus our own Inkling-MINI IQ2_XXS quant (keinebenutzer/Inkling-2-Mini-MINI-IQ2_XXS, 9.89 GB) at the end of the offered list -- the smallest build, made for 4 GiB cards,
-not a standard pick. Every build carries the DFlash 2 drafter (dflash2.safetensors beside the model, 0.55 GB), plus an on-demand lossless BF16 Vision shard
+plus our own Inkling-MINI IQ2_XXS quant (keinebenutzer/Inkling-2-Mini-MINI-IQ2_XXS, 9.89 GB) at the end of the offered list -- the smallest build, made for 4 GiB cards;
+fork decision 2026-12-16: recommend() picks it below 11 GiB of card memory (the small-card build). Every build carries the DFlash 2 drafter (dflash2.safetensors beside the model, 0.55 GB), plus an on-demand lossless BF16 Vision shard
 (`Inkling-2-Mini-Vision-v2.strata`, 0.64 GB / 0.59 GiB, loaded when images are enabled/attached). The other nine Unsloth quants of 0.2.22 stay in BUILDS (an install that has one keeps working) but are not offered (LEGACY_ORDER).
 
 Hardware auto-selection (docs/10-GUI-TUI.md + Track 1E):
@@ -104,7 +104,8 @@ BUILDS = {
 }
 STRATA_ORDER = ("SQ-20", "SQ-15", "SQ-10")       # primary recommended native .strata builds, best quality first
 #: The 0.2.23 lineup (owner decision 2026-11-26): the three Strata packs, then GSQ-RCO IQ3_S (ISTA-DASLab), then Unsloth's UD-Q4_K_XL; our own Inkling-MINI IQ2_XXS
-#: quant (keinebenutzer) joins at the end of the offered list (not a standard pick). This is the order of every list: setup, the launcher, the app. Nothing else is offered.
+#: quant (keinebenutzer) joins at the end of the offered list. Fork decision 2026-12-16: it is the small-card build -- recommend() picks it below 11 GiB of card memory.
+#: This is the order of every list: setup, the launcher, the app. Nothing else is offered.
 OFFERED_GGUF_ORDER = ("GSQ-RCO-IQ3_S", "UD-Q4_K_XL", "Inkling-MINI")
 #: The other nine Unsloth quants that 0.2.22 offered. They stay in BUILDS (an install that already has one keeps running it: `base support`) but are never offered, listed for
 #: download, or recommended; the lists show one only when it is installed, as "no longer offered".
@@ -609,7 +610,9 @@ def recommend(vram_gib: float | None, ram_gib: float, unified: bool = False, ctx
       - 16 GiB discrete GPU (>= 15 GiB): SQ-15 in quality mode (with >= 20 GiB RAM) or SQ-10 in speed mode / < 20 GiB RAM
       - 24 GiB UMA (>= 22 GiB) -> SQ-15
       - 12 GiB discrete GPU (11..15 GiB): SQ-15 in quality mode (with >= 24 GiB RAM) or SQ-10 in speed mode / < 24 GiB RAM
-      - 8 GiB discrete GPU (< 11 GiB) OR <= 16 GiB UMA -> SQ-10
+      - 8 GiB discrete GPU (< 11 GiB) -> our own Inkling-MINI IQ2_XXS quant (fork: the small-card build,
+        made for 4 GiB cards; measured 16 tok/s on an RTX A2000 4 GB, quality AND speed mode)
+      - <= 16 GiB UMA -> SQ-10
     """
     v = float(vram_gib or 0.0) + max(0.0, float(extra_vram_gib or 0.0))
     r = float(ram_gib or 0.0)
@@ -628,7 +631,12 @@ def recommend(vram_gib: float | None, ram_gib: float, unified: bool = False, ctx
     else:
         use_unified = False
         pref = str(preference).lower()
-        if pref == "quality":
+        if v < 11.0:
+            # fork (owner decision 2026-12-16, "full integration of our own quant"): below the class where the SQ
+            # packs live, our own Inkling-MINI IQ2_XXS quant is the build -- made for 4 GiB cards (trunk ~1.1 GB
+            # of the 9.9 GB file, measured 16 tok/s on an RTX A2000 4 GB, 2026-12-09), quality AND speed mode.
+            best = "Inkling-MINI"
+        elif pref == "quality":
             # the biggest build that fits with part of its experts in RAM (slower: measured 4-8 tok/s for SQ-15 on a 12 GiB card)
             if v >= 22.0:
                 best = "SQ-20"
