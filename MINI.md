@@ -1,8 +1,19 @@
 # Mini-Strata — Strata auf 4-GB-Grafikkarten
 
 Ein Fork von [Strata](https://github.com/Niko1221/Strata) (MIT), geschnitten auf
-**v0.2.30 (Engine 0.1.79)**, für Rechner mit kleiner VRAM-Karte und viel Arbeitsspeicher:
+**v0.2.32 (Engine 0.1.81)**, für Rechner mit kleiner VRAM-Karte und viel Arbeitsspeicher:
 ein 35-Milliarden-MoE-Modell läuft lokal auf einer 4-GB-Grafikkarte.
+
+## Die Familien des Setups (interaktives Menü und `--family`)
+
+Sechs Familien sind im interaktiven Menü (`./setup.sh` ohne Argumente) und per
+`--family <token>` direkt wählbar: **Qwen3.6-35B-A3B** (`qwen36`, vorausgewählte
+Empfehlung), **MiniCPM5-15B-A2.5B** (`minicpm5`), **Nanbeige4.3-3B** (`nanbeige`),
+**Bienenelfe-Mini** (`bienenelfe`), **Qwen4-MINI** (`qwen4-35b-a3b`, unser eigenes
+IQ2_XXS-Quant, Standard-Auswahl im Qwen4-Menü) und **Inkling-2-Mini**
+(`inkling-2-mini`, mit unserem Eigenquant `Inkling-MINI` als Small-Card-Empfehlung
+unter 11 GiB Karten­speicher). Ornith, Hy4-Flash, Ling-3.2-Air und die Flash-Next-
+Familien sind nur per `--family` installierbar.
 
 ## Was hier anders ist
 
@@ -180,11 +191,11 @@ erwartete Stelle kopieren.
 ## Engine-Kennung
 
 Die Engine meldet `variant=mini` in ihrer INFO-Zeile; Monitor-Reiter und
-About-Seite des Terminals zeigen damit `engine v0.1.74.2 mini`.
+About-Seite des Terminals zeigen damit `engine v0.1.81 mini`.
 
 ## Stand halten
 
-Der Fork steht auf `v0.2.30` (Engine 0.1.79). Für ein Update: Upstream-Zweig aktualisieren,
+Der Fork steht auf `v0.2.32` (Engine 0.1.81). Für ein Update: Upstream-Zweig aktualisieren,
 dann die Fork-Stellen nachtragen — `STRATA_D_FMTS` in
 `engine/src/kernels/cuda/iq_kernels.cu` (Typ-Liste, beide `#ifdef`-Zweige), die
 Handoff-Zeile (`hand_host`) in `engine/src/program/generate.cpp` falls Upstream die
