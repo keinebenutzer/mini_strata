@@ -138,7 +138,7 @@ HF_REVISIONS = {
     "aj9o9/Nanbeige4.3-3B-Dflash2-GGUF": "7c3a7c7f0b919f0ee104d08f19c7923c6d032e02",           # 2026-12-09 (verified via HF API, was c7c67e...)
     "ngquocvinh/Nanbeige4.3-3B-GGUF": "d89f90cb776d51fa06e4b56ef2478b3c1f5aa21c",             # 2026-12-10 (community Q3/IQ3 quants; per-file sha256 pins below)
     "Aleph-Alpha/Bienenelfe-Mini-GGUF": "f6781ff8130aed18b546452ba1e925618be47099",           # 2026-12-12 (verified via HF API; Q4_K_M / Q6_K, the two the user tested)
-    "keinebenutzer/Bienenelfe-Mini-FREI": "71d8b579aebf8582dfbdbdc88011c20776230855"          # 2026-12-16 (our own Heretic abliteration of the same base; FREI-Q4_K_M is the size the 4 GB line runs)
+    "keinebenutzer/Bienenelfe-Mini-FREI": "47fbd7c1bd88e4d6f78724fd7be39c9d55e7a666"          # 2026-12-16 (fixed rebuild: Heretic trial 132, refusals 0/100, KL 0.46; replaces the too-aggressive first abliteration at 71d8b579)
 }
 
 
@@ -11858,7 +11858,7 @@ BIENENELFE_FILES = {
     "Bienenelfe-Mini-Q6_K.gguf": (10766593728, "baa00d4a5c69996c809f94d8035f79d62cbc6c41b6f3559e7693c11acee1a022"),
     # our own abliteration of the same base (Heretic, 2026-12): a DIFFERENT artifact from the aligned
     # Q4_K_M (224 B smaller), so it carries its own pin and its own repository (hf_by_file below).
-    "Bienenelfe-Mini-FREI-Q4_K_M.gguf": (7999028704, "10c7fe597ec34d7776421bd24fd48a99b228cb46484f938c410c3514a7e259e6"),
+    "Bienenelfe-Mini-FREI-Q4_K_M.gguf": (7999028704, "fe2f438e89c9ef51ed44245cffaa3a04113eb616c34179da2c8d8dc3014884c3"),
 }
 BIENENELFE_DEFAULT_CONTEXT = 65536              # the mini_strata 64k standard, and it fits the 4 GB card (see bienenelfe_kv_bytes)
 BIENENELFE_KV = "q8_0"                          # -ctk/-ctv as measured on the 4 GB card
@@ -11891,7 +11891,7 @@ BIENENELFE_FAMILIES = {
         "license": "Aleph-Alpha's license: https://huggingface.co/Aleph-Alpha/Bienenelfe-Mini",
         "models": {"Q4_K_M": {"about": "4-bit, the coding choice - 19 expert layers fit a 4 GB card", "ram_gb": 8},
                    "Q6_K": {"about": "6-bit, the quality pick - 1.35x the experts, so ~14 layers on a 4 GB card", "ram_gb": 12},
-                   "FREI-Q4_K_M": {"about": "4-bit, uncensored (our Heretic abliteration of this base) - same size class, same 19 layers on a 4 GB card. WARNING: currently defective - the abliteration was too aggressive and degrades output quality; a fixed build is in progress", "ram_gb": 8}},
+                   "FREI-Q4_K_M": {"about": "4-bit, uncensored (our Heretic abliteration of this base) - same size class, same 19 layers on a 4 GB card", "ram_gb": 8}},
         # one file of this family does not live in the family's own repository: the FREI build is ours
         "hf_by_file": {"Bienenelfe-Mini-FREI-Q4_K_M.gguf": hf("keinebenutzer/Bienenelfe-Mini-FREI")},
         "sha256": BIENENELFE_FILES,
