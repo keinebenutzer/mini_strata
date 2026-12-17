@@ -31,6 +31,7 @@ setup.py does not call this tool: a family asks for its commit through `llama_en
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
 import hashlib
 import json
 import os
@@ -135,6 +136,12 @@ def fetch_pull(src: Path, n: int, say) -> str:
     return sha
 
 
+def checkout(src: Path, sha: str, say) -> None:
+    """Put the tree on the resolved commit — the promise source_tree's docstring makes ('fetch + checkout').
+    Without it a reused tree compiles wherever it was last left, not the commit the pack then claims."""
+    git(src, "checkout", "-q", sha, say=say, echo=False)
+
+
 def resolve_ref(src: Path, ref: str, say) -> str:
     """The full commit SHA of --ref: a SHA, a tag, a branch, a bare build number (13235), or a pull request
     (#32891 / pr:32891 / pull/32891/head).  A ref that is not in the cache yet is fetched from origin by name
@@ -200,15 +207,48 @@ def cuda_lib_dir(build: Path, explicit: str | None, say) -> Path:
                      "pass --cuda-lib-dir")
 
 
+def find_nvcc(env: Mapping[str, str] | None = None) -> str | None:
+    """nvcc the way setup.py's find_nvcc looks for it — STRATA_NVCC, then PATH, then CUDA_PATH/CUDA_HOME,
+    then the newest /usr/local/cuda* (2026-12-17: a fresh clone died with 'No CMAKE_CUDA_COMPILER could
+    be found' because the machine keeps the toolkit off PATH; a source build must not depend on PATH)."""
+    env = os.environ if env is None else env
+    pick = env.get("STRATA_NVCC")
+    if pick and Path(pick).is_file():
+        return pick
+    on_path = shutil.which("nvcc", path=env.get("PATH"))
+    if on_path:
+        return on_path
+    for var in ("CUDA_PATH", "CUDA_HOME"):
+        if env.get(var):
+            cand = Path(env[var]) / "bin" / "nvcc"
+            if cand.is_file():
+                return str(cand)
+    try:
+        for p in sorted(Path("/usr/local").glob("cuda*"), reverse=True):
+            cand = p / "bin" / "nvcc"
+            if cand.is_file():
+                return str(cand)
+    except OSError:
+        pass
+    return None
+
+
 def build_tree(src: Path, build: Path, archs: list[str], say, jobs: int | None = None) -> None:
     """cmake + ninja for the CUDA back end, only the `llama-server` target (that is what the component runs).
     `jobs` defaults to every core; pass fewer on a machine that is serving a model while this compiles."""
     build.mkdir(parents=True, exist_ok=True)
-    run(["cmake", "-S", str(src), "-B", str(build), "-G", "Ninja",
-         "-DCMAKE_BUILD_TYPE=Release",
-         "-DGGML_CUDA=ON",
-         "-DLLAMA_CURL=OFF",
-         "-DCMAKE_CUDA_ARCHITECTURES=" + ";".join(archs)], say=say)
+    cmake = ["cmake", "-S", str(src), "-B", str(build), "-G", "Ninja",
+             "-DCMAKE_BUILD_TYPE=Release",
+             "-DGGML_CUDA=ON",
+             "-DLLAMA_CURL=OFF",
+             "-DCMAKE_CUDA_ARCHITECTURES=" + ";".join(archs)]
+    nvcc = find_nvcc()
+    if nvcc:
+        say(f"  CUDA compiler: {nvcc}")
+        cmake.append("-DCMAKE_CUDA_COMPILER=" + nvcc)
+    else:
+        say("  no nvcc found (PATH, STRATA_NVCC, CUDA_HOME, /usr/local/cuda*): cmake looks for it itself")
+    run(cmake, say=say)
     jobs = jobs or os.cpu_count() or 4
     say(f"compiling llama-server for sm_{' sm_'.join(archs)} with {jobs} jobs (this takes several minutes)")
     run(["cmake", "--build", str(build), "-j", str(jobs), "--", "llama-server"], say=say, echo=False)
@@ -428,6 +468,7 @@ def main(argv=None) -> int:
     try:
         src = source_tree(work, a.source_dir, a.ref, say)
         sha = resolve_ref(src, a.ref, say)
+        checkout(src, sha, say)
         version = commit_count(src, sha)
         shown = git(src, "log", "-1", "--format=%h %ci %s", sha, echo=False).strip()
         say(f"ref {a.ref} -> commit {sha[:9]} (rev-list count {version}, llama.cpp's own number for it)")

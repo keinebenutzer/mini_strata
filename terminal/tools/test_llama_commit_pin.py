@@ -252,6 +252,15 @@ class RefResolution(unittest.TestCase):
             self.assertEqual(self.pr_sha, self.lcb.resolve_ref(self.src, spelling, self.silent),
                              f"{spelling} must reach the PR head")
 
+    def test_a_reused_tree_is_checked_out_to_the_resolved_commit(self):
+        """The bug the daily build exposed (17.12.2026): the docstring promised 'fetch + checkout' but the
+        reused tree only fetched - the second build compiled the commit the tree happened to sit on, not the
+        resolved one. A real git fixture, because a mock would have repeated the promise instead of the work."""
+        self.g("checkout", "-q", self.shas[1], cwd=self.src)
+        self.lcb.checkout(self.src, self.shas[4], self.silent)
+        self.assertEqual(self.shas[4], self.g("rev-parse", "HEAD", cwd=self.src).stdout.strip(),
+                         "the tree must end on the resolved commit, not where it was left")
+
     def test_ordinary_refs_still_work_next_to_the_new_spellings(self):
         self.assertEqual(self.shas[4], self.lcb.resolve_ref(self.src, "master", self.silent))
         self.assertEqual(self.shas[1], self.lcb.resolve_ref(self.src, self.shas[1], self.silent))
@@ -368,6 +377,69 @@ class LivePin(unittest.TestCase):
                 le.ensure_commit(se.MINICPM5_SHAPE, None, say=lambda _m: None, archs=("86",))
         self.assertIn("no commit, tag or branch", str(got.exception))
         self.assertEqual([], [f.name for f in self.engine.iterdir()])
+
+
+class NvccSearch(unittest.TestCase):
+    """The build tool must find nvcc the way setup.py does: a machine whose CUDA toolkit lives under
+    /usr/local/cuda (or CUDA_HOME) but NOT on PATH is normal here — the live pin's source build died on
+    exactly that machine ('No CMAKE_CUDA_COMPILER could be found', 17.12.2026, fresh clone)."""
+
+    def test_nvcc_under_cuda_home_is_found_off_path(self):
+        from tools import llama_commit_build as lcb
+        with tempfile.TemporaryDirectory() as tmp:
+            toolkit = Path(tmp) / "cuda-12.8"
+            (toolkit / "bin").mkdir(parents=True)
+            nvcc = toolkit / "bin" / "nvcc"
+            nvcc.write_text("#!/bin/sh\n")
+            nvcc.chmod(0o755)
+            env = {"PATH": "/nonexistent-dir", "CUDA_HOME": str(toolkit)}
+            self.assertEqual(str(nvcc), lcb.find_nvcc(env))
+
+    def test_nvcc_on_path_wins_over_cuda_home(self):
+        from tools import llama_commit_build as lcb
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bindir = root / "bin"
+            bindir.mkdir()
+            on_path = bindir / "nvcc"
+            on_path.write_text("#!/bin/sh\n")
+            on_path.chmod(0o755)
+            toolkit = root / "cuda-12.8"
+            (toolkit / "bin").mkdir(parents=True)
+            env = {"PATH": str(bindir), "CUDA_HOME": str(toolkit)}
+            self.assertEqual(str(on_path), lcb.find_nvcc(env))
+
+    def test_strata_nvcc_override_is_honoured(self):
+        from tools import llama_commit_build as lcb
+        with tempfile.TemporaryDirectory() as tmp:
+            pick = Path(tmp) / "nvcc-explicit"
+            pick.write_text("#!/bin/sh\n")
+            pick.chmod(0o755)
+            env = {"PATH": "/nonexistent-dir", "STRATA_NVCC": str(pick)}
+            self.assertEqual(str(pick), lcb.find_nvcc(env))
+
+    def test_no_toolkit_at_all_is_none_not_a_crash(self):
+        from tools import llama_commit_build as lcb
+        with mock.patch.object(lcb.shutil, "which", return_value=None), \
+                mock.patch.object(lcb.Path, "glob", return_value=[]):
+            env = {"PATH": "/nonexistent-dir"}
+            self.assertIsNone(lcb.find_nvcc(env))
+
+    def test_build_tree_names_the_cuda_compiler_when_nvcc_is_off_path(self):
+        from tools import llama_commit_build as lcb
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src, build = root / "src", root / "build"
+            src.mkdir()
+            def fake_run(cmd, say=None, echo=True):
+                calls.append(cmd)
+            with mock.patch.object(lcb, "find_nvcc", return_value="/opt/cuda/bin/nvcc"), \
+                    mock.patch.object(lcb, "run", side_effect=fake_run):
+                lcb.build_tree(src, build, ["86"], say=lambda _m: None)
+        self.assertTrue(any("-DCMAKE_CUDA_COMPILER=/opt/cuda/bin/nvcc" in c for c in calls),
+                        f"cmake was called without the compiler: {calls}")
+        self.assertFalse(any("-DCMAKE_CUDA_COMPILER" in c for c in calls if "/opt/cuda/bin/nvcc" not in " ".join(c)))
 
 
 if __name__ == "__main__":
