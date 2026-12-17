@@ -261,6 +261,22 @@ class RefResolution(unittest.TestCase):
         self.assertEqual(self.shas[4], self.g("rev-parse", "HEAD", cwd=self.src).stdout.strip(),
                          "the tree must end on the resolved commit, not where it was left")
 
+    def test_a_stale_local_branch_is_refreshed_before_it_is_answered(self):
+        """The stale-cache bug (17.12.2026): the build cache held a master ref from days ago; probe() answered
+        from it, the fetch never ran, and the 'live pin' built the OLD tip (llama-server 1.1.1-dev instead
+        of the current master).  A ref that can move must be fetched before it is answered — loud, never
+        quietly from the cache."""
+        work2 = Path(self.tmp.name) / "work2"
+        self.g("clone", "-q", str(Path(self.tmp.name) / "origin.git"), str(work2))
+        (work2 / "new").write_text("n", encoding="utf-8")
+        self.g("add", "-A", cwd=work2)
+        self.g("commit", "-qm", "moved on", cwd=work2)
+        new_tip = self.g("rev-parse", "HEAD", cwd=work2).stdout.strip()
+        self.g("push", "-q", "origin", "master", cwd=work2)
+        # the clone's local master is still where the fixture left it
+        sha = self.lcb.resolve_ref(self.src, "master", self.silent)
+        self.assertEqual(new_tip, sha, "master must be the FETCHED tip, not the stale cache ref")
+
     def test_ordinary_refs_still_work_next_to_the_new_spellings(self):
         self.assertEqual(self.shas[4], self.lcb.resolve_ref(self.src, "master", self.silent))
         self.assertEqual(self.shas[1], self.lcb.resolve_ref(self.src, self.shas[1], self.silent))

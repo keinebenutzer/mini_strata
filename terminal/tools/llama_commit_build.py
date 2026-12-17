@@ -105,6 +105,7 @@ def source_tree(work: Path, source_dir: Path | None, ref: str, say) -> Path:
 #: an ordinary clone does not fetch - so the tool fetches it by name and keeps it in the cache.
 NUMBER_RE = re.compile(r"^\d{3,6}$")
 PR_RE = re.compile(r"^(?:#|pr[:/]?|pull/)(\d+)(?:/head)?$")
+SHA_RE = re.compile(r"[0-9a-f]{40}")
 
 
 def commit_by_number(src: Path, n: int, say) -> str:
@@ -144,29 +145,32 @@ def checkout(src: Path, sha: str, say) -> None:
 
 def resolve_ref(src: Path, ref: str, say) -> str:
     """The full commit SHA of --ref: a SHA, a tag, a branch, a bare build number (13235), or a pull request
-    (#32891 / pr:32891 / pull/32891/head).  A ref that is not in the cache yet is fetched from origin by name
-    before it is refused."""
-    def probe() -> str | None:
-        proc = subprocess.run(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], cwd=str(src),
+    (#32891 / pr:32891 / pull/32891/head).  A ref that can move (branch, tag, build number) is ALWAYS fetched
+    from origin before it is answered — a cache ref from days ago must not quietly become today's build
+    (17.12.2026: the live pin resolved a stale cached master and built 1.1.1-dev instead of the
+    current master).  Only a raw SHA is answered from the cache alone; a failed fetch is loud, never a
+    quiet fallback to the stale ref."""
+    def probe(what: str) -> str | None:
+        proc = subprocess.run(["git", "rev-parse", "--verify", f"{what}^{{commit}}"], cwd=str(src),
                               capture_output=True, text=True, errors="replace")
         return proc.stdout.strip() if proc.returncode == 0 else None
 
     pr = PR_RE.match(ref)
     if pr:
         return fetch_pull(src, int(pr.group(1)), say)
+    if not SHA_RE.fullmatch(ref):
+        say(f"refreshing {ref!r} from origin before resolving (a stale cache must not build an old tip)")
+        git(src, "fetch", "--force", "origin", ref, say=say, echo=False)
     if NUMBER_RE.match(ref):
         sha = commit_by_number(src, int(ref), say)
         say(f"build {ref} is commit {sha[:9]}")
         return sha
 
-    sha = probe()
-    if sha is None:
-        say(f"{ref} is not in the cache yet: git fetch origin {ref}")
-        git(src, "fetch", "--force", "origin", ref, say=say, echo=False)
-        sha = probe()
-    if sha is None:
-        raise BuildError(f"{ref!r} is no commit, tag or branch of {URL} (git rev-parse --verify {ref}^{{commit}})")
-    return sha
+    for candidate in (f"origin/{ref}", ref):
+        sha = probe(candidate)
+        if sha is not None:
+            return sha
+    raise BuildError(f"{ref!r} is no commit, tag or branch of {URL} (after git fetch origin {ref})")
 
 
 def commit_count(src: Path, sha: str) -> int:
