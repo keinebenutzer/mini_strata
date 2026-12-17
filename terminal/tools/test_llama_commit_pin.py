@@ -108,10 +108,12 @@ class PinnedLane(unittest.TestCase):
         self.assertEqual(le.pinned_build(se.MINICPM5_SHAPE)[2], pinned)
 
     def test_ensure_answers_with_the_pinned_pack_and_never_asks_github(self):
-        """The release path used by MiniCPM5 and Nanbeige leaves a pinned lane alone: no fetch, no re-pin, no prune."""
+        """The release path used by MiniCPM5 and Nanbeige leaves a pinned lane alone: no fetch, no re-pin, no prune.
+        Tested as the plain (non-live) pin: a live pin is the LivePin class below."""
         commit_pack = self.pack("13235-linux-x86_64-cuda12", commit=SHA)
         le._pin(se.root(se.MINICPM5_SHAPE), commit_pack.name)
-        with mock.patch.object(le, "newest_release", side_effect=AssertionError("the release path must not run")), \
+        with mock.patch.dict(le.LLAMA_PIN, {"ref": SHA, "live": False}), \
+                mock.patch.object(le, "newest_release", side_effect=AssertionError("the release path must not run")), \
                 mock.patch.object(le, "_extract", side_effect=AssertionError("nothing may be downloaded")):
             folder = le.ensure(se.MINICPM5_SHAPE, say=lambda _m: None)
         self.assertEqual(folder, commit_pack)
@@ -255,6 +257,117 @@ class RefResolution(unittest.TestCase):
         self.assertEqual(self.shas[1], self.lcb.resolve_ref(self.src, self.shas[1], self.silent))
         with self.assertRaises(self.lcb.BuildError):
             self.lcb.resolve_ref(self.src, "no-such-branch-anywhere", self.silent)
+
+    def test_resolve_mode_prints_the_commit_and_builds_nothing(self):
+        """The engine's resolver call (17.12.2026): --resolve answers with the current commit of the ref and
+    builds nothing — the engine needs the number before it decides whether a build is due at all."""
+        import io
+        from contextlib import redirect_stdout
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = self.lcb.main(["--ref", "master", "--resolve", "--source-dir", str(self.src),
+                                "--work-dir", str(Path(self.tmp.name) / "cache")])
+        self.assertEqual(0, rc)
+        self.assertEqual(self.shas[4], out.getvalue().strip(), "--resolve must print only the commit SHA")
+        self.assertFalse((Path(self.tmp.name) / "cache").exists(), "a resolver run creates no build tree")
+
+
+class LivePin(unittest.TestCase):
+    """The daily spelling of the pin (17.12.2026, user order): a live pin names a moving ref and is RESOLVED
+    before anything is answered, so a stale pack recorded under that ref can never quietly serve the lane.
+    Without the "live" flag every path behaves exactly as the pinned-commit path did before."""
+
+    NEW = "7b923e6f0a1b2c3d4e5f60718293a4b5c6d7e8f9"   # a stand-in for the current tip of master
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        mock.patch.dict(os.environ, {ec.ENV_DIR: str(Path(self.tmp.name) / "components")}).start()
+        self.addCleanup(mock.patch.stopall)
+        self.engine = se.root(se.MINICPM5_SHAPE) / "engine"
+        self.engine.mkdir(parents=True)
+        self.calls = []
+
+    def pack(self, name, commit, ref):
+        folder = self.engine / name
+        folder.mkdir(parents=True)
+        (folder / "llama-server").write_text("binary")
+        (folder / se.exe_name(se.MINICPM5_SHAPE)).write_bytes(le._wrapper_source().read_bytes())
+        (folder / se.exe_name(se.MINICPM5_SHAPE)).chmod(0o755)
+        files = [{"path": p.name, "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+                  "bytes": p.stat().st_size} for p in sorted(folder.iterdir())]
+        m = re.fullmatch(le.FOLDER_RE, name)
+        (folder / ec.MANIFEST).write_text(json.dumps(
+            le.manifest_dict(se.MINICPM5_SHAPE, int(m.group(1)), m.group(2), files, archs=["sm_86"])), encoding="utf-8")
+        (folder / "BUILD.json").write_text(json.dumps(
+            {"version": m.group(1), "shape": se.MINICPM5_SHAPE, "source": f"llama.cpp b{m.group(1)}",
+             "cuda": m.group(2), "archs": ["sm_86"], "portable": True,
+             "commit": commit, "ref": ref}), encoding="utf-8")
+        return folder
+
+    def fake_popen(self, build_side_effect=None):
+        def fake(cmd, **_kw):
+            self.calls.append(cmd)
+            lines = list(cmd)
+            if "--resolve" in cmd:
+                out = iter([self.NEW])
+            else:
+                if build_side_effect:
+                    build_side_effect()
+                out = iter([self.NEW, "built"])
+            class P:
+                stdout = out
+                def wait(self):
+                    return 0
+            return P()
+        return fake
+
+    def test_a_live_pin_resolves_the_branch_before_answering_and_a_stale_pack_loses(self):
+        stale = self.pack("13235-linux-x86_64-cuda12", SHA, "master")
+
+        def build():
+            self.pack("13396-linux-x86_64-cuda12", self.NEW, self.NEW)
+
+        with mock.patch.dict(le.LLAMA_PIN, {"ref": "master", "live": True}), \
+                mock.patch.object(le.subprocess, "Popen", side_effect=self.fake_popen(build)), \
+                mock.patch.object(le, "_verify", return_value=""):
+            got = le.ensure_commit(se.MINICPM5_SHAPE, None, say=lambda _m: None, archs=("86",))
+        self.assertIn("--resolve", self.calls[0], "a live pin must be resolved before anything is answered")
+        self.assertIn(self.NEW, self.calls[1], "the build must be asked for the resolved tip, not for the word 'master'")
+        self.assertEqual("13396-linux-x86_64-cuda12", got.name, "the stale pack recorded as 'master' must not answer")
+        self.assertFalse((stale / ec.MANIFEST).is_file() and ec.pinned_folder(se.root(se.MINICPM5_SHAPE)) == stale.name,
+                         "state.json must pin the current tip, not the stale pack")
+
+    def test_a_live_pin_in_its_steady_state_answers_from_the_current_pack_without_building(self):
+        current = self.pack("13396-linux-x86_64-cuda12", self.NEW, self.NEW)
+        with mock.patch.dict(le.LLAMA_PIN, {"ref": "master", "live": True}), \
+                mock.patch.object(le.subprocess, "Popen", side_effect=self.fake_popen()), \
+                mock.patch.object(le, "_verify", return_value=""):
+            got = le.ensure_commit(se.MINICPM5_SHAPE, None, say=lambda _m: None, archs=("86",))
+        self.assertEqual(1, len(self.calls), "the day nothing moved: resolve once, build nothing")
+        self.assertEqual(current, got)
+
+    def test_a_plain_pin_never_calls_the_resolver_and_answers_exactly_as_before(self):
+        folder = self.pack("13235-linux-x86_64-cuda12", SHA, SHA)
+        with mock.patch.object(le.subprocess, "Popen", side_effect=AssertionError("a plain pin must not resolve")), \
+                mock.patch.object(le, "_verify", return_value=""):
+            got = le.ensure_commit(se.MINICPM5_SHAPE, SHA, say=lambda _m: None, archs=("86",))
+        self.assertEqual(folder, got)
+
+    def test_a_live_ref_that_no_resolver_can_answer_is_refused_loudly(self):
+        def fake(cmd, **_kw):
+            self.calls.append(cmd)
+            class P:
+                stdout = iter(["no-such-branch-anywhere is no commit, tag or branch"])
+                def wait(self):
+                    return 1
+            return P()
+        with mock.patch.dict(le.LLAMA_PIN, {"ref": "no-such-branch-anywhere", "live": True}), \
+                mock.patch.object(le.subprocess, "Popen", side_effect=fake):
+            with self.assertRaises(OSError) as got:
+                le.ensure_commit(se.MINICPM5_SHAPE, None, say=lambda _m: None, archs=("86",))
+        self.assertIn("no commit, tag or branch", str(got.exception))
+        self.assertEqual([], [f.name for f in self.engine.iterdir()])
 
 
 if __name__ == "__main__":

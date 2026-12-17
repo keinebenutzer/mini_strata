@@ -403,6 +403,7 @@ def main(argv=None) -> int:
     ap.add_argument("--force", action="store_true", help="compile again even when the exact pack is installed and valid")
     ap.add_argument("--jobs", type=int, default=None, help="compile jobs (default: every core; lower it while the machine serves a model)")
     ap.add_argument("--verify-only", action="store_true", help="check the installed pack of this ref and build nothing")
+    ap.add_argument("--resolve", action="store_true", help="print ONLY the commit this ref resolves to (fetching first) and build nothing — the engine uses this to answer a live pin")
     a = ap.parse_args(argv)
     say = say_default
 
@@ -418,6 +419,11 @@ def main(argv=None) -> int:
         return 1
     arch_names = [f"sm_{x}" for x in archs]
     work = Path(a.work_dir) if a.work_dir else DEFAULT_WORK
+
+    if a.resolve:
+        quiet = lambda _m: None
+        print(resolve_ref(source_tree(work, a.source_dir, a.ref, quiet), a.ref, quiet))
+        return 0
 
     try:
         src = source_tree(work, a.source_dir, a.ref, say)

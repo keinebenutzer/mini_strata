@@ -51,9 +51,10 @@ class BienenelfeSetup(unittest.TestCase):
         self.assertIn("Aleph-Alpha/Bienenelfe-Mini-GGUF", setup.HF_REVISIONS)
 
     def test_llama_commit_pinned_and_newer_than_every_release(self):
-        # the whole reason this family needs a source build: the commit that carries bienenelfe1 support
-        self.assertEqual(setup.BIENENELFE_LLAMA_REF, "6790357")
-        # the family must ask for the pinned commit, never for the daily release pack
+        # the whole reason this family needs a source build. Since 17.12.2026 the pin is the LIVE pin
+        # (owner order): the family asks for the pin itself, which is resolved to the current tip per call —
+        # it must never fall back to the daily release pack.
+        self.assertIsNone(setup.BIENENELFE_LLAMA_REF)
         import inspect
         src = inspect.getsource(setup.install_bienenelfe)
         self.assertIn("ensure_commit", src)

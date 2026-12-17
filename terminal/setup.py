@@ -11883,7 +11883,7 @@ NANBEIGE_FAMILIES = {
 #: (terminal/tools/llama_commit_build.py builds any ref). That one build carries bienenelfe1, nanbeige AND
 #: minicpm5 support (counted on the reference pack's libllama.so.1: 41 / 42 / 41 arch references), so a single
 #: llama-server binary serves the whole llama.cpp lane.
-BIENENELFE_LLAMA_REF = "6790357"
+BIENENELFE_LLAMA_REF = None   # the live pin itself (owner order 17.12.2026): every ensure resolves the moving ref to the current tip before anything is answered
 BIENENELFE_FILES = {
     "Bienenelfe-Mini-Q4_K_M.gguf": (7999028928, "3a78395348400a418bcd308401c8092ece5f352810a46087382c6b4057feb25c"),
     "Bienenelfe-Mini-Q6_K.gguf": (10766593728, "baa00d4a5c69996c809f94d8035f79d62cbc6c41b6f3559e7693c11acee1a022"),
@@ -13719,7 +13719,7 @@ def install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adop
     model = a.model or names[int(ask("Which size?", [str(i) for i in range(1, len(names) + 1)], "1", a.yes)) - 1]
     if model not in fam["models"]:
         fail(f"{fam['title']} has no {model} model file", "choose: " + ", ".join(fam["models"]))
-    ok(f"engine: llama.cpp, source build of commit {BIENENELFE_LLAMA_REF} (no release carries this model yet)")
+    ok(f"engine: llama.cpp on the live pin {llama_engine.LLAMA_PIN['ref']} (source build; the ref is resolved to the current tip when the engine is asked)")
     ctx = a.context or BIENENELFE_DEFAULT_CONTEXT
     if not 1 <= ctx <= 262144:
         fail("Bienenelfe context must be between 1 and 262144 tokens")
@@ -13752,9 +13752,10 @@ def install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adop
     try:
         eng = llama_engine.ensure_commit(shape_engine.MINICPM5_SHAPE, BIENENELFE_LLAMA_REF, say=say)
     except OSError as exc:
-        fail(f"the llama.cpp engine for commit {BIENENELFE_LLAMA_REF} could not be built or installed: {exc}",
-             f"Bienenelfe needs that commit: no llama.cpp release contains it. Check the internet connection and "
-             "the CUDA toolkit (nvcc on PATH or CUDA_HOME set), then run this again - nothing is built twice")
+        fail(f"the llama.cpp engine for the live pin {llama_engine.LLAMA_PIN['ref']!r} could not be resolved, built or installed: {exc}",
+             "Bienenelfe runs on the pinned llama.cpp lane; without the pin it would ride a release pack that "
+             "predates its model. Check the internet connection and the CUDA toolkit (nvcc on PATH or CUDA_HOME "
+             "set), then run this again - nothing is built twice")
     lib_dirs = [str(eng)]
     exe = engine_exe(eng)
     ok(f"engine: {eng / shape_engine.exe_name(shape_engine.MINICPM5_SHAPE)}")

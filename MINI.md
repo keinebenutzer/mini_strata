@@ -9,7 +9,8 @@ ein 35-Milliarden-MoE-Modell läuft lokal auf einer 4-GB-Grafikkarte.
 Sechs Familien sind im interaktiven Menü (`./setup.sh` ohne Argumente) und per
 `--family <token>` direkt wählbar: **Qwen3.6-35B-A3B** (`qwen36`, vorausgewählte
 Empfehlung), **MiniCPM5-15B-A2.5B** (`minicpm5`), **Nanbeige4.3-3B** (`nanbeige`),
-**Bienenelfe-Mini** (`bienenelfe`, mit `FREI-Q4_K_M` als eigener unzensierter Größe),
+**Bienenelfe-Mini** (`bienenelfe`, mit `FREI-Q4_K_M` als eigener unzensierter Größe; die llama.cpp-Lane steht auf
+dem Live-Pin master — pro Aufruf auf die aktuelle Spitze aufgelöst und neu gebaut, tagesaktuell),
 **Qwen4-MINI** (`qwen4-35b-a3b`, unser eigenes
 IQ2_XXS-Quant, Standard-Auswahl im Qwen4-Menü) und **Inkling-2-Mini**
 (`inkling-2-mini`, mit unserem Eigenquant `Inkling-MINI` als Small-Card-Empfehlung

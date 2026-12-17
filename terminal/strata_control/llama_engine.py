@@ -52,11 +52,15 @@ ARCHS = ("sm_75", "sm_80", "sm_86", "sm_89", "sm_90")
 #: pin holds the whole lane: `ensure()` hands back the pinned pack instead of fetching a release over it, and
 #: `prune()` never drops it.  Set "ref" to None to give the lane back to the release path.
 LLAMA_PIN = {
-    "ref": "6790357",
-    "reason": "a master commit that carries Bienenelfe1 (src/models/bienenelfe1.cpp, landed at a9760f820 "
-              "'rename Kolibri to Bienenelfe' on 10.12.2026) plus the other post-release model work; no llama.cpp "
-              "release contains it yet.  The pin is a point on master, NOT the commit that introduced the model - "
-              "any commit at or after a9760f820 carries it, and 6790357 is 63 of them later.",
+    "ref": "master",
+    "live": True,
+    "reason": "the daily lane the owner set on 17.12.2026: the pin names the moving ref, and every ensure resolves "
+              "it to the current tip before anything is answered, so a pack recorded under the word 'master' can "
+              "never quietly serve an older day.  The lane's origin: Bienenelfe1 (src/models/bienenelfe1.cpp, landed "
+              "at a9760f820 'rename Kolibri to Bienenelfe' on 10.12.2026) — first carried by release v1.2.0 of "
+              "16.12.2026, which also added the MoE-cache work (in-graph expert lookup, reuse of the prefill scratch "
+              "during decode).  A live pin reaches that work day by day.  The 'live' flag is the whole feature: "
+              "without it a pin behaves exactly as the one-commit pins did before.",
 }
 #: The archs a pinned source build compiles for when this PC's cards cannot be read (nvidia-smi silent).
 DEFAULT_COMMIT_ARCHS = ("86",)
@@ -306,6 +310,32 @@ def _verify(folder: Path, say) -> str:
     return line[0]
 
 
+SHA_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def _resolve_live(ref: str, say) -> str:
+    """The current commit behind a live pin: the build tool is called in resolver mode (--resolve), which fetches,
+    prints the commit of the ref and builds nothing.  A live pin is only ever answered through this function, so a
+    pack recorded under the pin's word can never quietly serve an older day.  Raises OSError when the resolver, git
+    or its answer fails — no quiet fallback to a stale pack."""
+    tool = _build_tool()
+    if not tool.is_file():
+        raise OSError(f"the llama.cpp build tool {tool} is missing in this checkout")
+    proc = subprocess.Popen([sys.executable, str(tool), "--ref", str(ref), "--resolve"],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    lines: list[str] = []
+    for line in (proc.stdout or ()):
+        line = line.rstrip()
+        lines.append(line)
+    if proc.wait() != 0:
+        raise OSError(f"the live pin {ref!r} could not be resolved: " + " | ".join((lines or [f"exit {proc.returncode}"])[-6:]))
+    sha = next((ln for ln in lines if SHA_RE.fullmatch(ln)), None)
+    if not sha:
+        raise OSError(f"the resolver answered for {ref!r} but no commit SHA is in its output: " + " | ".join(lines[-6:]))
+    say(f"live pin {ref!r} resolves to {sha[:9]}")
+    return sha
+
+
 def ensure(shape: str = shape_engine.MINICPM5_SHAPE, *, say=print, cuda_major: str | None = None,
            force: bool = False) -> Path:
     """The shape's llama.cpp package folder, fetched when missing or older than the newest release.
@@ -320,6 +350,8 @@ def ensure(shape: str = shape_engine.MINICPM5_SHAPE, *, say=print, cuda_major: s
         # this one component, so fetching a release here would replace the pack the pinned family needs and, through
         # prune(), remove it.  The pinned pack answers; when it is not installed yet, that commit is compiled rather
         # than quietly served by a release that lacks the family's model.
+        if LLAMA_PIN.get("live"):
+            pin = _resolve_live(pin, say)
         have = installed_commit(shape, pin, cuda_major=cuda_major)
         if have and not force and wrapper_is_current(have[2], shape):
             say(f"llama.cpp engine is pinned to commit {pin}: {have[2].name} (a source build; the release path leaves it alone)")
@@ -401,6 +433,8 @@ def ensure_commit(shape: str = shape_engine.MINICPM5_SHAPE, ref: str | None = No
     ref = ref or LLAMA_PIN.get("ref")
     if not ref:
         raise OSError("no llama.cpp commit to build: pass a ref or set llama_engine.LLAMA_PIN['ref']")
+    if LLAMA_PIN.get("live") and str(ref) == str(LLAMA_PIN.get("ref")):
+        ref = _resolve_live(ref, say)
     have = installed_commit(shape, ref, cuda_major=cuda_major)
     if have and not force and wrapper_is_current(have[2], shape):
         say(f"llama.cpp engine for commit {ref} is installed: {have[2].name}")
