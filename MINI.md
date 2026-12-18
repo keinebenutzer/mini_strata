@@ -1,7 +1,7 @@
 # Mini-Strata — Strata auf 4-GB-Grafikkarten
 
 Ein Fork von [Strata](https://github.com/Niko1221/Strata) (MIT), geschnitten auf
-**v0.2.33 (Engine 0.1.83)**, für Rechner mit kleiner VRAM-Karte und viel Arbeitsspeicher:
+**v0.2.34 (Engine 0.1.84)**, für Rechner mit kleiner VRAM-Karte und viel Arbeitsspeicher:
 ein 35-Milliarden-MoE-Modell läuft lokal auf einer 4-GB-Grafikkarte.
 
 ## Die Familien des Setups (interaktives Menü und `--family`)
@@ -10,7 +10,8 @@ Sechs Familien sind im interaktiven Menü (`./setup.sh` ohne Argumente) und per
 `--family <token>` direkt wählbar: **Qwen3.6-35B-A3B** (`qwen36`, vorausgewählte
 Empfehlung), **MiniCPM5-15B-A2.5B** (`minicpm5`), **Nanbeige4.3-3B** (`nanbeige`),
 **Bienenelfe-Mini** (`bienenelfe`, mit `FREI-Q4_K_M` als eigener unzensierter Größe; die llama.cpp-Lane steht auf
-dem Live-Pin master — pro Aufruf auf die aktuelle Spitze aufgelöst und neu gebaut, tagesaktuell),
+einem festen Basis-Ref pro Auslieferung — Tagesfrische per `STRATA_LLAMA_LIVE=master`; Modell-Tabelle und
+Selbstheilungs-Check: [docs/LLAMA_LANE.md](docs/LLAMA_LANE.md)),
 **Qwen4-MINI** (`qwen4-35b-a3b`, unser eigenes
 IQ2_XXS-Quant, Standard-Auswahl im Qwen4-Menü) und **Inkling-2-Mini**
 (`inkling-2-mini`, mit unserem Eigenquant `Inkling-MINI` als Small-Card-Empfehlung
@@ -193,11 +194,11 @@ erwartete Stelle kopieren.
 ## Engine-Kennung
 
 Die Engine meldet `variant=mini` in ihrer INFO-Zeile; Monitor-Reiter und
-About-Seite des Terminals zeigen damit `engine v0.1.83 mini`.
+About-Seite des Terminals zeigen damit `engine v0.1.84 mini`.
 
 ## Stand halten
 
-Der Fork steht auf `v0.2.33` (Engine 0.1.83). Für ein Update: Upstream-Zweig aktualisieren,
+Der Fork steht auf `v0.2.34` (Engine 0.1.84). Für ein Update: Upstream-Zweig aktualisieren,
 dann die Fork-Stellen nachtragen — `STRATA_D_FMTS` in
 `engine/src/kernels/cuda/iq_kernels.cu` (Typ-Liste, beide `#ifdef`-Zweige), die
 Handoff-Zeile (`hand_host`) in `engine/src/program/generate.cpp` falls Upstream die
@@ -209,4 +210,7 @@ und die mq8-Bau-/`--expert-vram`-Blöcke in `terminal/setup.py`, die
 INFO-Zeile und Manifest in `generate.cpp`, `terminal/serve/web/app.js`),
 `BASE_GIB_MODEL`/`HYBRID_MIN_GIB` in `terminal/strata_control/own_path_fit.py`,
 die Werkzeuge unter `tools/` (`build_mq8.py`, `dflash2_pack_q36.py`,
-`mtp_requant.cpp`, `mtp_splice.py`, `gguf_hdr.py`).
+`mtp_requant.cpp`, `mtp_splice.py`, `gguf_hdr.py`) und die llama-Lane
+(`LLAMA_PIN` in `terminal/strata_control/llama_engine.py`, Modell-Tabelle
+`terminal/tools/llama_builder.ini`, Werkzeuge `llama_builder.py` und
+`llama_commit_build.py`; Verfahren in `docs/LLAMA_LANE.md`).

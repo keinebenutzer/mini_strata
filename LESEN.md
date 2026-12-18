@@ -28,7 +28,8 @@ Ohne `--yes` führt der interaktive Assistent durch dieselben Schritte
 Das Menü trägt sechs Familien: **Qwen3.6-35B-A3B** (`qwen36`, vorausgewählt),
 **MiniCPM5-15B-A2.5B** (`minicpm5`), **Nanbeige4.3-3B** (`nanbeige`),
 **Bienenelfe-Mini** (`bienenelfe`, mit `FREI-Q4_K_M` als eigener unzensierter Größe; die llama.cpp-Lane steht auf
-dem Live-Pin master — pro Aufruf auf die aktuelle Spitze aufgelöst und neu gebaut, tagesaktuell),
+einem festen Basis-Ref pro Auslieferung — Tagesfrische per `STRATA_LLAMA_LIVE=master`; Modell-Tabelle und
+Selbstheilungs-Check: `docs/LLAMA_LANE.md`),
 **Qwen4-MINI** (`qwen4-35b-a3b`, unser
 Eigenquant) und **Inkling-2-Mini** (`inkling-2-mini`, unser Eigenquant
 `Inkling-MINI` ist auf Karten unter 11 GiB die Empfehlung).

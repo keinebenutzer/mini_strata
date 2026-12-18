@@ -2,13 +2,15 @@
 > Qwen3.6-35B-A3B (MoE, 35 Mrd.) mit Experten im Arbeitsspeicher — gemessen 35–38 Token/s
 > Decode (q4_0 mit MTP2) auf einer RTX A2000 Laptop 4 GB. Alles dazu: [MINI.md](MINI.md) ·
 > Ablauf: [LESEN.md](LESEN.md).
-> Basis ist Upstream [Niko1221/Strata](https://github.com/Niko1221/Strata) v0.2.33
-> (Engine 0.1.83, MIT). Das Setup-Menü trägt sechs Familien: 2-Bit-Expertenunterstützung
+> Basis ist Upstream [Niko1221/Strata](https://github.com/Niko1221/Strata) v0.2.34
+> (Engine 0.1.84, MIT). Das Setup-Menü trägt sechs Familien: 2-Bit-Expertenunterstützung
 > für den q36-Pfad (Qwen3.6-35B-A3B), MiniCPM5 als native Engine-Quellinstallation
 > neben der llama.cpp-Engine ([docs/MINICPM5_NATIVE.md](docs/MINICPM5_NATIVE.md)),
 > **Nanbeige4.3-3B** (3B-looped-Modell auf der llama.cpp-Engine, optionaler DFlash2-Drafter,
-> ab 4 GB VRAM), **Bienenelfe-Mini** (llama.cpp-Engine auf dem Live-Pin — der Pin wird pro Aufruf auf die
-> aktuelle Spitze von master aufgelöst und neu gebaut, tagesaktuell; Q4_K_M/Q6_K und
+> ab 4 GB VRAM), **Bienenelfe-Mini** (llama.cpp-Engine auf dem festen Basis-Ref dieser
+> Auslieferung — dieselbe Version baut denselben llama.cpp; Tagesfrische per
+> `STRATA_LLAMA_LIVE=master`; Modell-Tabelle und Selbstheilungs-Check:
+> [docs/LLAMA_LANE.md](docs/LLAMA_LANE.md); Q4_K_M/Q6_K und
 > **FREI-Q4_K_M** — unsere unzensierte Variante,
 > [HF](https://huggingface.co/keinebenutzer/Bienenelfe-Mini-FREI), ab 4 GB VRAM) und **Qwen4-MINI** — unser eigenes Quant von Qwen4-35B-A3B (Experten IQ2_XXS,
 > 2,75 bpw), Standard-Auswahl im Qwen4-Setup, gemessen bis 115 Token/s auf 4-GB-Laptop-GPU
