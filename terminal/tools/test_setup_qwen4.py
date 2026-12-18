@@ -810,6 +810,17 @@ class GgufBuild(unittest.TestCase):
         self.assertEqual(qwen4_family.unattended_build(rec, "hip", 4.0, True)["build"], "Compact")                    # the row is cuda-only: stands
         self.assertEqual(qwen4_family.unattended_build(rec, "cuda", 4.0, True)["ple"], "Q4")                          # only the build is replaced, the rest of the recommendation travels
 
+    def test_a_small_card_defaults_to_effort_low_when_nobody_chose(self):
+        # fork (18.12., an external user's report: qwen4-mini "goes in reasoning loops and never completes tasks"):
+        # the model's High default outruns a 4 GB card; an asked level always wins, big cards keep High.
+        self.assertEqual(qwen4_family.small_card_effort(None, "cuda", 4.0), "low")                       # the 4 GB card, nothing asked: Low
+        self.assertEqual(qwen4_family.small_card_effort(None, "cuda", 6.5), "low")                       # the band's edge still Low
+        self.assertEqual(qwen4_family.small_card_effort(None, "cuda", 8.0), "high")                      # bigger cards: the model's default stands
+        self.assertEqual(qwen4_family.small_card_effort(None, "hip", 4.0), "high")                       # other backends untouched
+        self.assertEqual(qwen4_family.small_card_effort(None, "cuda", None), "high")                     # unknown card: untouched
+        self.assertEqual(qwen4_family.small_card_effort("high", "cuda", 4.0), "high")                    # an asked level wins over the rule
+        self.assertEqual(qwen4_family.small_card_effort("off", "cuda", 4.0), "off")                      # off is an asked level too (truthy word, not the switch)
+
     def test_the_quant_table_has_every_pin_filled(self):
         self.assertEqual(qwen4_family.GGUF_BUILDS, ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "UD-Q4_K_M", "GSQ-RCO-IQ2_S", "GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ3_XXS-abliterated", "GSQ-RCO-IQ2_S-abliterated", "UkisAI-GSQ-RCO-IQ2_S", "UkisAI-GSQ-RCO-Q2_K_XL", "UkisAI-GSQ-RCO-IQ3_XXS", "UkisAI-GSQ-RCO-IQ3_S", "GSQ-RCO-Q3_K_XXS", "GSQ-RCO-Q3_K", "GSQ-RCO-Q3_K_XL", "GSQ-RCO-Q4_K_S", "Qwen4-MINI"))
         self.assertEqual(set(qwen4_family.GGUF_QUANTS), set(qwen4_family.GGUF_BUILDS))

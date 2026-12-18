@@ -2443,6 +2443,19 @@ def unattended_build(rec: dict, backend: str, vram_gib: float, mini_offered: boo
     return dict(rec)
 
 
+def small_card_effort(asked: str | None, backend: str | None, vram_gib: float | None) -> str:
+    """fork (18.12., an external user's report: qwen4-mini on a small card "goes in reasoning loops and never completes
+    tasks"): when nobody chose an Effort, a CUDA card of 6.5 GiB or less gets LOW.  The model's own default is High
+    (the template's, every owner BF16 eval) — on a 4 GB card High walks into thinking chains that outrun the task; our
+    own LAN runs ride a per-request reasoning budget the router injects, which a plain serve does not have.  An explicit
+    --effort / --thinking always wins; bigger cards and other backends keep the model's default untouched."""
+    if asked:
+        return asked
+    if str(backend or "cuda").strip().lower() == "cuda" and vram_gib is not None and vram_gib <= 6.5:
+        return "low"
+    return DEFAULT_EFFORT
+
+
 def df2_recipe(build=None) -> dict:
     """fork: a row that pins its own DFlash2 recipe (Qwen4-MINI on a 4 GB card: the drafter and its head eat ~1.2 GiB, so the resident
     KV window shrinks to 4096 and the prefill to 128 — measured on an RTX A2000 Laptop 4 GB, 09.12.: ~59 t/s with the drafter vs

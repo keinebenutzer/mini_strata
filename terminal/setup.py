@@ -15209,7 +15209,9 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     vram_gib, ram_gib, unified = hy4_pc(gpu, ram)
     vision = qwen4_vision_wanted(a)
     mtp_mode = qwen4_mtp_mode(a)
-    effort = qwen4_effort(a)
+    effort = qwen4_family.small_card_effort(
+        qwen4_family.effort_of(getattr(a, "effort", None)) or qwen4_family.effort_of(getattr(a, "thinking", None)),
+        backend, vram_gib)                                                 # fork (18.12.): nobody asked + a <= 6.5 GiB CUDA card = Effort Low (small_card_effort); an asked level always wins
     ple_asked = qwen4_ple_choice(a)
     rec = qwen4_fit.recommend(vram_gib, ram_gib, unified=unified, backend=backend)
     offered = qwen4_family.offered_builds(backend, ram_gb=ram_gib)        # the builds this backend's engine package can run: the .strata tiers where it holds their program (`strata` on cuda / sycl / metal, `strata-q4-lite` on hip)
