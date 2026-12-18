@@ -9,7 +9,8 @@ ein 35-Milliarden-MoE-Modell läuft lokal auf einer 4-GB-Grafikkarte.
 Sechs Familien sind im interaktiven Menü (`./setup.sh` ohne Argumente) und per
 `--family <token>` direkt wählbar: **Qwen3.6-35B-A3B** (`qwen36`, vorausgewählte
 Empfehlung), **MiniCPM5-15B-A2.5B** (`minicpm5`), **Nanbeige4.3-3B** (`nanbeige`),
-**Bienenelfe-Mini** (`bienenelfe`, mit `FREI-Q4_K_M` als eigener unzensierter Größe; die llama.cpp-Lane steht auf
+**Bienenelfe-Mini** (`bienenelfe`, mit `FREI-Q4_K_M` als eigener und `Abliterated-Q4_K_M` als
+freigeschalteter Community-Größe (Apache 2.0); die llama.cpp-Lane steht auf
 einem festen Basis-Ref pro Auslieferung — Tagesfrische per `STRATA_LLAMA_LIVE=master`; Modell-Tabelle und
 Selbstheilungs-Check: [docs/LLAMA_LANE.md](docs/LLAMA_LANE.md)),
 **Qwen4-MINI** (`qwen4-35b-a3b`, unser eigenes

@@ -10,9 +10,11 @@
 > ab 4 GB VRAM), **Bienenelfe-Mini** (llama.cpp-Engine auf dem festen Basis-Ref dieser
 > Auslieferung — dieselbe Version baut denselben llama.cpp; Tagesfrische per
 > `STRATA_LLAMA_LIVE=master`; Modell-Tabelle und Selbstheilungs-Check:
-> [docs/LLAMA_LANE.md](docs/LLAMA_LANE.md); Q4_K_M/Q6_K und
+> [docs/LLAMA_LANE.md](docs/LLAMA_LANE.md); Q4_K_M/Q6_K,
 > **FREI-Q4_K_M** — unsere unzensierte Variante,
-> [HF](https://huggingface.co/keinebenutzer/Bienenelfe-Mini-FREI), ab 4 GB VRAM) und **Qwen4-MINI** — unser eigenes Quant von Qwen4-35B-A3B (Experten IQ2_XXS,
+> [HF](https://huggingface.co/keinebenutzer/Bienenelfe-Mini-FREI) — und **Abliterated-Q4_K_M** —
+> freigeschalte Community-Variante (onemunanoyo, Apache 2.0),
+> [HF](https://huggingface.co/onemunanoyo/Bienenelfe-Mini-Abliterated-GGUF), ab 4 GB VRAM) und **Qwen4-MINI** — unser eigenes Quant von Qwen4-35B-A3B (Experten IQ2_XXS,
 > 2,75 bpw), Standard-Auswahl im Qwen4-Setup, gemessen bis 115 Token/s auf 4-GB-Laptop-GPU
 > ([README-Modelle](#models), [HF](https://huggingface.co/keinebenutzer/Qwen4-35B-A3B-MINI-IQ2_XXS)) —
 > dazu **Inkling-2-Mini** mit unserem Eigenquant **Inkling-MINI IQ2_XXS** (9,9 GB,

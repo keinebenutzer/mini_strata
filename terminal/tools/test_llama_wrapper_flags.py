@@ -85,6 +85,24 @@ class WrapperFlagTest(unittest.TestCase):
         self.assertNotIn("--cpu-moe", cmd)                    # n_cpu_moe=31 is set in args_with
         self.assertEqual(cmd[cmd.index("--n-cpu-moe") + 1], "31")
 
+    def test_caller_sampling_is_left_alone(self):
+        # the bienenelfe recipe ships model-card sampling (--temp 0.6 --top-p 0.99 --top-k 128) as plain
+        # config arguments; the wrapper's neutral defaults (temp 0.0, top_k 0) must not double the flags.
+        # Greedy sampling on that small MoE is what made prose repetitive and short (measured 18.12.2026).
+        cmd = command(self.mod, args_with(extra_llama=["--temp", "0.6", "--top-p", "0.99", "--top-k", "128",
+                                                       "--reasoning-budget-message", "ENDE"]))
+        for flag in ("--temp", "--top-p", "--top-k"):
+            self.assertEqual(count(cmd, flag), 1, f"{flag} appears twice: {cmd}")
+        self.assertEqual(cmd[cmd.index("--temp") + 1], "0.6")
+        self.assertEqual(cmd[cmd.index("--top-k") + 1], "128")
+        self.assertIn("--reasoning-budget-message", cmd)      # unknown to the wrapper: forwarded whole
+
+    def test_the_neutral_sampling_stays_for_a_caller_that_names_none(self):
+        cmd = command(self.mod, args_with())
+        for flag in ("--temp", "--top-p", "--top-k", "--min-p", "--repeat-penalty"):
+            self.assertEqual(count(cmd, flag), 1, f"{flag} appears twice: {cmd}")
+        self.assertEqual(cmd[cmd.index("--temp") + 1], "0.0")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -19,9 +19,10 @@ class BienenelfeSetup(unittest.TestCase):
         fam = setup.BIENENELFE_FAMILIES["bienenelfe"]
         self.assertEqual(fam["arch"], "bienenelfe1")
         self.assertEqual(fam["file"], "Bienenelfe-Mini-{q}.gguf")
-        self.assertEqual(set(fam["models"]), {"Q4_K_M", "Q6_K", "FREI-Q4_K_M"})   # the two quants the user tested + our uncensored build
+        self.assertEqual(set(fam["models"]), {"Q4_K_M", "Q6_K", "FREI-Q4_K_M", "Abliterated-Q4_K_M"})   # the two quants the user tested + our uncensored build + the community abliteration
         self.assertEqual(set(fam["sha256"]),
-                         {"Bienenelfe-Mini-Q4_K_M.gguf", "Bienenelfe-Mini-Q6_K.gguf", "Bienenelfe-Mini-FREI-Q4_K_M.gguf"})
+                         {"Bienenelfe-Mini-Q4_K_M.gguf", "Bienenelfe-Mini-Q6_K.gguf", "Bienenelfe-Mini-FREI-Q4_K_M.gguf",
+                          "Bienenelfe-Mini-Abliterated-Q4_K_M.gguf"})
         # the size/sha pins must agree between the family table and the module-level dict
         for name, (size, sha) in fam["sha256"].items():
             self.assertEqual(setup.BIENENELFE_FILES[name], (size, sha), name)
@@ -43,12 +44,37 @@ class BienenelfeSetup(unittest.TestCase):
         frei = setup.BIENENELFE_FILES["Bienenelfe-Mini-FREI-Q4_K_M.gguf"][0]
         q4 = setup.BIENENELFE_FILES["Bienenelfe-Mini-Q4_K_M.gguf"][0]
         self.assertEqual(setup.bienenelfe_gpu_layers(4.0, frei, 65536), setup.bienenelfe_gpu_layers(4.0, q4, 65536))
-        # the size menu offers all three and --model accepts the FREI key
+        # the size menu offers all four and --model accepts the FREI key
         import inspect
-        self.assertIn('"FREI-Q4_K_M"]', inspect.getsource(setup.install_bienenelfe))
+        self.assertIn('"FREI-Q4_K_M",', inspect.getsource(setup.install_bienenelfe))
 
     def test_revision_pinned(self):
         self.assertIn("Aleph-Alpha/Bienenelfe-Mini-GGUF", setup.HF_REVISIONS)
+
+    def test_abliterated_build(self):
+        # a community abliteration of the same base (onemunanoyo, Apache 2.0): its own artifact
+        # (64 B larger than our FREI), its own repository, the same 4 GB recipe as Q4_K_M
+        fam = setup.BIENENELFE_FAMILIES["bienenelfe"]
+        self.assertEqual(fam["file"].format(q="Abliterated-Q4_K_M"), "Bienenelfe-Mini-Abliterated-Q4_K_M.gguf")
+        self.assertIn("onemunanoyo/Bienenelfe-Mini-Abliterated-GGUF",
+                      fam["hf_by_file"]["Bienenelfe-Mini-Abliterated-Q4_K_M.gguf"])
+        self.assertIn("onemunanoyo/Bienenelfe-Mini-Abliterated-GGUF", setup.HF_REVISIONS)
+        self.assertEqual(setup.BIENENELFE_LAYERS_4GB["Abliterated-Q4_K_M"], setup.BIENENELFE_LAYERS_4GB["Q4_K_M"])
+        abl = setup.BIENENELFE_FILES["Bienenelfe-Mini-Abliterated-Q4_K_M.gguf"][0]
+        q4 = setup.BIENENELFE_FILES["Bienenelfe-Mini-Q4_K_M.gguf"][0]
+        self.assertEqual(setup.bienenelfe_gpu_layers(4.0, abl, 65536), setup.bienenelfe_gpu_layers(4.0, q4, 65536))
+        import inspect
+        self.assertIn('"Abliterated-Q4_K_M"]', inspect.getsource(setup.install_bienenelfe))
+
+    def test_long_answer_parameters(self):
+        # measured 18.12.2026: a 512-token thinking cut without a closing message left the model mid-thought
+        # and answers came out short; 1024 plus the budget message plus model-card sampling answers a
+        # 500-word story as asked.  The config budget and the engine flag must stay one number.
+        self.assertEqual(setup.BIENENELFE_THINK_BUDGET, 1024)
+        import inspect
+        src = inspect.getsource(setup.install_bienenelfe)
+        self.assertIn('"--reasoning-budget-message"', src)
+        self.assertIn('"--temp", "0.6", "--top-p", "0.99", "--top-k", "128"', src)
 
     def test_llama_commit_pinned_and_newer_than_every_release(self):
         # the whole reason this family needs a source build. Since 17.12.2026 the pin is the LIVE pin

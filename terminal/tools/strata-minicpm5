@@ -136,11 +136,17 @@ class Engine:
             cmd += ["--reasoning-effort", args.reasoning_effort]
         if not named("--reasoning-budget"):
             cmd += ["--reasoning-budget", str(args.reasoning_budget)]
-        cmd += [# NEUTRAL sampling defaults: llama.cpp's server would otherwise fill in repeat_penalty 1.1,
-               # temp 0.8, top_k 40, top_p 0.8, min_p 0.0 for a request that names no key — serve's engines all
-               # sample neutrally unless the request asks otherwise.  A GEN key still overrides each of these.
-               "--temp", "0.0", "--top-k", "0", "--top-p", "1.0", "--min-p", "0.0", "--repeat-penalty", "1.0",
-               "--no-context-shift", "--cache-ram", str(self.ctx),
+        # NEUTRAL sampling defaults: llama.cpp's server would otherwise fill in repeat_penalty 1.1,
+        # temp 0.8, top_k 40, top_p 0.8, min_p 0.0 for a request that names no key — serve's engines all
+        # sample neutrally unless the request asks otherwise.  A GEN key still overrides each of these.
+        # A caller that names one of these flags is left alone (same rule as -ngl/-fa above): doubling a
+        # scalar flag only works "by the accident of coming last", and prose families (bienenelfe) ship
+        # model-card sampling on purpose.
+        for flag, val in (("--temp", "0.0"), ("--top-k", "0"), ("--top-p", "1.0"),
+                          ("--min-p", "0.0"), ("--repeat-penalty", "1.0")):
+            if not named(flag):
+                cmd += [flag, val]
+        cmd += ["--no-context-shift", "--cache-ram", str(self.ctx),
                # -fit off: with --cpu-moe the experts live in RAM on purpose (the proven 4 GB line);
                # llama.cpp's fit-params would otherwise rewrite -ngl around that design.
                "-fit", "off",

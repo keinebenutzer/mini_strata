@@ -138,7 +138,8 @@ HF_REVISIONS = {
     "aj9o9/Nanbeige4.3-3B-Dflash2-GGUF": "7c3a7c7f0b919f0ee104d08f19c7923c6d032e02",           # 2026-12-09 (verified via HF API, was c7c67e...)
     "ngquocvinh/Nanbeige4.3-3B-GGUF": "d89f90cb776d51fa06e4b56ef2478b3c1f5aa21c",             # 2026-12-10 (community Q3/IQ3 quants; per-file sha256 pins below)
     "Aleph-Alpha/Bienenelfe-Mini-GGUF": "f6781ff8130aed18b546452ba1e925618be47099",           # 2026-12-12 (verified via HF API; Q4_K_M / Q6_K, the two the user tested)
-    "keinebenutzer/Bienenelfe-Mini-FREI": "47fbd7c1bd88e4d6f78724fd7be39c9d55e7a666"          # 2026-12-16 (fixed rebuild: Heretic trial 132, refusals 0/100, KL 0.46; replaces the too-aggressive first abliteration at 71d8b579)
+    "keinebenutzer/Bienenelfe-Mini-FREI": "47fbd7c1bd88e4d6f78724fd7be39c9d55e7a666",         # 2026-12-16 (fixed rebuild: Heretic trial 132, refusals 0/100, KL 0.46; replaces the too-aggressive first abliteration at 71d8b579)
+    "onemunanoyo/Bienenelfe-Mini-Abliterated-GGUF": "d4934195a00dde3f22d2972afb61d85bd13df94f",  # 2026-12-17 (community abliteration of the same base, Apache 2.0; a third-party artifact, not our FREI)
 }
 
 
@@ -11960,13 +11961,19 @@ BIENENELFE_FILES = {
     # our own abliteration of the same base (Heretic, 2026-12): a DIFFERENT artifact from the aligned
     # Q4_K_M (224 B smaller), so it carries its own pin and its own repository (hf_by_file below).
     "Bienenelfe-Mini-FREI-Q4_K_M.gguf": (7999028704, "fe2f438e89c9ef51ed44245cffaa3a04113eb616c34179da2c8d8dc3014884c3"),
+    # a community abliteration of the same base (onemunanoyo, Apache 2.0): again its own artifact
+    # (64 B larger than our FREI), its own repository (hf_by_file below).
+    "Bienenelfe-Mini-Abliterated-Q4_K_M.gguf": (7999028768, "2729e6d96eaedf1db91b36145f717c72157a8873aebfddb786f86178ff137cc0"),
 }
 BIENENELFE_DEFAULT_CONTEXT = 65536              # the mini_strata 64k standard, and it fits the 4 GB card (see bienenelfe_kv_bytes)
 BIENENELFE_KV = "q8_0"                          # -ctk/-ctv as measured on the 4 GB card
-BIENENELFE_THINK_BUDGET = 512                   # the config's thinking budget AND the engine's --reasoning-budget:
+BIENENELFE_THINK_BUDGET = 1024                  # the config's thinking budget AND the engine's --reasoning-budget:
                                                 # serve closes thinking at reasoning_budget_tokens, but llama.cpp
                                                 # cuts it first at its own budget (the wrapper's default was 128),
-                                                # so the two layers have to name the same number
+                                                # so the two layers have to name the same number.  Raised from 512
+                                                # to 1024 on 18.12.2026: a measured 512 cut left the model mid-thought
+                                                # and answers came out short; 1024 plus the budget message below
+                                                # answers long-form requests (a 500-word story) as asked.
 BIENENELFE_LAYERS_TOTAL = 50                    # the model's layer count (bienenelfe1.block_count)
 BIENENELFE_SWA_LAYERS = 40                      # bienenelfe1.attention.sliding_window_pattern: 40 of the 50 layers are windowed
 BIENENELFE_FULL_LAYERS = 10                     # only these keep the whole context in the KV cache
@@ -11976,7 +11983,7 @@ BIENENELFE_KV_BYTES_PER_VALUE = {"q8_0": 1.125, "q4_0": 0.5625, "fp16": 2.0}   #
 BIENENELFE_EXPERT_SHARE = 0.9497                # expert params / all params from the GGUF geometry: 384 experts x 3 x 1024 x 192 x 50 = 11.325B of 11.925B
 BIENENELFE_BUFFER_BYTES = 280 * 1024 ** 2       # compute buffers and llama.cpp's own overhead, backed out of a measured 4 GB run (Q6_K at 14 layers: 3707 MiB measured, 3418 of them weights and KV)
 BIENENELFE_RESERVE_BYTES = 128 * 1024 ** 2      # what the card keeps free
-BIENENELFE_LAYERS_4GB = {"Q4_K_M": 19, "Q6_K": 14, "FREI-Q4_K_M": 19}   # the user's measured picks on the RTX A2000 4 GB (13.12.2026, 97 t/s decode); FREI-Q4_K_M shares Q4_K_M's size class and its measured pick
+BIENENELFE_LAYERS_4GB = {"Q4_K_M": 19, "Q6_K": 14, "FREI-Q4_K_M": 19, "Abliterated-Q4_K_M": 19}   # the user's measured picks on the RTX A2000 4 GB (13.12.2026, 97 t/s decode); FREI-Q4_K_M and Abliterated-Q4_K_M share Q4_K_M's size class and its measured pick
 
 BIENENELFE_FAMILIES = {
     "bienenelfe": {
@@ -11992,9 +11999,12 @@ BIENENELFE_FAMILIES = {
         "license": "Aleph-Alpha's license: https://huggingface.co/Aleph-Alpha/Bienenelfe-Mini",
         "models": {"Q4_K_M": {"about": "4-bit, the coding choice - 19 expert layers fit a 4 GB card", "ram_gb": 8},
                    "Q6_K": {"about": "6-bit, the quality pick - 1.35x the experts, so ~14 layers on a 4 GB card", "ram_gb": 12},
-                   "FREI-Q4_K_M": {"about": "4-bit, uncensored (our Heretic abliteration of this base) - same size class, same 19 layers on a 4 GB card", "ram_gb": 8}},
-        # one file of this family does not live in the family's own repository: the FREI build is ours
-        "hf_by_file": {"Bienenelfe-Mini-FREI-Q4_K_M.gguf": hf("keinebenutzer/Bienenelfe-Mini-FREI")},
+                   "FREI-Q4_K_M": {"about": "4-bit, uncensored (our Heretic abliteration of this base) - same size class, same 19 layers on a 4 GB card", "ram_gb": 8},
+                   "Abliterated-Q4_K_M": {"about": "4-bit, uncensored (a community abliteration of this base by onemunanoyo, Apache 2.0) - same size class, same 19 layers on a 4 GB card", "ram_gb": 8}},
+        # files of this family that do not live in the family's own repository: our FREI build, and the
+        # community abliteration (both pinned per file above)
+        "hf_by_file": {"Bienenelfe-Mini-FREI-Q4_K_M.gguf": hf("keinebenutzer/Bienenelfe-Mini-FREI"),
+                       "Bienenelfe-Mini-Abliterated-Q4_K_M.gguf": hf("onemunanoyo/Bienenelfe-Mini-Abliterated-GGUF")},
         "sha256": BIENENELFE_FILES,
         # marginal KV cost per extra token: only the 10 full-attention layers grow with the context, the 40
         # windowed ones stop at 513 tokens (bienenelfe_kv_bytes), so this is NOT 50 layers' worth
@@ -13784,7 +13794,7 @@ def install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adop
         fail(f"{fam['title']} runs on NVIDIA for now", "choose another family for this card")
     if multi or (getattr(a, "parallel", None) or 1) != 1 or (getattr(a, "replicas", None) or 1) != 1:
         fail("Bienenelfe currently runs on one GPU with one inference slot", "choose one GPU with --gpu N")
-    names = ["Q4_K_M", "Q6_K", "FREI-Q4_K_M"]
+    names = ["Q4_K_M", "Q6_K", "FREI-Q4_K_M", "Abliterated-Q4_K_M"]
     for i, m in enumerate(names, 1):                    # show what each size is: ask() only offers 1/2, so without this the person cannot see Q6_K
         d = fam["models"][m]
         gb = fam["sha256"][fam["file"].format(q=m)][0] / 1e9
@@ -13873,6 +13883,14 @@ def install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adop
             # the engine's own thinking cap has to be the config's, or llama.cpp closes the thinking earlier
             # than serve's reasoning_budget_tokens and the config number is decoration
             "--reasoning-budget", str(BIENENELFE_THINK_BUDGET),
+            # when the budget runs out llama.cpp would otherwise end the thinking block mid-sentence; the
+            # injected message closes it cleanly first.  Measured 18.12.2026: without it, long-form requests
+            # ("tell a story of 500 words") answered short; with it they answer as asked.
+            "--reasoning-budget-message", "\nENDE des laut Denkens",
+            # sampling per the model card (top_p 0.99, top_k 128) at the temperature the owner's measured
+            # long-answer run used.  The wrapper's neutral defaults (temp 0.0, top_k 0) are a coding-mode
+            # choice; greedy sampling on this small MoE is what made prose repetitive and short.
+            "--temp", "0.6", "--top-p", "0.99", "--top-k", "128",
             "--load-mode", "none",
             "-ctk", kv, "-ctv", kv, "-fa", "on", "-b", "512", "-ub", "512", "-np", "1",
             "--dry-multiplier", "0.8", "--dry-base", "1.75", "--dry-allowed-length", "2", "--dry-penalty-last-n", "1024"]
