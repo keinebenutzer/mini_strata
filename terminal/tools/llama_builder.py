@@ -10,7 +10,7 @@ code change in the lane.  The durable form is a table — `name = commit-or-PR-n
 relative to the ACTUAL checked-out base, whether a model is already standard upstream.  A new model support is
 one line; an entry upstream has long carried heals itself (verdict `native`, nothing applied).
 
-The proven semantics are the llama-builder bash core's (0gb, 17./18.12.2026), ported to Python because mini_strata
+The proven semantics are the llama-builder bash core's (measured on a CPU box, 17./18.12.2026), ported to Python because mini_strata
 is the delivered product (one clone on every target machine):
   * a pure number is a GitHub pull request (`refs/pull/<n>/head`), hex >= 7 is a commit;
   * a PR merges as the WHOLE branch (a head-only cherry-pick cuts multi-commit PRs short); its GitHub merge
