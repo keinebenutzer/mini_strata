@@ -800,6 +800,16 @@ class GgufBuild(unittest.TestCase):
             self.assertNotEqual(qwen4_family.gguf_files(quant)["shard1"][0], qwen4_family.gguf_files("UD-Q4_K_XL")["shard1"][0])
             self.assertEqual(setup.qwen4_gguf_urls("shard1", quant)[-1], f"https://huggingface.co/{qwen4_family.GGUF_REPO}/resolve/{qwen4_family.GGUF_REVISION}/{quant}/Qwen4-35B-A3B-{quant}-00001-of-00002.gguf")
 
+    def test_unattended_on_a_small_card_takes_our_mini_not_the_streaming_tier(self):
+        # fork (18.12., owner report): `--yes` on the 4 GB laptop built the Compact tier, which never passed the 4 GB cycle.
+        rec = {"build": "Compact", "ple": "Q4"}
+        self.assertEqual(qwen4_family.unattended_build(rec, "cuda", 4.0, True)["build"], qwen4_family.MINI_BUILD)      # the 4 GB card: our row wins
+        self.assertEqual(qwen4_family.unattended_build(rec, "cuda", 6.5, True)["build"], qwen4_family.MINI_BUILD)      # the band's edge still wins
+        self.assertEqual(qwen4_family.unattended_build(rec, "cuda", 8.0, True)["build"], "Compact")                   # bigger cards: the fit rule stands
+        self.assertEqual(qwen4_family.unattended_build(rec, "cuda", 4.0, False)["build"], "Compact")                  # row not offered (engine without its types): stands
+        self.assertEqual(qwen4_family.unattended_build(rec, "hip", 4.0, True)["build"], "Compact")                    # the row is cuda-only: stands
+        self.assertEqual(qwen4_family.unattended_build(rec, "cuda", 4.0, True)["ple"], "Q4")                          # only the build is replaced, the rest of the recommendation travels
+
     def test_the_quant_table_has_every_pin_filled(self):
         self.assertEqual(qwen4_family.GGUF_BUILDS, ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "UD-Q4_K_M", "GSQ-RCO-IQ2_S", "GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ3_XXS-abliterated", "GSQ-RCO-IQ2_S-abliterated", "UkisAI-GSQ-RCO-IQ2_S", "UkisAI-GSQ-RCO-Q2_K_XL", "UkisAI-GSQ-RCO-IQ3_XXS", "UkisAI-GSQ-RCO-IQ3_S", "GSQ-RCO-Q3_K_XXS", "GSQ-RCO-Q3_K", "GSQ-RCO-Q3_K_XL", "GSQ-RCO-Q4_K_S", "Qwen4-MINI"))
         self.assertEqual(set(qwen4_family.GGUF_QUANTS), set(qwen4_family.GGUF_BUILDS))

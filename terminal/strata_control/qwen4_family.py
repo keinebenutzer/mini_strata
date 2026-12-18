@@ -2432,6 +2432,17 @@ def kv_default(build) -> str:
     return word if kv_ready(build, word) else "fp16"
 
 
+def unattended_build(rec: dict, backend: str, vram_gib: float, mini_offered: bool) -> dict:
+    """fork (18.12., owner report: an unattended setup on the 4 GB laptop built the Compact tier, which does not fit there): an
+    UNATTENDED (--yes) pick on a card of 6.5 GiB or less takes OUR Qwen4-MINI row when it is offered — the fit rule's Compact tier
+    streams its 8 GiB experts from RAM and never passed the 4 GB cycle, while the MINI row is the measured 4 GB build (hill-climb
+    59 t/s steady).  The interactive menu already leads with MINI (pick 1); this only aligns the unattended path.  Everywhere else
+    the recommendation stands untouched."""
+    if mini_offered and str(backend or "cuda").strip().lower() == "cuda" and vram_gib <= 6.5:
+        return {**rec, "build": MINI_BUILD}
+    return dict(rec)
+
+
 def df2_recipe(build=None) -> dict:
     """fork: a row that pins its own DFlash2 recipe (Qwen4-MINI on a 4 GB card: the drafter and its head eat ~1.2 GiB, so the resident
     KV window shrinks to 4096 and the prefill to 128 — measured on an RTX A2000 Laptop 4 GB, 09.12.: ~59 t/s with the drafter vs

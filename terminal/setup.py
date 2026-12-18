@@ -15231,9 +15231,12 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
         fail(qwen4_family.gsq_hidden(model, backend), "choose another build")
     if not model:                                      # the build: asked (the recommended one is the default), or the recommended one with --yes
         ggufs = [g for g in qwen4_family.GGUF_BUILDS if not qwen4_family.gsq_hidden(g, backend)]          # (a GSQ-RCO build only where the engine holds its types)
+        rec = qwen4_family.unattended_build(rec, backend, vram_gib, qwen4_family.MINI_BUILD in ggufs)     # fork (18.12.): unattended on a <= 6.5 GiB card = our Qwen4-MINI row, not the streaming Compact tier
         if a.yes or getattr(a, "gguf_dir", None):
             model = rec["build"] if not getattr(a, "gguf_dir", None) else (qwen4_family.build_of_file(a.gguf_dir) or qwen4_family.build_of_gguf_file(a.gguf_dir) or rec["build"])
-            # (fork note: an UNATTENDED install keeps the PC-fit recommendation; OUR Qwen4-MINI is the standard in the INTERACTIVE menu below — pick 1)
+            # (fork note: an UNATTENDED install follows the PC-fit recommendation, with one fork exception: on a card of 6.5 GiB or
+            #  less the Qwen4-MINI row wins (qwen4_family.unattended_build) — the tiers stream and never passed the 4 GB cycle.
+            #  OUR Qwen4-MINI is also the standard in the INTERACTIVE menu below — pick 1)
         else:
             say()
             say("  Builds (the PLE table and the other small files come with every one):")
