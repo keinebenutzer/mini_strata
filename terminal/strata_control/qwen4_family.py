@@ -1751,7 +1751,7 @@ GGUF_QUANTS = {
                    "loop_file": ("loop_adapter_mlx.safetensors", 23_923_960, "0ea469a73beed5b4efbe1e629bbd96318e6579055a1c185bcc147655f352cddc"),
                    "run_args": ["--expert-cache", "auto", "--prefill", "512", "--vram-reserve-mib", "300", "--batch", "1"],
                    "df2_recipe": {"kv": "q4_0", "kv_resident": 4096,
-                                  "run_args": ["--expert-cache", "120", "--prefill", "128", "--vram-reserve-mib", "300", "--batch", "1"]}},
+                                  "run_args": ["--expert-cache", "400", "--prefill", "128", "--vram-reserve-mib", "120", "--batch", "1"]}},
     # SC117's abliterated builds (ABL_BUILDS): the same sizes, types and layout as ISTA's IQ3_XXS / IQ2_S rows above (checked: shard 1 is the same number of bytes, blk.40 the same Dec-7 draft layer), so their
     # trunk_view / pack / mtp numbers are those rows'.  Pinned at SC117's revision a2172b7e (2026-12-07, after the draft-layer sync); no "mtp_patch": no earlier file of these was ever offered.  Measured by a
     # community tester (issue #9237, RTX 4080 SUPER, IQ3_XXS): refusals on 24 gray-area prompts 14 -> 1, a 45-task check 135/135 like ISTA's, the same speed.  Not measured by the maintainers.
@@ -2435,7 +2435,10 @@ def kv_default(build) -> str:
 def df2_recipe(build=None) -> dict:
     """fork: a row that pins its own DFlash2 recipe (Qwen4-MINI on a 4 GB card: the drafter and its head eat ~1.2 GiB, so the resident
     KV window shrinks to 4096 and the prefill to 128 — measured on an RTX A2000 Laptop 4 GB, 09.12.: ~59 t/s with the drafter vs
-    ~54.6 without, same VRAM basis; the expert cache pinned to 120 slots, measured on the 4 GB card and running well).  {} when the row names none: the plain recipe runs with the drafter too."""
+    ~54.6 without, same VRAM basis).  The cache/reserve pair is the hill-climb end recipe of 11.12. (live, two runs 59.1/58.9 t/s,
+    53 % expert-cache hit, VRAM 3875/4096 with 244 MiB free): 400 slots beside a 120 MiB reserve.  A 120-slot cache beside a 300 MiB
+    reserve — an earlier pin — measured 24-25 % hit and 52-55 t/s on 18.12.; 200 slots gave 55.3, 500 gave 55.5 under memory pressure,
+    so 400 is the peak.  {} when the row names none: the plain recipe runs with the drafter too."""
     return dict(GGUF_QUANTS.get(build if build in GGUF_QUANTS else GGUF_BUILD, {}).get("df2_recipe") or {})
 
 
