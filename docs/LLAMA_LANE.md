@@ -5,7 +5,8 @@ llama.cpp-Engine (ein Component-Pack auf dem Shape `minicpm5`). Diese Doku besch
 wie diese Engine gebaut wird und wie ein neues Modell dazukommt — ohne Code-Änderung.
 
 Entwurfsdok (18.12.2026): `docs/superpowers/specs` des llama-builder-Projekts; die
-bewiesene Bash-Herkunft (0gb-Lauf 17./18.12.2026) lebt in `pott/llama-builder`.
+bewiesene Bash-Herkunft (Testlauf 17./18.12.2026 auf einer CPU-Maschine) lebt im
+Projekt `llama-builder`.
 
 ## Der feste Basis-Ref pro Auslieferung (Nutzerentscheid 18.12.2026)
 
