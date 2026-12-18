@@ -395,6 +395,29 @@ class LivePin(unittest.TestCase):
         self.assertEqual([], [f.name for f in self.engine.iterdir()])
 
 
+class DeliveryPin(unittest.TestCase):
+    """0.2.34 (owner decision 18.12.2026): the delivery pin is a FIXED commit — the same version always builds
+    the same llama.cpp.  The daily lane of 0.2.33 survives as the explicit override STRATA_LLAMA_LIVE."""
+
+    def test_the_table_pin_is_a_fixed_commit_without_the_live_flag(self):
+        ref, live = le.effective_pin()
+        self.assertFalse(live, "the shipped pin must not be live: reproducibility per version")
+        self.assertRegex(str(ref), r"^[0-9a-f]{40}$")
+
+    def test_the_environment_restores_the_live_lane(self):
+        with mock.patch.dict(os.environ, {"STRATA_LLAMA_LIVE": "master"}):
+            ref, live = le.effective_pin()
+        self.assertEqual(ref, "master")
+        self.assertTrue(live)
+
+    def test_without_the_environment_the_table_answers(self):
+        env = {k: v for k, v in os.environ.items() if k != "STRATA_LLAMA_LIVE"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            ref, live = le.effective_pin()
+        self.assertEqual(ref, le.LLAMA_PIN["ref"])
+        self.assertEqual(live, bool(le.LLAMA_PIN.get("live")))
+
+
 class NvccSearch(unittest.TestCase):
     """The build tool must find nvcc the way setup.py does: a machine whose CUDA toolkit lives under
     /usr/local/cuda (or CUDA_HOME) but NOT on PATH is normal here — the live pin's source build died on

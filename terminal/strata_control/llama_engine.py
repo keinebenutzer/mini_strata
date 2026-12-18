@@ -51,17 +51,26 @@ ARCHS = ("sm_75", "sm_80", "sm_86", "sm_89", "sm_90")
 #: Bienenelfe all run on the SAME engine component (setup.py puts every one of them on shape `minicpm5`), so this
 #: pin holds the whole lane: `ensure()` hands back the pinned pack instead of fetching a release over it, and
 #: `prune()` never drops it.  Set "ref" to None to give the lane back to the release path.
+#: 0.2.34 (owner decision 18.12.2026): the delivery pin is a FIXED commit — the same mini_strata version always
+#: builds the same llama.cpp, and an update of the base is a deliberate release step, not a side effect of the
+#: day.  The live-master mode of 0.2.33 stays as an explicit override: set the environment STRATA_LLAMA_LIVE to a
+#: moving ref (e.g. `master`) and every ensure resolves it to the current tip before anything is answered.
+#: The lane's origin: Bienenelfe1 (src/models/bienenelfe1.cpp, landed at a9760f820 'rename Kolibri to Bienenelfe'
+#: on 10.12.2026) — first carried by release v1.2.0 of 16.12.2026, which also added the MoE-cache work.
 LLAMA_PIN = {
-    "ref": "master",
-    "live": True,
-    "reason": "the daily lane the owner set on 17.12.2026: the pin names the moving ref, and every ensure resolves "
-              "it to the current tip before anything is answered, so a pack recorded under the word 'master' can "
-              "never quietly serve an older day.  The lane's origin: Bienenelfe1 (src/models/bienenelfe1.cpp, landed "
-              "at a9760f820 'rename Kolibri to Bienenelfe' on 10.12.2026) — first carried by release v1.2.0 of "
-              "16.12.2026, which also added the MoE-cache work (in-graph expert lookup, reuse of the prefill scratch "
-              "during decode).  A live pin reaches that work day by day.  The 'live' flag is the whole feature: "
-              "without it a pin behaves exactly as the one-commit pins did before.",
+    "ref": "2af3213395dbb57d926a39caea6b22fbde484e5c",   # llama.cpp master, measured 2026-12-18 11:07 (+0100)
+    "live": False,
+    "reason": "the fixed base of the 0.2.34 delivery: reproducible per version; STRATA_LLAMA_LIVE=<ref> restores "
+              "the daily-lane behaviour of 0.2.33 as an explicit override.",
 }
+
+
+def effective_pin() -> tuple:
+    """(ref, live) of the lane: the environment override STRATA_LLAMA_LIVE wins over the table pin."""
+    live_ref = os.environ.get("STRATA_LLAMA_LIVE")
+    if live_ref:
+        return live_ref.strip(), True
+    return LLAMA_PIN.get("ref"), bool(LLAMA_PIN.get("live"))
 #: The archs a pinned source build compiles for when this PC's cards cannot be read (nvidia-smi silent).
 DEFAULT_COMMIT_ARCHS = ("86",)
 
@@ -344,13 +353,14 @@ def ensure(shape: str = shape_engine.MINICPM5_SHAPE, *, say=print, cuda_major: s
     """
     root = shape_engine.root(shape)
     majors = (cuda_major,) if cuda_major else CUDA_MAJORS
-    pin = LLAMA_PIN.get("ref")
+    pin_ref, pin_live = effective_pin()
+    pin = pin_ref
     if pin:
         # The whole llama.cpp lane is pinned to one commit (see LLAMA_PIN): MiniCPM5, Nanbeige and Bienenelfe run on
         # this one component, so fetching a release here would replace the pack the pinned family needs and, through
         # prune(), remove it.  The pinned pack answers; when it is not installed yet, that commit is compiled rather
         # than quietly served by a release that lacks the family's model.
-        if LLAMA_PIN.get("live"):
+        if pin_live:
             pin = _resolve_live(pin, say)
         have = installed_commit(shape, pin, cuda_major=cuda_major)
         if have and not force and wrapper_is_current(have[2], shape):
@@ -430,10 +440,11 @@ def ensure_commit(shape: str = shape_engine.MINICPM5_SHAPE, ref: str | None = No
     Raises OSError when git, the compile, the packaging or the started binary fails — never a quiet fallback to a
     release pack, which is exactly the pack that lacks the pinned family's model.
     """
-    ref = ref or LLAMA_PIN.get("ref")
+    ref = ref or effective_pin()[0]
     if not ref:
         raise OSError("no llama.cpp commit to build: pass a ref or set llama_engine.LLAMA_PIN['ref']")
-    if LLAMA_PIN.get("live") and str(ref) == str(LLAMA_PIN.get("ref")):
+    pin_ref, pin_live = effective_pin()
+    if pin_live and str(ref) == str(pin_ref):
         ref = _resolve_live(ref, say)
     have = installed_commit(shape, ref, cuda_major=cuda_major)
     if have and not force and wrapper_is_current(have[2], shape):
