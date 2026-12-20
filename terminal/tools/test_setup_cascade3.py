@@ -35,10 +35,10 @@ class Cascade3Setup(unittest.TestCase):
         self.assertLess(setup.cascade3_kv_bytes(32768), 60 * 1024 * 1024)
 
     def test_ctx_ladder(self):
-        self.assertEqual(setup.cascade3_ctx_cap(4.0), 32768)
-        self.assertEqual(setup.cascade3_ctx_cap(8.0), 65536)
-        self.assertEqual(setup.cascade3_ctx_cap(12.0), 65536)
-        self.assertEqual(setup.cascade3_ctx_cap(16.0), 131072)
+        self.assertEqual(setup.cascade3_ctx_cap(4.0), 65536)
+        self.assertEqual(setup.cascade3_ctx_cap(8.0), 131072)
+        self.assertEqual(setup.cascade3_ctx_cap(12.0), 131072)
+        self.assertEqual(setup.cascade3_ctx_cap(16.0), 262144)
         self.assertIsNone(setup.cascade3_ctx_cap(0.0))
 
     def test_dense_fits_the_4gb_card(self):
@@ -63,7 +63,8 @@ class Cascade3Setup(unittest.TestCase):
         self.assertEqual(setup.CASCADE3_LAYERS_TOTAL, 52)
         self.assertEqual(setup.CASCADE3_ATTENTION_LAYERS, 6)
         self.assertEqual(setup.CASCADE3_KV, "q4_0")
-        self.assertEqual(setup.CASCADE3_DEFAULT_CONTEXT, 32768)
+        self.assertEqual(setup.CASCADE3_DEFAULT_CONTEXT, 65536)
+        self.assertEqual(setup.CASCADE3_EXPERTS_ON_CARD, 4)
         self.assertGreaterEqual(setup.CASCADE3_THINK_BUDGET, 512)
 
 

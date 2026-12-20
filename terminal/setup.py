@@ -12068,14 +12068,14 @@ BIENENELFE_FAMILIES = {
 # reaches 0.075 (their published table) - the recipe, not the size, decides usability.
 # Geometry trap: expert/router widths 2688/1856/3712 are NOT multiples of 256, so K-quant
 # formats (Q2_K..Q6_K) cannot store those tensors at all; only 32-block formats
-# (Q2_0, Q4_0, Q5_0, Q8_0, IQ4_NL) do. The 4 GB plan: dense side on the card, every
-# routed expert in host RAM (--n-cpu-moe 52), KV only for the 6 attention layers.
+# (Q2_0, Q4_0, Q5_0, Q8_0, IQ4_NL) do. The 4 GB plan: dense side + 4 expert layers on the card,
+# the rest of the experts in host RAM (--n-cpu-moe 48), KV only for the 6 attention layers.
 CASCADE3_LLAMA_REF = None   # the lane pin answers (llama_engine.LLAMA_PIN), like Bienenelfe
 CASCADE3_FILES = {
     "Nemotron-Labs-Cascade-3-30B-A3B-LayerFit-Q2_0_M.gguf": (13846293632, "dcab8e88e194d0e2634f4f6aa09f48ee749359650e7818f52ab14dcba0930f12"),
     "Nemotron-Labs-Cascade-3-30B-A3B-LayerFit-Q2_0.gguf": (9715461248, "1d65921bfe4b81b515b60c91f454d17af58a8d9d0818b2f0a138152ec5c369c1"),
 }
-CASCADE3_DEFAULT_CONTEXT = 32768                # the 4 GB line: dense + 32k KV + buffers measured to fit with room (see cascade3_ctx_cap)
+CASCADE3_DEFAULT_CONTEXT = 65536                # the 4 GB line: measured 20.12. with 4 expert layers on the card - 3052 MiB used, 39.9 t/s decode (see cascade3_ctx_cap)
 CASCADE3_KV = "q4_0"                            # -ctk/-ctv; only 6 attention layers pay for the context
 CASCADE3_THINK_BUDGET = 1024                    # config AND engine budget named the same number (the bienenelfe lesson: llama.cpp cuts first)
 CASCADE3_LAYERS_TOTAL = 52                      # nemotron_h_moe.block_count
@@ -12085,7 +12085,7 @@ CASCADE3_KV_BYTES_PER_VALUE = {"q8_0": 1.125, "q4_0": 0.5625, "fp16": 2.0}
 CASCADE3_EXPERT_SHARE = 0.929                   # routed-expert bytes / file bytes from the probed Q8_0 (29.07 of 31.28 GiB); LayerFit keeps the same parameter mix
 CASCADE3_BUFFER_BYTES = 450 * 1024 ** 2         # compute buffers + the 23 Mamba-2 states (~150 MB at fp32, np 1) + llama.cpp overhead; to be re-backed by the first measured 4 GB run
 CASCADE3_RESERVE_BYTES = 128 * 1024 ** 2        # what the card keeps free
-CASCADE3_EXPERTS_ON_CARD = 0                    # every routed expert lives in host RAM (--n-cpu-moe 52): 12.5 GiB of experts never fit a 4 GB card
+CASCADE3_EXPERTS_ON_CARD = 4                    # the LAST 4 MoE layers' experts ride the card (--n-cpu-moe 48): measured 20.12. on the 4 GB card - 3052 MiB VRAM, 39.9 t/s (all-RAM baseline: 1982 MiB, 34.5 t/s). 6 layers (n46) fit 3566 MiB but leave <600 MiB headroom - not taken
 
 CASCADE3_FAMILIES = {
     "cascade3": {
@@ -12239,11 +12239,11 @@ def cascade3_ctx_cap(vram_gib: float) -> int | None:
     32k there and raises with the card. None when the VRAM is unknown."""
     if vram_gib <= 0:
         return None
-    if vram_gib <= 6.5:
-        return 32768
-    if vram_gib <= 12:
+    if vram_gib <= 4.5:
         return 65536
-    return 131072
+    if vram_gib <= 12:
+        return 131072
+    return 262144
 
 
 def cascade3_dense_fits(vram_gib: float, model_bytes: int, ctx: int, kv: str = CASCADE3_KV) -> bool:
@@ -14080,8 +14080,9 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     native there since 05/2026, no source-build ref needed. The pinned files are netprojects' LayerFit
     builds (GPTQ rounding + scale refit): plain 2-bit quants of this geometry measured KL ~0.83 against
     BF16 where LayerFit reaches 0.075, so the recipe is pinned, not the person's choice. The 4 GB plan:
-    every routed expert in host RAM (--n-cpu-moe 52), the dense side on the card, KV only for the
-    6 attention layers (the 23 Mamba-2 layers keep constant-size state)."""
+    the dense side plus the last 4 MoE layers' experts on the card (--n-cpu-moe 48), the rest of
+    the experts streamed from host RAM, KV only for the 6 attention layers (the 23 Mamba-2 layers
+    keep constant-size state). Measured 20.12. on a 4 GB card: 3052 MiB VRAM, 39.9 t/s at 64k."""
     from strata_control import shape_engine, llama_engine
     fam = CASCADE3_FAMILIES[family]
     say(f"  {fam['title']} - {fam['by']}: {fam['about']}")
@@ -14154,19 +14155,19 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     if not cascade3_dense_fits(vram_gib, model_bytes, ctx, kv):
         warn(f"the dense side of {gguf_name} plus {ctx} tokens of KV plus buffers may not fit {vram_gib:.1f} GB of VRAM - "
              "lower --context or pick Q2_0; the experts already stream from system RAM")
-    ok(f"expert layers on the GPU: 0 of {CASCADE3_LAYERS_TOTAL} (all in system RAM)")
+    ok(f"expert layers on the GPU: {CASCADE3_EXPERTS_ON_CARD} of {CASCADE3_LAYERS_TOTAL} (the rest streams from system RAM)")
     step(6, "preparing the model for Strata")
     data, _ = data_folder_for(a)
     pack = data / "packs" / tag.lower()
     run([sys.executable, str(ROOT / "tools" / "strata_tokenizer.py"), "--gguf", str(gguf), "--out", str(pack)], env=dict(os.environ))
     ok(f"tokenizer: {pack / 'tokenizer'}")
     step(7, "writing the start script")
-    # the 4 GB plan (to be re-backed by the first measured 4 GB run): dense side on the card, all 128
-    # experts per layer in host RAM via --n-cpu-moe 52 (the WRAPPER's knob, it replaces the blanket
-    # --cpu-moe), no GPU expert cache (--moe-cache-mib 0), --load-mode none keeps llama.cpp from
-    # mmap-ing the experts. Sampling per NVIDIA's Cascade-3 card (temp 1.0, top_p 0.95).
+    # the 4 GB plan (measured 20.12.): dense side + the last 4 MoE layers' experts on the card via
+    # --n-cpu-moe 48 (the WRAPPER's knob, it replaces the blanket --cpu-moe), no GPU expert cache
+    # (--moe-cache-mib 0), --load-mode none keeps llama.cpp from mmap-ing the streamed experts.
+    # Sampling per NVIDIA's Cascade-3 card (temp 1.0, top_p 0.95); thinking capped by --reasoning-budget.
     args = ["--model", str(gguf), "--max-context", str(ctx),
-            "--n-cpu-moe", str(CASCADE3_LAYERS_TOTAL), "--moe-cache-mib", "0",
+            "--n-cpu-moe", str(CASCADE3_LAYERS_TOTAL - CASCADE3_EXPERTS_ON_CARD), "--moe-cache-mib", "0",
             "--reasoning-budget", str(CASCADE3_THINK_BUDGET),
             "--temp", "1.0", "--top-p", "0.95",
             "--load-mode", "none",

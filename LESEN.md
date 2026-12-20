@@ -33,7 +33,7 @@ einem festen Basis-Ref pro Auslieferung — Tagesfrische per `STRATA_LLAMA_LIVE=
 Selbstheilungs-Check: `docs/LLAMA_LANE.md`),
 **Cascade-3-30B-A3B** (`cascade3`, NVIDIA Nemotron-Labs-Cascade-3 auf der llama.cpp-Engine;
 die 128 Experten pro Layer streamen aus dem RAM — pinned sind netprojects' LayerFit-Bauten
-Q2_0_M/Q2_0; 4-GB-Karte gemessen: 34,5 Token/s Decode bei 1,9 GiB VRAM),
+Q2_0_M/Q2_0; 4-GB-Karte gemessen: 39,9 Token/s Decode bei 3,0 GiB VRAM und 64k Kontext),
 **Qwen4-MINI** (`qwen4-35b-a3b`, unser
 Eigenquant) und **Inkling-2-Mini** (`inkling-2-mini`, unser Eigenquant
 `Inkling-MINI` ist auf Karten unter 11 GiB die Empfehlung).
