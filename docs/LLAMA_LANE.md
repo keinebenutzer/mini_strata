@@ -101,9 +101,43 @@ Das Werkzeug **startet keinen Serve** (oberstes Gesetz: kein ungefragter GPU-Bet
 Ref-Auflösung, Quell-Cache und Pack-Mechanik sind die bewiesene Maschine von
 `terminal/tools/llama_commit_build.py` — dieses Modul steuert sie, es verdoppelt sie nicht.
 
+## CHONK: die chonk.cpp-Patch-Serie als optionale Ebene (Nutzerbefehl 20.12.2026)
+
+**CHONK ist keine Familie.** Es sind drei Patches von
+[chonk.cpp](https://github.com/V3sr/chonk.cpp) (MIT) auf dem Quellbaum der
+llama-Lane: VRAM-heißer Experten-Cache, async PCIe-Prefetch und MTP-2-Rollback.
+Die Cache- und Prefetch-Arbeit ist der Nutzen für unsere MoE-Familien; der
+Rollback gehört zum nemochonk-Zweig des Autors und bleibt Mitnahme des Patches —
+das Modell selbst bieten wir nicht an. Auf 4-GB-Karten ist kein Gewinn erwartet;
+der Nutzen beginnt ab ~12 GB Karten­speicher bei MoE über der Karte.
+
+Opt-in pro Bau: `--chonk` am Build-Werkzeug oder Umgebung `STRATA_CHONK=1`.
+Die vendored Serie liegt in `terminal/tools/chonk_patches/` (drei `.patch` +
+`chonk_patches.json` mit SHA-256 je Datei und Reihenfolge — Drift ist ein lauter
+Fehler, nie eine stille Mitnahme).
+
+Das **Gate** gilt bei jedem Build mit CHONK und bei jedem Pin-Wechsel: jede Datei
+wird `git apply --check`-geprüft, unmittelbar bevor sie angewendet wird (die Serie
+ist **inkremental** — die v2-Patches sind Diffs über Bäume, die ihre Vorgänger
+erst erzeugen; ein Check aller drei gegen den nackten Pin schlägt deshalb
+scheinbar fehl und ist kein Befund). Schlägt ein Patch fehl, rolliert das Gate die
+bis dahin gelegte Serie zurück und der Bau bricht laut ab — **nie** wird still ein
+Stock-Bau unterschoben. Verdikte gehen in den Data-Ordner
+(`~/.cache/strata/llama_builder/chonk-apply-<pin>.json`), nie in eine verfolgte Datei.
+
+Ein CHONK-Pack ist ein eigenes Component-Pack: Ordner-Suffix `-chonk1`
+(z. B. `13235-chonk1-linux-x86_64-cuda12`) und `chonk`-Stempel im `BUILD.json`.
+Ein Stock-Pack desselben Commits beantwortet keine CHONK-Anfrage und umgekehrt —
+gleicher Commit, anderes Binary. Stand 20.12.2026 ist die Serie auf dem
+Lane-Pin konfliktfrei bewiesen (49 Dateien, +3489/−348; `STRATA_CHONK_NET_TEST=1` fährt den
+Beweis als Test).
+
 ## Tests
 
 `terminal/tools/test_llama_builder.py` ist die **gerätefreie Klasse**: Fixture-Git-Baum
 (Mini-„llama.cpp"), PR-Antworten gegen lokale `refs/pull/<n>/head`, GitHub-Frage gegen
 die Naht `LLAMA_BUILDER_PR_JSON_CMD`. Die Plattform-Klasse (echt bauen) läuft nur mit
 Karte; ohne dieses Gate wären Gerätefall und Logik nicht trennbar wiederholbar.
+`terminal/tools/test_chonk_integration.py` hält die CHONK-Verträge: Manifest-Hashen,
+Pack-Varianten (`-chonk1`), Gate mit Rollback, Idempotenz; der Beweis gegen den echten
+Pin läuft nur mit `STRATA_CHONK_NET_TEST=1` (Netz).

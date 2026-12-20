@@ -17945,7 +17945,7 @@ def main() -> int:
     # The Flash-Next families (qwen, swift, coder, unsloth, gyro, nvfp4), Ornith, Hy4-Flash and Ling-3.2 are off the
     # menu; --family still installs any of them.  Qwen4 is runnable now: our own Qwen4-MINI IQ2_XXS build (4 GB cards, 2026-12-09) installs from Hugging Face with its Loop adapter.
     fams = []
-    rest = [f for f in OWN_PATH_FAMILIES if f == "qwen36"] + [*MINICPM5_FAMILIES, *NANBEIGE_FAMILIES, *BIENENELFE_FAMILIES, *QWEN4_FAMILIES] + [f for f in INKLING_FAMILIES if inkling_offered(a)]   # fork: qwen36 only, no ornith; inkling back on the menu (2026-12-16)
+    rest = [f for f in OWN_PATH_FAMILIES if f == "qwen36"] + [*MINICPM5_FAMILIES, *NANBEIGE_FAMILIES, *BIENENELFE_FAMILIES, *QWEN4_FAMILIES] + [f for f in INKLING_FAMILIES if inkling_offered(a)]   # fork: qwen36 only, no ornith; inkling back on the menu (2026-12-16); NemoChonk stays --family-only (it is an upstream family, not one of ours)
     if a.family:
         family = a.family
     else:

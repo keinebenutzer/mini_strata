@@ -1,0 +1,11 @@
+{
+  "origin": "https://github.com/V3sr/chonk.cpp (MIT); chonk base 80ca635e, proven clean on llama.cpp 2af3213395dbb57d926a39caea6b22fbde484e5c (the 0.2.34 lane pin) on 2026-12-20",
+  "what": "three llama.cpp patches: VRAM-hot expert cache, async PCIe prefetch, MTP-2 rollback. The rollback is nemochonk-specific; the cache and the prefetch are what our MoE families use. The nemochonk model file inside v1.1 is carried by the patch but never offered as a family.",
+  "series": [
+    {"name": "chonk-v1.1", "file": "chonk-v1.1.patch", "sha256": "df74719a70ef1d2e8987af7cdba0a7bc1a9aab2a3f20da606bbd1c9446cbd1ba"},
+    {"name": "chonk-v2-broadening", "file": "chonk-v2-broadening.patch", "sha256": "82afd9550eeebfd26edcb87b43944a2caefac6ea1d078963195c0fe24dc086dc"},
+    {"name": "chonk-v2-sniper", "file": "chonk-v2-sniper-strikes.patch", "sha256": "0117f50b2c52d029e36be590f977b036240349b5c4c99988f90c3be80aff0e8c"}
+  ],
+  "opt_in": "STRATA_CHONK=1 or --chonk on the build tools; a chonk pack is a separate component folder (suffix -chonk1) so a stock pack of the same commit never masquerades as one",
+  "gate": "the series is incremental (the v2 patches are diffs over trees their predecessors create), so each patch is git-apply-checked right before it is applied; a failing patch rolls the tree back and the build stops loudly — never a silent stock build. Verdicts go to the data folder (~/.cache/strata/llama_builder), never into a tracked file. Re-proven clean on the pin 2026-12-20 (49 files, +3489/-348)."
+}

@@ -237,6 +237,83 @@ def find_nvcc(env: Mapping[str, str] | None = None) -> str | None:
     return None
 
 
+# ---------------------------------------------------------------------------------------------- chonk.cpp patch series
+
+#: The vendored chonk.cpp series (github.com/V3sr/chonk.cpp, MIT): VRAM-hot expert cache, async PCIe prefetch,
+#: MTP-2 rollback.  Opt-in per build (STRATA_CHONK=1 or --chonk); the manifest pins every file's SHA-256 and the
+#: order.  The gate is the whole point: `git apply --check` of the series on the exact pin BEFORE anything
+#: compiles — a failing gate is a loud error, never a silent stock build (a silent non-apply would break the
+#: reproducibility the pin exists for).  Verdicts go to the data folder, never into a tracked file.
+CHONK_DIR = Path(__file__).resolve().parent / "chonk_patches"
+CHONK_DATA = Path(os.path.expanduser("~/.cache/strata/llama_builder"))
+
+
+def chonk_series() -> list[dict]:
+    """The vendored series in apply order, every file's SHA-256 verified against the manifest (loud on drift)."""
+    manifest = CHONK_DIR / "chonk_patches.json"
+    if not manifest.is_file():
+        raise BuildError(f"chonk: no manifest at {manifest}")
+    doc = json.loads(manifest.read_text(encoding="utf-8"))
+    series = []
+    for entry in doc.get("series") or []:
+        path = CHONK_DIR / str(entry.get("file") or "")
+        if not path.is_file():
+            raise BuildError(f"chonk: vendored patch {entry.get('file')!r} is missing in {CHONK_DIR}")
+        want = str(entry.get("sha256") or "")
+        got = _sha256(path)
+        if got != want:
+            raise BuildError(f"chonk: {entry.get('file')} hashes to {got[:12]}, the manifest pins {want[:12]} — "
+                             "a vendored patch changed; re-vendor deliberately, never silently")
+        series.append({"name": str(entry.get("name") or entry.get("file")), "path": path})
+    if not series:
+        raise BuildError("chonk: the manifest lists an empty series")
+    return series
+
+
+def apply_chonk(src: Path, say, data_dir: Path | None = None, series: list[dict] | None = None) -> list[str]:
+    """Gate then apply the vendored series onto the checked-out tree.  Returns the applied patch names.
+
+    Idempotent per run: the tree is reset to HEAD (tracked) and cleaned (untracked) first, so a previous run's
+    applied series never makes the gate fail on 'already applied'.  Only working-tree state is touched — model
+    support commits made on top of the base survive.  `series` lets a test bring its own patches."""
+    if series is None:
+        series = chonk_series()
+    git(src, "checkout", "--", ".", say=say, echo=False)
+    git(src, "clean", "-fdq", say=say, echo=False)
+    base = git(src, "rev-parse", "HEAD", say=say, echo=False).strip()
+    verdict = {"base": base, "series": [e["name"] for e in series],
+               "date": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    # the series is INCREMENTAL (the v2 patches are diffs over the trees their predecessors create), so the gate
+    # checks each patch right before applying it; a failing patch rolls the whole series back before raising.
+    for entry in series:
+        try:
+            git(src, "apply", "--check", str(entry["path"]), say=say, echo=False)
+        except BuildError as exc:
+            git(src, "checkout", "--", ".", say=say, echo=False)
+            git(src, "clean", "-fdq", say=say, echo=False)
+            verdict.update({"verdict": "failed", "patch": entry["name"], "why": str(exc)[:500]})
+            path = _write_chonk_verdict(data_dir, base, verdict)
+            raise BuildError(
+                f"chonk gate: {entry['name']} does not apply cleanly to llama.cpp {base[:9]} — the pin moved past "
+                f"what chonk.cpp was proven on. Nothing was built and no stock build is substituted; the tree was "
+                f"rolled back (verdict: {path})") from exc
+        git(src, "apply", str(entry["path"]), say=say, echo=False)
+    verdict["verdict"] = "clean"
+    path = _write_chonk_verdict(data_dir, base, verdict)
+    say(f"chonk: {len(series)} patches applied to {base[:9]} (gate clean; verdict: {path})")
+    return [e["name"] for e in series]
+
+
+def _write_chonk_verdict(data_dir: Path | None, base: str, verdict: dict) -> Path:
+    out = (data_dir or CHONK_DATA) / f"chonk-apply-{base[:12]}.json"
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(verdict, indent=1) + "\n", encoding="utf-8")
+    except OSError:
+        return Path("(verdict file unwritable)")
+    return out
+
+
 def build_tree(src: Path, build: Path, archs: list[str], say, jobs: int | None = None) -> None:
     """cmake + ninja for the CUDA back end, only the `llama-server` target (that is what the component runs).
     `jobs` defaults to every core; pass fewer on a machine that is serving a model while this compiles."""
@@ -370,7 +447,7 @@ def collect_cuda(into: Path, cuda_lib: Path, say) -> list[str]:
 
 
 def write_manifests(into: Path, *, shape: str, version: int, cuda_major: str, archs: list[str],
-                    sha: str, ref: str, toolkit: str, say) -> None:
+                    sha: str, ref: str, toolkit: str, say, chonk_names: tuple[str, ...] = ()) -> None:
     """engine-component.json (every file, sha256 and size) and BUILD.json (which commit this pack is)."""
     files = []
     for path in sorted(into.rglob("*")):
@@ -379,15 +456,17 @@ def write_manifests(into: Path, *, shape: str, version: int, cuda_major: str, ar
         files.append({"path": path.relative_to(into).as_posix(), "sha256": _sha256(path), "bytes": path.stat().st_size})
     manifest = llama_engine.manifest_dict(
         shape, version, cuda_major, files, archs=archs,
-        build_id=f"llama.cpp {sha[:9]} (source build by terminal/tools/llama_commit_build.py, CUDA toolkit {toolkit})",
+        build_id=f"llama.cpp {sha[:9]} (source build by terminal/tools/llama_commit_build.py, CUDA toolkit {toolkit})"
+                 + (f" + chonk {'+'.join(chonk_names)}" if chonk_names else ""),
         notes="llama.cpp's llama-server behind the strata protocol wrapper, compiled from the source of one commit; "
               "the signed feed carries no llama.cpp package, so this package is local and unsigned.")
     (into / ec.MANIFEST).write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
     (into / "BUILD.json").write_text(json.dumps(
         {"version": str(version), "shape": shape, "source": f"llama.cpp {sha[:9]}", "commit": sha, "ref": ref,
          "cuda": cuda_major, "archs": list(archs), "portable": True, "built": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-         "cuda_toolkit": toolkit}, indent=1) + "\n", encoding="utf-8")
-    say(f"  {ec.MANIFEST}: {len(files)} files, BUILD.json names commit {sha[:9]}")
+         "cuda_toolkit": toolkit, "chonk": list(chonk_names)}, indent=1) + "\n", encoding="utf-8")
+    say(f"  {ec.MANIFEST}: {len(files)} files, BUILD.json names commit {sha[:9]}"
+        + (f" with chonk {'+'.join(chonk_names)}" if chonk_names else ""))
 
 
 def pack_tar(folder: Path, out: Path, say) -> None:
@@ -398,11 +477,12 @@ def pack_tar(folder: Path, out: Path, say) -> None:
     say(f"  delivery pack: {out} ({out.stat().st_size // (1 << 20)} MiB)")
 
 
-def completeness(folder: Path, shape: str, sha: str, archs: list[str]) -> str:
+def completeness(folder: Path, shape: str, sha: str, archs: list[str], chonk: bool = False) -> str:
     """Why the installed folder is NOT this exact build ("" when it is: manifest readable, same commit, same archs,
     every file's SHA-256 right, and the protocol wrapper of this checkout).  That is the idempotency gate: same
     commit + same archs never compiles twice.  A changed wrapper does re-stage the pack (the compile is a no-op),
-    because the wrapper is this fork's glue and the manifest hashes it."""
+    because the wrapper is this fork's glue and the manifest hashes it.  The chonk stamp must match the request:
+    a stock pack of the pin is not the chonk pack of the pin."""
     if not folder.is_dir():
         return "no such folder"
     try:
@@ -414,6 +494,9 @@ def completeness(folder: Path, shape: str, sha: str, archs: list[str]) -> str:
         return f"it holds commit {str(stamp.get('commit') or '?')[:9]}, not {sha[:9]}"
     if [str(a) for a in (stamp.get("archs") or [])] != list(archs):
         return f"it was built for {stamp.get('archs')}, not {archs}"
+    if bool(stamp.get("chonk")) != bool(chonk):
+        return (f"it was built {'with the chonk series' if stamp.get('chonk') else 'without chonk'}, "
+                f"this request wants {'the chonk series' if chonk else 'no chonk'}")
     try:
         ec.verify(comp, full=True)
     except ec.ComponentProblem as exc:
@@ -445,6 +528,10 @@ def main(argv=None) -> int:
     ap.add_argument("--pack", default=None, metavar="PATH", help="also write a tar.gz of the component folder for other machines")
     ap.add_argument("--no-pin", action="store_true", help="do not make this pack the shape's chosen engine in state.json")
     ap.add_argument("--force", action="store_true", help="compile again even when the exact pack is installed and valid")
+    ap.add_argument("--chonk", action="store_true",
+                    help="apply the vendored chonk.cpp patch series (terminal/tools/chonk_patches) onto the checked-out "
+                         "commit before compiling; the clean-apply gate runs first and a failing gate stops the build. "
+                         "STRATA_CHONK=1 sets this for every build. The pack lands in a '-chonk1' folder of its own.")
     ap.add_argument("--jobs", type=int, default=None, help="compile jobs (default: every core; lower it while the machine serves a model)")
     ap.add_argument("--verify-only", action="store_true", help="check the installed pack of this ref and build nothing")
     ap.add_argument("--resolve", action="store_true", help="print ONLY the commit this ref resolves to (fetching first) and build nothing — the engine uses this to answer a live pin")
@@ -479,8 +566,9 @@ def main(argv=None) -> int:
         say(f"  {shown}")
 
         engine_dir = shape_engine.root(a.shape) / "engine"
-        folder = engine_dir / llama_engine.folder_name(version, a.cuda_major)
-        reason = completeness(folder, a.shape, sha, arch_names)
+        chonk = bool(a.chonk) or llama_engine.chonk_requested()
+        folder = engine_dir / llama_engine.folder_name(version, a.cuda_major, chonk=chonk)
+        reason = completeness(folder, a.shape, sha, arch_names, chonk=chonk)
 
         if a.verify_only:
             if reason:
@@ -503,6 +591,9 @@ def main(argv=None) -> int:
         else:
             say(f"--force: building {sha[:9]} again")
 
+        chonk_names: tuple[str, ...] = ()
+        if chonk:
+            chonk_names = tuple(apply_chonk(src, say))
         build = work / f"build-cuda{a.cuda_major}-{'-'.join(arch_names)}"
         build_tree(src, build, archs, say, jobs=a.jobs)
         cuda_lib = cuda_lib_dir(build, a.cuda_lib_dir, say)
@@ -522,7 +613,7 @@ def main(argv=None) -> int:
             shutil.copy2(wsrc, staging / wrapper)
             staging.joinpath(wrapper).chmod(0o755)
             write_manifests(staging, shape=a.shape, version=version, cuda_major=a.cuda_major, archs=arch_names,
-                            sha=sha, ref=a.ref, toolkit=str(cuda_lib), say=say)
+                            sha=sha, ref=a.ref, toolkit=str(cuda_lib), say=say, chonk_names=chonk_names)
             if folder.exists():
                 shutil.rmtree(folder)
             staging.rename(folder)

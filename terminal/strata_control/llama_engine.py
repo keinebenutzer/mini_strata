@@ -30,6 +30,7 @@ import tarfile
 import tempfile
 import urllib.request
 from pathlib import Path
+from typing import Mapping
 
 from strata_control import engine_component as ec
 from strata_control import shape_engine
@@ -41,7 +42,7 @@ CUDA_MAJORS = ("12", "13")
 KEEP = 2                                        # llama.cpp moves daily: keep the newest two packs, drop the rest
 BIN_RE = r"^llama-b(\d+)-bin-ubuntu-cuda-%s[.\d]*-x64\.tar\.gz$"
 CUDART_RE = r"^cudart-llama-b\d+-bin-ubuntu-cuda-%s[.\d]*-x64\.tar\.gz$"
-FOLDER_RE = r"^(\d+)-linux-x86_64-cuda(\d+)$"
+FOLDER_RE = r"^(\d+)(?:-chonk1)?-linux-x86_64-cuda(\d+)$"
 #: llama.cpp's ubuntu CUDA packs are built for these cards (the release notes' list; sm_86 is an A2000 4 GB card).
 ARCHS = ("sm_75", "sm_80", "sm_86", "sm_89", "sm_90")
 
@@ -75,9 +76,16 @@ def effective_pin() -> tuple:
 DEFAULT_COMMIT_ARCHS = ("86",)
 
 
-def folder_name(version: int, cuda_major: str) -> str:
-    """The package folder name both paths write.  It has to match FOLDER_RE or installed()/prune() never see it."""
-    return f"{version}-linux-x86_64-cuda{cuda_major}"
+def folder_name(version: int, cuda_major: str, chonk: bool = False) -> str:
+    """The package folder name both paths write.  It has to match FOLDER_RE or installed()/prune() never see it.
+    A chonk-patched build gets the `-chonk1` suffix: same commit, different binary — a stock pack of the pin must
+    never answer a chonk request (or the other way round) and a silent non-apply would break the delivery."""
+    return f"{version}{'-chonk1' if chonk else ''}-linux-x86_64-cuda{cuda_major}"
+
+
+def chonk_requested(env: Mapping[str, str] | None = None) -> bool:
+    """The lane's opt-in for the chonk.cpp patch series (terminal/tools/chonk_patches): STRATA_CHONK=1."""
+    return str((env or os.environ).get("STRATA_CHONK", "")).strip().lower() in ("1", "true", "yes", "on")
 
 
 def build_stamp(folder: Path) -> dict:
@@ -102,9 +110,11 @@ def same_commit(stored, ref) -> bool:
 
 
 def installed_commit(shape: str = shape_engine.MINICPM5_SHAPE, ref: str = "", *,
-                     cuda_major: str | None = None) -> tuple[int, str, Path] | None:
+                     cuda_major: str | None = None, chonk: bool | None = None) -> tuple[int, str, Path] | None:
     """The installed source-build package of exactly this commit: (number, cuda major, folder); None when there is none.
-    Never hashes, never downloads: it reads folder names and BUILD.json.  `cuda_major` None accepts either CUDA build."""
+    Never hashes, never downloads: it reads folder names and BUILD.json.  `cuda_major` None accepts either CUDA build.
+    `chonk` None accepts either variant; True/False demands the pack's BUILD.json chonk stamp to match — a stock pack
+    of the pin is NOT the chonk pack of the pin (different binary, same commit)."""
     best = None
     try:
         entries = list((shape_engine.root(shape) / "engine").iterdir())
@@ -119,6 +129,8 @@ def installed_commit(shape: str = shape_engine.MINICPM5_SHAPE, ref: str = "", *,
         stamp = build_stamp(folder)
         if not stamp.get("commit"):
             continue                                        # a fetched release pack is never "this commit"
+        if chonk is not None and bool(stamp.get("chonk")) != bool(chonk):
+            continue
         if same_commit(stamp.get("commit"), ref) or str(stamp.get("ref") or "") == str(ref).strip():
             item = (int(m.group(1)), m.group(2), folder)
             if best is None or item[0] > best[0]:
@@ -430,7 +442,8 @@ def _build_tool() -> Path:
 
 
 def ensure_commit(shape: str = shape_engine.MINICPM5_SHAPE, ref: str | None = None, *, say=print,
-                  archs: tuple[str, ...] | None = DEFAULT_COMMIT_ARCHS, cuda_major: str = "12", force: bool = False) -> Path:
+                  archs: tuple[str, ...] | None = DEFAULT_COMMIT_ARCHS, cuda_major: str = "12", force: bool = False,
+                  chonk: bool | None = None) -> Path:
     """The shape's llama.cpp package of exactly ONE llama.cpp commit — the same component folder, manifest, pin and
     start check as a fetched release pack, only compiled from that commit's source instead of downloaded.
 
@@ -443,10 +456,12 @@ def ensure_commit(shape: str = shape_engine.MINICPM5_SHAPE, ref: str | None = No
     ref = ref or effective_pin()[0]
     if not ref:
         raise OSError("no llama.cpp commit to build: pass a ref or set llama_engine.LLAMA_PIN['ref']")
+    if chonk is None:
+        chonk = chonk_requested()
     pin_ref, pin_live = effective_pin()
     if pin_live and str(ref) == str(pin_ref):
         ref = _resolve_live(ref, say)
-    have = installed_commit(shape, ref, cuda_major=cuda_major)
+    have = installed_commit(shape, ref, cuda_major=cuda_major, chonk=chonk)
     if have and not force and wrapper_is_current(have[2], shape):
         say(f"llama.cpp engine for commit {ref} is installed: {have[2].name}")
         _pin(shape_engine.root(shape), have[2].name)
@@ -459,8 +474,12 @@ def ensure_commit(shape: str = shape_engine.MINICPM5_SHAPE, ref: str | None = No
         raise OSError(f"the llama.cpp build tool {tool} is missing in this checkout")
     chosen = tuple(str(a) for a in (archs or local_archs() or DEFAULT_COMMIT_ARCHS))
     say(f"llama.cpp {ref}: compiling for sm_{' sm_'.join(chosen)} with CUDA {cuda_major} (several minutes the first time)")
+    if chonk:
+        say("chonk: the chonk.cpp patch series is requested (STRATA_CHONK) — the clean-apply gate runs before anything compiles")
     cmd = [sys.executable, str(tool), "--ref", str(ref), "--shape", shape,
            "--archs", ",".join(chosen), "--cuda-major", str(cuda_major)]
+    if chonk:
+        cmd.append("--chonk")
     if force:
         cmd.append("--force")
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
@@ -471,7 +490,7 @@ def ensure_commit(shape: str = shape_engine.MINICPM5_SHAPE, ref: str | None = No
         say(line)
     if proc.wait() != 0:
         raise OSError(f"the llama.cpp source build of {ref} failed: " + " | ".join((lines or [f"exit {proc.returncode}"])[-6:]))
-    have = installed_commit(shape, ref, cuda_major=cuda_major)
+    have = installed_commit(shape, ref, cuda_major=cuda_major, chonk=chonk)
     if have is None:
         raise OSError(f"the llama.cpp source build of {ref} finished but left no package for shape {shape}")
     _pin(shape_engine.root(shape), have[2].name)

@@ -16,8 +16,8 @@ Selbstheilungs-Check: [docs/LLAMA_LANE.md](docs/LLAMA_LANE.md)),
 **Qwen4-MINI** (`qwen4-35b-a3b`, unser eigenes
 IQ2_XXS-Quant, Standard-Auswahl im Qwen4-Menü) und **Inkling-2-Mini**
 (`inkling-2-mini`, mit unserem Eigenquant `Inkling-MINI` als Small-Card-Empfehlung
-unter 11 GiB Karten­speicher). Ornith, Hy4-Flash, Ling-3.2-Air und die Flash-Next-
-Familien sind nur per `--family` installierbar.
+unter 11 GiB Karten­speicher). Ornith, Hy4-Flash, Ling-3.2-Air, NemoChonk-Nano-95B-A7B
+und die Flash-Next-Familien sind nur per `--family` installierbar.
 
 ## Was hier anders ist
 

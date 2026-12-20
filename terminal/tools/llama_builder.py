@@ -369,6 +369,9 @@ def main(argv=None) -> int:
     ap.add_argument("--pack", default=None, metavar="PATH", help="also write a tar.gz (component folder on GPU-CUDA, build/bin elsewhere)")
     ap.add_argument("--check-only", action="store_true", help="answer the native verdicts and build nothing")
     ap.add_argument("--force", action="store_true", help="compile again even when the exact component pack is installed")
+    ap.add_argument("--chonk", action="store_true",
+                    help="apply the vendored chonk.cpp series (terminal/tools/chonk_patches) after the model table and "
+                         "before compiling; clean-apply gate first, loud stop on failure. STRATA_CHONK=1 sets this.")
     ap.add_argument("--no-pin", action="store_true", help="do not make the pack the shape's chosen engine in state.json")
     ap.add_argument("--jobs", type=int, default=None, help="compile jobs (default: every core)")
     a = ap.parse_args(argv)
@@ -406,6 +409,12 @@ def main(argv=None) -> int:
             say(f"  {name}: {v['action']}")
         return 0
 
+    # chonk after the model table: the series rides on top of every model-support commit, never under it
+    chonk = bool(a.chonk) or llama_engine.chonk_requested()
+    chonk_names: tuple[str, ...] = ()
+    if chonk:
+        chonk_names = tuple(LCB.apply_chonk(src, say, data_dir=data))
+
     build = work / f"build-{dest.lower()}-{'-'.join(archs) if dest == 'GPU-CUDA' else 'generic'}"
     build_tree(src, build, dest, archs, say, jobs=a.jobs)
     verify_binary(build, head, say)
@@ -419,8 +428,8 @@ def main(argv=None) -> int:
 
     version = LCB.commit_count(src, head)
     engine_dir = shape_engine.root(a.shape) / "engine"
-    folder = engine_dir / llama_engine.folder_name(version, a.cuda_major)
-    reason = LCB.completeness(folder, a.shape, head, [f"sm_{x}" for x in archs])
+    folder = engine_dir / llama_engine.folder_name(version, a.cuda_major, chonk=chonk)
+    reason = LCB.completeness(folder, a.shape, head, [f"sm_{x}" for x in archs], chonk=chonk)
     if not reason and not a.force:
         say(f"already built and installed: {folder.name} (same commit, same archs, every hash right)")
         if not a.no_pin:
@@ -444,7 +453,8 @@ def main(argv=None) -> int:
         shutil.copy2(wsrc, staging / wrapper)
         staging.joinpath(wrapper).chmod(0o755)
         LCB.write_manifests(staging, shape=a.shape, version=version, cuda_major=a.cuda_major,
-                            archs=[f"sm_{x}" for x in archs], sha=head, ref=base, toolkit=str(cuda_lib), say=say)
+                            archs=[f"sm_{x}" for x in archs], sha=head, ref=base, toolkit=str(cuda_lib), say=say,
+                            chonk_names=chonk_names)
         if folder.exists():
             shutil.rmtree(folder)
         staging.rename(folder)
