@@ -140,6 +140,7 @@ HF_REVISIONS = {
     "Aleph-Alpha/Bienenelfe-Mini-GGUF": "f6781ff8130aed18b546452ba1e925618be47099",           # 2026-12-12 (verified via HF API; Q4_K_M / Q6_K, the two the user tested)
     "keinebenutzer/Bienenelfe-Mini-FREI": "47fbd7c1bd88e4d6f78724fd7be39c9d55e7a666",         # 2026-12-16 (fixed rebuild: Heretic trial 132, refusals 0/100, KL 0.46; replaces the too-aggressive first abliteration at 71d8b579)
     "onemunanoyo/Bienenelfe-Mini-Abliterated-GGUF": "d4934195a00dde3f22d2972afb61d85bd13df94f",  # 2026-12-17 (community abliteration of the same base, Apache 2.0; a third-party artifact, not our FREI)
+    "netprojects/Nemotron-Labs-Cascade-3-30B-A3B-GGUF": "bb7bec897ba6ae4fcfce8912bbd06d1d5d48a68a",  # 2026-12-20 (verified via HF API; the LayerFit 2-bit builds of NVIDIA Cascade-3)
 }
 
 
@@ -8610,7 +8611,7 @@ def choices_from_config(cfg_path: Path) -> dict:
     if custom_models.is_custom_cfg(cfg):               # a custom build is read as the published size it is run as (base_family, base_model), whatever its own tag says
         tag = custom_models.FAMILY_TAGS.get(cfg["base_family"], "") + str(cfg.get("base_model") or "")
     special_fams = {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES,
-                    **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES}
+                    **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **CASCADE3_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES}
     own = next((f for f, d in special_fams.items() if tag.startswith(d["tag"])), None)
     if own is not None:                                # Qwen3.6 / Hy4-Flash / Inkling-2-Mini: own sizes; no Flash-Next KV / projection settings
         d = special_fams[own]
@@ -8661,7 +8662,7 @@ def choices_from_config(cfg_path: Path) -> dict:
 
 def calibration_targets(have: list, model: str | None, family: str | None) -> list:
     """#2036: the installed configs `--calibrate --model X` (and/or --family) means; every config with neither."""
-    skip = set(OWN_PATH_FAMILIES) | set(HY4_FAMILIES) | set(INKLING_FAMILIES) | set(LING32_FAMILIES) | set(MINICPM5_FAMILIES) | set(NANBEIGE_FAMILIES) | set(BIENENELFE_FAMILIES) | set(NEMOCHONK_FAMILIES) | set(QWEN4_FAMILIES)
+    skip = set(OWN_PATH_FAMILIES) | set(HY4_FAMILIES) | set(INKLING_FAMILIES) | set(LING32_FAMILIES) | set(MINICPM5_FAMILIES) | set(NANBEIGE_FAMILIES) | set(BIENENELFE_FAMILIES) | set(CASCADE3_FAMILIES) | set(NEMOCHONK_FAMILIES) | set(QWEN4_FAMILIES)
     have = [c for c in have if not config_is_custom(c)]      # a custom build is the person's own files: calibration would rewrite the settings of the official size it is run as
     if not (model or family):
         return [c for c in have if choices_from_config(c)["family"] not in skip]
@@ -12055,6 +12056,58 @@ BIENENELFE_FAMILIES = {
 }
 
 
+# ---------------------------------------------------------------------------
+# Nemotron-Labs-Cascade-3-30B-A3B (owner order 20.12.2026, route A): NVIDIA's 30B MoE
+# (52 layers: 23 Mamba-2 + 23 MoE with 128 routed experts / top-6 + 1 shared + 6 attention,
+# 1M trained context). The Strata engine's family whitelist (engine/include/strata/
+# artifact/model_family.hpp) does NOT know `nemotron_h_moe` - the family rides the llama.cpp
+# lane like Bienenelfe/Nanbeige/MiniCPM5, and the pin 2af3213395db carries
+# src/models/nemotron-h-moe.cpp natively (support landed <=05/2026), so no pin change.
+# The pinned files are netprojects' LayerFit builds: GPTQ rounding + scale refit. Plain
+# llama-quantize 2-bit on this geometry measured KL ~0.83 against BF16 where LayerFit
+# reaches 0.075 (their published table) - the recipe, not the size, decides usability.
+# Geometry trap: expert/router widths 2688/1856/3712 are NOT multiples of 256, so K-quant
+# formats (Q2_K..Q6_K) cannot store those tensors at all; only 32-block formats
+# (Q2_0, Q4_0, Q5_0, Q8_0, IQ4_NL) do. The 4 GB plan: dense side on the card, every
+# routed expert in host RAM (--n-cpu-moe 52), KV only for the 6 attention layers.
+CASCADE3_LLAMA_REF = None   # the lane pin answers (llama_engine.LLAMA_PIN), like Bienenelfe
+CASCADE3_FILES = {
+    "Nemotron-Labs-Cascade-3-30B-A3B-LayerFit-Q2_0_M.gguf": (13846293632, "dcab8e88e194d0e2634f4f6aa09f48ee749359650e7818f52ab14dcba0930f12"),
+    "Nemotron-Labs-Cascade-3-30B-A3B-LayerFit-Q2_0.gguf": (9715461248, "1d65921bfe4b81b515b60c91f454d17af58a8d9d0818b2f0a138152ec5c369c1"),
+}
+CASCADE3_DEFAULT_CONTEXT = 32768                # the 4 GB line: dense + 32k KV + buffers measured to fit with room (see cascade3_ctx_cap)
+CASCADE3_KV = "q4_0"                            # -ctk/-ctv; only 6 attention layers pay for the context
+CASCADE3_THINK_BUDGET = 1024                    # config AND engine budget named the same number (the bienenelfe lesson: llama.cpp cuts first)
+CASCADE3_LAYERS_TOTAL = 52                      # nemotron_h_moe.block_count
+CASCADE3_ATTENTION_LAYERS = 6                   # the only layers with a growing KV cache (23 Mamba-2 keep constant state, 23 MoE have no attention)
+CASCADE3_KV_VALUES_PER_LAYER_TOKEN = 2 * 128 * 2    # attention.head_count_kv 2 x key/value length 128 x K and V
+CASCADE3_KV_BYTES_PER_VALUE = {"q8_0": 1.125, "q4_0": 0.5625, "fp16": 2.0}
+CASCADE3_EXPERT_SHARE = 0.929                   # routed-expert bytes / file bytes from the probed Q8_0 (29.07 of 31.28 GiB); LayerFit keeps the same parameter mix
+CASCADE3_BUFFER_BYTES = 450 * 1024 ** 2         # compute buffers + the 23 Mamba-2 states (~150 MB at fp32, np 1) + llama.cpp overhead; to be re-backed by the first measured 4 GB run
+CASCADE3_RESERVE_BYTES = 128 * 1024 ** 2        # what the card keeps free
+CASCADE3_EXPERTS_ON_CARD = 0                    # every routed expert lives in host RAM (--n-cpu-moe 52): 12.5 GiB of experts never fit a 4 GB card
+
+CASCADE3_FAMILIES = {
+    "cascade3": {
+        "title": "Cascade-3-30B-A3B",
+        "by": "NVIDIA; LayerFit GGUFs by netprojects",
+        "arch": "nemotron_h_moe",
+        "about": "30B mixture of experts with ~3B active (52 layers: 23 Mamba-2 + 23 MoE with 128 experts, 6 active, + 1 shared + 6 attention); runs on llama.cpp only - the experts stream from system RAM",
+        "hf": hf("netprojects/Nemotron-Labs-Cascade-3-30B-A3B-GGUF"),
+        "file": "Nemotron-Labs-Cascade-3-30B-A3B-LayerFit-{q}.gguf",
+        "tag": "cascade3-",
+        "name": "cascade3-30b-a3b",
+        "license": "OpenMDW-1.1: https://openmdw.ai/license/1-1/ (NVIDIA base model; netprojects' quantization)",
+        "models": {"Q2_0_M": {"about": "2-bit with GPTQ refit, half of each expert kept in IQ4_NL - the quality pick (KL 0.075 vs BF16)", "ram_gb": 16},
+                   "Q2_0": {"about": "2-bit with GPTQ refit, all experts in Q2_0 - the smaller file, measurably weaker (KL 0.156)", "ram_gb": 12}},
+        "sha256": CASCADE3_FILES,
+        # every attention layer pays for the whole context (no sliding window in this arch);
+        # the 23 Mamba-2 layers keep constant-size state and cost no KV at all
+        "kv_bytes_per_token": CASCADE3_ATTENTION_LAYERS * CASCADE3_KV_VALUES_PER_LAYER_TOKEN * 0.5625,
+    }
+}
+
+
 def bienenelfe_folder(a) -> Path:
     """Where the Bienenelfe files live: --gguf-dir (the person's own folder or file), else the family's usual place -
     Strata-data/models/bienenelfe beside the install (the data folder every other family's models live in)."""
@@ -12134,6 +12187,73 @@ def bienenelfe_gpu_layers(vram_gib: float, model_bytes: int, ctx: int, asked: in
     if asked is None:
         return fit
     return min(int(asked), fit)
+
+
+def cascade3_folder(a) -> Path:
+    """Where the Cascade-3 files live: --gguf-dir (the person's own folder or file), else the family's usual place -
+    Strata-data/models/cascade3 beside the install."""
+    if getattr(a, "gguf_dir", None):
+        p = Path(a.gguf_dir)
+        return p.parent if p.is_file() else p
+    if getattr(a, "models_dir", None):
+        return Path(a.models_dir) / "cascade3"
+    data, _ = data_folder_for(a)
+    return data / "models" / "cascade3"
+
+
+def cascade3_have(a, dst: Path) -> bool:
+    if not dst.is_file():
+        return False
+    if done(dst) or bool(getattr(a, "gguf_dir", None)):
+        return True
+    pin = CASCADE3_FILES.get(dst.name)
+    return bool(pin and dst.stat().st_size == pin[0] and not dst.with_name(dst.name + ".part").exists())
+
+
+def cascade3_fetch(a, table: dict, name: str, folder: Path, own: bool) -> Path:
+    """One Cascade-3 file in `folder`, whole and checked: already there, or downloaded from Hugging Face and
+    verified against its pinned size and SHA-256 (CASCADE3_FILES)."""
+    dst = folder / name
+    if cascade3_have(a, dst):
+        ok(f"{name} already downloaded")
+        verify_sha256(dst, *table["sha256"][name], own=own)
+        return dst
+    if own:
+        fail(f"{dst} is missing", f"put {name} in {folder}, or drop --gguf-dir to download it")
+    download(table.get("hf_by_file", {}).get(name, table["hf"]) + name, dst, name)
+    verify_sha256(dst, *table["sha256"][name], own=own)
+    return dst
+
+
+def cascade3_kv_bytes(ctx: int, kv: str = CASCADE3_KV) -> int:
+    """KV cache bytes for a context of `ctx`: only the 6 attention layers grow (Mamba-2 state is
+    constant and lives in the buffer estimate), so 32k costs ~54 MiB at q4_0 - the family's context
+    is NOT limited by the KV the way a full-attention 30B would be."""
+    bpv = CASCADE3_KV_BYTES_PER_VALUE.get(kv, CASCADE3_KV_BYTES_PER_VALUE[CASCADE3_KV])
+    return int(CASCADE3_ATTENTION_LAYERS * ctx * CASCADE3_KV_VALUES_PER_LAYER_TOKEN * bpv)
+
+
+def cascade3_ctx_cap(vram_gib: float) -> int | None:
+    """The context this card runs Cascade-3 at. The dense side (~1 GiB at LayerFit) plus the KV of
+    the 6 attention layers plus buffers leaves room on a 4 GB card; the ladder keeps the measured
+    32k there and raises with the card. None when the VRAM is unknown."""
+    if vram_gib <= 0:
+        return None
+    if vram_gib <= 6.5:
+        return 32768
+    if vram_gib <= 12:
+        return 65536
+    return 131072
+
+
+def cascade3_dense_fits(vram_gib: float, model_bytes: int, ctx: int, kv: str = CASCADE3_KV) -> bool:
+    """True when the dense side (everything that is NOT a routed expert: attention, Mamba-2, shared
+    expert, embeddings) plus the KV cache plus buffers fits the card. Every routed expert streams
+    from host RAM by design, so this is the whole VRAM question for the family."""
+    if vram_gib <= 0 or model_bytes <= 0:
+        return True                                      # unknown card: the measured run decides
+    dense = model_bytes * (1.0 - CASCADE3_EXPERT_SHARE)
+    return dense + cascade3_kv_bytes(ctx, kv) + CASCADE3_BUFFER_BYTES + CASCADE3_RESERVE_BYTES <= vram_gib * 1024 ** 3
 
 
 def nanbeige_folder(a) -> Path:
@@ -13951,6 +14071,124 @@ def install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adop
     ok(f"start script: {script.name}")
     say()
     say("All set.")
+
+
+def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
+    """Steps 2-7 for Nemotron-Labs-Cascade-3-30B-A3B GGUF (`model`: LayerFit Q2_0_M, Q2_0). The arch
+    `nemotron_h_moe` is not in the Strata engine's family whitelist, so the family rides the llama.cpp
+    lane (the minicpm5 shape's protocol wrapper) on the live pin - src/models/nemotron-h-moe.cpp is
+    native there since 05/2026, no source-build ref needed. The pinned files are netprojects' LayerFit
+    builds (GPTQ rounding + scale refit): plain 2-bit quants of this geometry measured KL ~0.83 against
+    BF16 where LayerFit reaches 0.075, so the recipe is pinned, not the person's choice. The 4 GB plan:
+    every routed expert in host RAM (--n-cpu-moe 52), the dense side on the card, KV only for the
+    6 attention layers (the 23 Mamba-2 layers keep constant-size state)."""
+    from strata_control import shape_engine, llama_engine
+    fam = CASCADE3_FAMILIES[family]
+    say(f"  {fam['title']} - {fam['by']}: {fam['about']}")
+    ok(f"model: {fam['title']}")
+    say(f"  Its license: {fam['license']}")
+    if hip or amd:
+        fail(f"{fam['title']} runs on NVIDIA for now", "choose another family for this card")
+    if multi or (getattr(a, "parallel", None) or 1) != 1 or (getattr(a, "replicas", None) or 1) != 1:
+        fail("Cascade-3 currently runs on one GPU with one inference slot", "choose one GPU with --gpu N")
+    names = list(fam["models"])
+    for i, m in enumerate(names, 1):
+        d = fam["models"][m]
+        gb = fam["sha256"][fam["file"].format(q=m)][0] / 1e9
+        say(f"  {i}) {m} {d['about']}; download ~{gb:.1f} GB, needs ~{d['ram_gb']} GB of RAM")
+    model = a.model or names[int(ask("Which size?", [str(i) for i in range(1, len(names) + 1)], "1", a.yes)) - 1]
+    if model not in fam["models"]:
+        fail(f"{fam['title']} has no {model} model file", "choose: " + ", ".join(fam["models"]))
+    ok(f"engine: llama.cpp on the live pin {llama_engine.LLAMA_PIN['ref']} (the arch is native there; the same build serves MiniCPM5, Nanbeige and Bienenelfe)")
+    ctx = a.context or CASCADE3_DEFAULT_CONTEXT
+    if not 1 <= ctx <= 262144:
+        fail("Cascade-3 context must be between 1 and 262144 tokens")
+    kv = getattr(a, "kv", None) or CASCADE3_KV
+    if kv != CASCADE3_KV:
+        warn(f"Cascade-3 uses {CASCADE3_KV} KV; other KV choices are not supported here")
+        kv = CASCADE3_KV
+    vram_gib = float((gpu or {}).get("vram_gb") or 0.0)
+    cap = cascade3_ctx_cap(vram_gib)
+    if cap is not None and cap < ctx:
+        warn(f"this card has {vram_gib:.1f} GB of VRAM: context capped from {ctx} to {cap} tokens "
+             f"(the measured band for Cascade-3 on a card this size)")
+        ctx = cap
+    ok(f"context: {ctx} tokens, KV {kv}")
+    base_tag = run_tag(a, family, fam, model)
+    tag = base_tag
+    folder = cascade3_folder(a)
+    own = bool(getattr(a, "gguf_dir", None))
+    gguf_name = fam["file"].format(q=model)
+    model_bytes = fam["sha256"][gguf_name][0]
+    left = 0.0 if cascade3_have(a, folder / gguf_name) else model_bytes / 1e9
+    free = free_gb(folder) if folder.exists() or folder.parent.exists() else None
+    if left and free is not None and free < left:
+        fail(f"not enough free disk space in {folder}: need ~{left:.0f} GB, {free:.0f} GB free", "use --models-dir on a bigger drive")
+    if left and free is not None and free < left + 1:
+        warn(f"little free disk space in {folder}: {free:.1f} GB free for about {left:.1f} GB. Setup goes on and should fit")
+    step(3, "Python packages")
+    pip_install(runtime_packages(), "numpy, jinja2, regex, pyyaml, tqdm, requests, cmake, ninja, pillow, psutil, textual (the screens)")
+    SHAPE_ENGINE["shape"], SHAPE_ENGINE["title"] = shape_engine.MINICPM5_SHAPE, fam["title"]   # the llama.cpp component the whole lane shares
+    try:
+        eng = llama_engine.ensure_commit(shape_engine.MINICPM5_SHAPE, CASCADE3_LLAMA_REF, say=say)
+    except OSError as exc:
+        fail(f"the llama.cpp engine for the live pin {llama_engine.LLAMA_PIN['ref']!r} could not be resolved, built or installed: {exc}",
+             "Cascade-3 runs on the pinned llama.cpp lane; without the pin it would ride a release pack that "
+             "predates its model. Check the internet connection and the CUDA toolkit (nvcc on PATH or CUDA_HOME "
+             "set), then run this again - nothing is built twice")
+    lib_dirs = [str(eng)]
+    exe = engine_exe(eng)
+    ok(f"engine: {eng / shape_engine.exe_name(shape_engine.MINICPM5_SHAPE)}")
+    step(5, f"downloading {fam['title']} {model}")
+    folder.mkdir(parents=True, exist_ok=True)
+    gguf = cascade3_fetch(a, fam, gguf_name, folder, own).resolve()
+    ok(f"model file: {gguf}")
+    from gguf_reader import GGUFFile
+    md = GGUFFile(gguf).metadata
+    if md.get("general.architecture") != fam["arch"] or not md.get("tokenizer.chat_template"):
+        fail(f"expected a Cascade-3 GGUF of architecture {fam['arch']} with its original tokenizer and chat template")
+    # every routed expert lives in host RAM by design (12.5 GiB of experts never fit a small card);
+    # --gpu-layers is not the family's knob - the dense side (~1 GiB at LayerFit) is what the card holds
+    if getattr(a, "gpu_layers", None):
+        warn("--gpu-layers is not Cascade-3's knob: every expert streams from system RAM, the dense side stays on the card")
+    if not cascade3_dense_fits(vram_gib, model_bytes, ctx, kv):
+        warn(f"the dense side of {gguf_name} plus {ctx} tokens of KV plus buffers may not fit {vram_gib:.1f} GB of VRAM - "
+             "lower --context or pick Q2_0; the experts already stream from system RAM")
+    ok(f"expert layers on the GPU: 0 of {CASCADE3_LAYERS_TOTAL} (all in system RAM)")
+    step(6, "preparing the model for Strata")
+    data, _ = data_folder_for(a)
+    pack = data / "packs" / tag.lower()
+    run([sys.executable, str(ROOT / "tools" / "strata_tokenizer.py"), "--gguf", str(gguf), "--out", str(pack)], env=dict(os.environ))
+    ok(f"tokenizer: {pack / 'tokenizer'}")
+    step(7, "writing the start script")
+    # the 4 GB plan (to be re-backed by the first measured 4 GB run): dense side on the card, all 128
+    # experts per layer in host RAM via --n-cpu-moe 52 (the WRAPPER's knob, it replaces the blanket
+    # --cpu-moe), no GPU expert cache (--moe-cache-mib 0), --load-mode none keeps llama.cpp from
+    # mmap-ing the experts. Sampling per NVIDIA's Cascade-3 card (temp 1.0, top_p 0.95).
+    args = ["--model", str(gguf), "--max-context", str(ctx),
+            "--n-cpu-moe", str(CASCADE3_LAYERS_TOTAL), "--moe-cache-mib", "0",
+            "--reasoning-budget", str(CASCADE3_THINK_BUDGET),
+            "--temp", "1.0", "--top-p", "0.95",
+            "--load-mode", "none",
+            "-ctk", kv, "-ctv", kv, "-fa", "on", "-b", "512", "-ub", "256", "-np", "1"]
+    cfg = {"exe": exe, "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
+           "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"], "backend": "cuda",
+           "gpu": gpu["index"], "gpus_asked": True, "parallel": 1,
+           "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port,
+           "drafting": "off", "reasoning_effort": "low", "reasoning_budget_tokens": CASCADE3_THINK_BUDGET,
+           "family": family, "model_size": model, "ram_required_gb": fam["models"][model]["ram_gb"]}
+    if a.host:
+        cfg["host"] = a.host
+    if a.api_key:
+        cfg["api_key"] = a.api_key
+    cfg_path = home() / f"strata-{tag.lower()}.json"
+    write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, after_carry=None)
+    script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
+    ok(f"start script: {script.name}")
+    say()
+    say("All set. Cascade-3 streams its 128 experts per layer from system RAM: keep ~"
+        f"{fam['models'][model]['ram_gb']} GB free while it runs.")
+
 
 
 def qwen4_card_keys(a, gpu) -> dict:
@@ -17225,18 +17463,19 @@ def main() -> int:
     _ling_ask = _ling_ask or _nemo_ask                  # NemoChonk-Nano-95B-A7B goes on below like Ling-3.2-Air (its own Mac path, mac_nemochonk_setup)
     if sys.platform == "darwin" and not CONTROL and not _hy4_ask and not _ink_ask and not _ling_ask:       # a Mac: metal/setup_mac.py (the Metal engine); the app (Control mode), Hy4-Flash and Inkling-2-Mini go on below.
         return mac_setup(sys.argv[1:])                 # (after the retired names above, so a Mac gets the same sentence and exit 2, M1 11-16)
-    if (_peek("--family") and _peek("--family") not in {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES}) \
+    if (_peek("--family") and _peek("--family") not in {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **CASCADE3_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES}) \
             or (_peek("--model") and not _peek("--family") and model_alias(_peek("--model")) not in MODELS
-                and not any(model_alias(_peek("--model")) in sizes_of_family(f) for f in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES}.values())):
+                and not any(model_alias(_peek("--model")) in sizes_of_family(f) for f in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **CASCADE3_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES}.values())):
         feed_models_setup(_peek("--feed"))             # a name the built-in tables do not know may be a model of the signed feed
         if _peek("--family") in FEED_UNAVAILABLE:
             fail(f"{FEED_UNAVAILABLE[_peek('--family')]['title']} is {FEED_UNAVAILABLE[_peek('--family')]['reason']}")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--family", choices=list(FAMILIES) + list(PREVIEW_FAMILIES) + list(HY4_FAMILIES) + list(INKLING_FAMILIES) + list(LING32_FAMILIES) + list(MINICPM5_FAMILIES) + list(NANBEIGE_FAMILIES) + list(BIENENELFE_FAMILIES) + list(NEMOCHONK_FAMILIES) + list(QWEN4_FAMILIES),
+    ap.add_argument("--family", choices=list(FAMILIES) + list(PREVIEW_FAMILIES) + list(HY4_FAMILIES) + list(INKLING_FAMILIES) + list(LING32_FAMILIES) + list(MINICPM5_FAMILIES) + list(NANBEIGE_FAMILIES) + list(BIENENELFE_FAMILIES) + list(CASCADE3_FAMILIES) + list(NEMOCHONK_FAMILIES) + list(QWEN4_FAMILIES),
                     help="nemochonk = Mistral 5 Nano NemoChonk-Nano-95B-A7B (Ultra / Compact; --tier, --effort, --kv, --parallel), qwen = Qwen3.8-Flash-Next, swift = Swift 1.5, qwen36 = Qwen3.6-35B-A3B (pictures with --vision, "
                          "several requests at once with --parallel; docs/QWEN36.md), ornith = Ornith-1.5-35B-A3B (the same engine path; Q4_K_M / Q5_K_M / Q6_K / Q8_0), hy4-flash = Tencent Hy4-Flash (SQ-64 / SQ-96 / SQ-128), "
                          "inkling-2-mini = Thinking Machines Inkling-2-Mini (SQ-20 / SQ-15 / SQ-10 / GSQ-RCO-IQ3_S / UD-Q4_K_XL), "
                          "ling-3.2-air = inclusionAI Ling-3.2-Air (SQ-96; --tier, --thinking), "
+                         "cascade3 = NVIDIA Nemotron-Labs-Cascade-3-30B-A3B (LayerFit Q2_0_M / Q2_0 on the llama.cpp lane; the experts stream from system RAM), "
                          "qwen4-35b-a3b = Qwen Qwen4-35B-A3B (Compact / Balanced / Ultra; --ple, --thinking)")
     ap.add_argument("--model", type=model_alias, choices=list(dict.fromkeys([*MODELS, *(m for f in PREVIEW_FAMILIES.values()
                                                                        for m in f["models"]), *(m for f in HY4_FAMILIES.values() for m in f["models"]),
@@ -17245,6 +17484,7 @@ def main() -> int:
                                                                        *(m for f in MINICPM5_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in NANBEIGE_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in BIENENELFE_FAMILIES.values() for m in f["models"]),
+                                                                       *(m for f in CASCADE3_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in NEMOCHONK_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in QWEN4_FAMILIES.values() for m in f["models"])])))
     ap.add_argument("--context", type=int)
@@ -17489,7 +17729,7 @@ def main() -> int:
         say("  " + retired.NOT_OFFERED)
         return 2
     if a.model and a.model not in MODELS and a.family not in PREVIEW_FAMILIES and a.family not in HY4_FAMILIES and a.family not in INKLING_FAMILIES and a.family not in LING32_FAMILIES and a.family not in MINICPM5_FAMILIES and a.family not in NANBEIGE_FAMILIES and a.family not in BIENENELFE_FAMILIES and a.family not in NEMOCHONK_FAMILIES and a.family not in QWEN4_FAMILIES:
-        ap.error(f"--model {a.model} is a size of " + ", ".join(f"--family {f}" for f, d in {**PREVIEW_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES}.items()
+        ap.error(f"--model {a.model} is a size of " + ", ".join(f"--family {f}" for f, d in {**PREVIEW_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **CASCADE3_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES}.items()
                                                               if a.model in sizes_of_family(d)))
     if a.set_source:                                   # the Download source setting: kept beside settings.json (source_home(), tools/download_source.py); nothing is downloaded
         path = download_source.save(source_home(), a.set_source)
@@ -17572,7 +17812,7 @@ def main() -> int:
         else:
             a.gpu = order[0]
     _fams = {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES,
-             **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES}
+             **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **CASCADE3_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES}
     say("Strata - " + (_fams[a.family]["title"] if a.family in _fams else "Qwen3.8-Flash-Next")
         + " on a normal PC (a GPU + system RAM + CPU)")
     have = installed_configs()
@@ -17653,9 +17893,9 @@ def main() -> int:
         targets = calibration_targets(have, a.model, a.family)
         if not targets:                                # #2036: --model names a model that is not installed
             names = ", ".join(sorted({choices_from_config(c)["model"] or c.stem for c in have}))
-            own_fams = set(OWN_PATH_FAMILIES) | set(HY4_FAMILIES) | set(INKLING_FAMILIES) | set(LING32_FAMILIES) | set(MINICPM5_FAMILIES) | set(NANBEIGE_FAMILIES) | set(BIENENELFE_FAMILIES)
+            own_fams = set(OWN_PATH_FAMILIES) | set(HY4_FAMILIES) | set(INKLING_FAMILIES) | set(LING32_FAMILIES) | set(MINICPM5_FAMILIES) | set(NANBEIGE_FAMILIES) | set(BIENENELFE_FAMILIES) | set(CASCADE3_FAMILIES)
             installed_own = sorted({choices_from_config(c)["family"] for c in have} & own_fams)
-            own_models = {m for f in own_fams for m in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES}[f].get("models", {})}
+            own_models = {m for f in own_fams for m in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **CASCADE3_FAMILIES}[f].get("models", {})}
             asked_own = a.family in own_fams or str(a.model or "").upper() in own_models
             if installed_own and (asked_own or not (a.model or a.family)):   # fork (mini_strata): qwen36/Inkling ARE installed — calibration just does not apply to their engine path
                 fail(f"--calibrate: {' or '.join(installed_own)} runs on its own engine path: --calibrate tunes the Flash-Next engine settings and has nothing to measure here",
@@ -17945,14 +18185,14 @@ def main() -> int:
     # The Flash-Next families (qwen, swift, coder, unsloth, gyro, nvfp4), Ornith, Hy4-Flash and Ling-3.2 are off the
     # menu; --family still installs any of them.  Qwen4 is runnable now: our own Qwen4-MINI IQ2_XXS build (4 GB cards, 2026-12-09) installs from Hugging Face with its Loop adapter.
     fams = []
-    rest = [f for f in OWN_PATH_FAMILIES if f == "qwen36"] + [*MINICPM5_FAMILIES, *NANBEIGE_FAMILIES, *BIENENELFE_FAMILIES, *QWEN4_FAMILIES] + [f for f in INKLING_FAMILIES if inkling_offered(a)]   # fork: qwen36 only, no ornith; inkling back on the menu (2026-12-16); NemoChonk stays --family-only (it is an upstream family, not one of ours)
+    rest = [f for f in OWN_PATH_FAMILIES if f == "qwen36"] + [*MINICPM5_FAMILIES, *NANBEIGE_FAMILIES, *BIENENELFE_FAMILIES, *CASCADE3_FAMILIES, *QWEN4_FAMILIES] + [f for f in INKLING_FAMILIES if inkling_offered(a)]   # fork: qwen36 only, no ornith; inkling back on the menu (2026-12-16); NemoChonk stays --family-only (it is an upstream family, not one of ours)
     if a.family:
         family = a.family
     else:
         cyan, reset = menu_colour("36")
         rec_fam = "qwen36" if "qwen36" in rest else rest[0]      # fork: the own-path 2-bit model is the recommendation
         for i, f in enumerate(rest, 1):
-            d = {**OWN_PATH_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **QWEN4_FAMILIES, **INKLING_FAMILIES}[f]
+            d = {**OWN_PATH_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **CASCADE3_FAMILIES, **QWEN4_FAMILIES, **INKLING_FAMILIES}[f]
             note = ""                                          # fork (09.12.2026): Qwen4 is runnable (our Qwen4-MINI build): the old "[not implemented yet]" note is gone
             say(f"  {i}) {cyan}{d['title']:20s}{reset} {d['by']} - {d['about']}{note}"
                 + ("   (recommended for this PC)" if f == rec_fam else ""))
@@ -17972,6 +18212,8 @@ def main() -> int:
         return install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in BIENENELFE_FAMILIES:                  # Bienenelfe-Mini: llama.cpp engine of a PINNED commit (no release carries it), its own steps 2-7
         return install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
+    if family in CASCADE3_FAMILIES:
+        return install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in NEMOCHONK_FAMILIES:                   # NemoChonk-Nano-95B-A7B: its own engine program (strata-nemochonk), Ultra or Compact, the memory tier by the PC, its own steps 2-7
         return install_nemochonk(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in QWEN4_FAMILIES:                       # Qwen4-35B-A3B: the engine of the shape q4_lite (strata-q4-lite), the build by the PC, its own steps 2-7

@@ -6130,7 +6130,7 @@ class Service:
             ids = self.prompts.encode(prompt, plain, store)
         else:
             ids = self.tok.encode(prompt, parse_special=True, plain=plain) if plain else self.tok.encode(prompt, parse_special=True)
-        if (getattr(self.tok, "pre", None) == "minicpm5" or getattr(self.tok, "spm", False)) and getattr(self.tok, "add_bos_token", False):
+        if (getattr(self.tok, "pre", None) in ("minicpm5", "tekken") or getattr(self.tok, "spm", False)) and getattr(self.tok, "add_bos_token", False):
             bos = self.tok.special_ids.get("bos")
             if bos is not None and (not ids or ids[0] != bos):
                 ids = [bos] + ids
@@ -9834,7 +9834,7 @@ def start_split(cfg: dict, spec: dict, exe: str, effort_end: list[str], lazy: bo
 
 
 def arch_from_tokenizer(arch, pre):
-    return arch or ("hy4-flash" if pre == "hy_v4" else "minicpm5_moe" if pre == "minicpm5" else None)
+    return arch or ("hy4-flash" if pre == "hy_v4" else "minicpm5_moe" if pre == "minicpm5" else "nemotron_h_moe" if pre == "tekken" else None)
 
 
 #: AMD (HIP): the rule works there (the HIP reader starts on the first picture, +5.4 s on an R9700, and stops when idle) but is OFF by default: with no shrinking
@@ -10354,6 +10354,12 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                 tok.add_bos_token = bool(tcfg.get("add_bos_token", False))
                 if not (tpath / "chat_template.jinja").is_file():
                     ap.error("MiniCPM5 requires its original GGUF chat template")
+            if tok.pre == "tekken":
+                # llama.cpp forces add_bos for tekken (src/llama-vocab.cpp L2687): the pack says whether
+                # the GGUF asked for it, and the serve prepends it like for MiniCPM5/SPM.
+                tok.add_bos_token = bool(tcfg.get("add_bos_token", True))
+                if not (tpath / "chat_template.jinja").is_file():
+                    ap.error("Cascade-3 (tekken) requires its original GGUF chat template")
         except ST.UnknownPreTokenizer as e:             # a model with its own splitting rule: stop here, never split with another's
             ap.error(f"the model's tokenizer ({tpath}): {e}")
     if a.engine == "strata" and not cfg.get("arch") and arch_from_tokenizer(None, tcfg.get("pre")):

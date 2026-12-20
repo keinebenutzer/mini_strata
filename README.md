@@ -3,7 +3,7 @@
 > Decode (q4_0 mit MTP2) auf einer RTX A2000 Laptop 4 GB. Alles dazu: [MINI.md](MINI.md) ·
 > Ablauf: [LESEN.md](LESEN.md).
 > Basis ist Upstream [Niko1221/Strata](https://github.com/Niko1221/Strata) v0.2.35
-> (Engine 0.1.85, MIT). Das Setup-Menü trägt sechs Familien: 2-Bit-Expertenunterstützung
+> (Engine 0.1.85, MIT). Das Setup-Menü trägt sieben Familien: 2-Bit-Expertenunterstützung
 > für den q36-Pfad (Qwen3.6-35B-A3B), MiniCPM5 als native Engine-Quellinstallation
 > neben der llama.cpp-Engine ([docs/MINICPM5_NATIVE.md](docs/MINICPM5_NATIVE.md)),
 > **Nanbeige4.3-3B** (3B-looped-Modell auf der llama.cpp-Engine, optionaler DFlash2-Drafter,
@@ -14,7 +14,7 @@
 > **FREI-Q4_K_M** — unsere unzensierte Variante,
 > [HF](https://huggingface.co/keinebenutzer/Bienenelfe-Mini-FREI) — und **Abliterated-Q4_K_M** —
 > freigeschalte Community-Variante (onemunanoyo, Apache 2.0),
-> [HF](https://huggingface.co/onemunanoyo/Bienenelfe-Mini-Abliterated-GGUF), ab 4 GB VRAM) und **Qwen4-MINI** — unser eigenes Quant von Qwen4-35B-A3B (Experten IQ2_XXS,
+> [HF](https://huggingface.co/onemunanoyo/Bienenelfe-Mini-Abliterated-GGUF), ab 4 GB VRAM), **Cascade-3-30B-A3B** (`cascade3`, NVIDIA Nemotron-Labs-Cascade-3 auf der llama.cpp-Engine — die 128 Experten pro Layer streamen aus dem Arbeitsspeicher, pinned sind netprojects' LayerFit-2-Bit-Bauten mit GPTQ-Rundung, Q2_0_M/Q2_0, ab 4 GB VRAM) und **Qwen4-MINI** — unser eigenes Quant von Qwen4-35B-A3B (Experten IQ2_XXS,
 > 2,75 bpw), Standard-Auswahl im Qwen4-Setup, gemessen bis 115 Token/s auf 4-GB-Laptop-GPU
 > ([README-Modelle](#models), [HF](https://huggingface.co/keinebenutzer/Qwen4-35B-A3B-MINI-IQ2_XXS)) —
 > dazu **Inkling-2-Mini** mit unserem Eigenquant **Inkling-MINI IQ2_XXS** (9,9 GB,

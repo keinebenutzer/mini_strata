@@ -25,12 +25,15 @@ Das ist alles. Die Routine führt direkt zu unserem Modell
 
 Ohne `--yes` führt der interaktive Assistent durch dieselben Schritte
 (Größe, Kontext, Bilder werden gefragt, Empfehlungen vorselektiert).
-Das Menü trägt sechs Familien: **Qwen3.6-35B-A3B** (`qwen36`, vorausgewählt),
+Das Menü trägt sieben Familien: **Qwen3.6-35B-A3B** (`qwen36`, vorausgewählt),
 **MiniCPM5-15B-A2.5B** (`minicpm5`), **Nanbeige4.3-3B** (`nanbeige`),
 **Bienenelfe-Mini** (`bienenelfe`, mit `FREI-Q4_K_M` als eigener und `Abliterated-Q4_K_M` als
 freigeschalteter Community-Größe (Apache 2.0); die llama.cpp-Lane steht auf
 einem festen Basis-Ref pro Auslieferung — Tagesfrische per `STRATA_LLAMA_LIVE=master`; Modell-Tabelle und
 Selbstheilungs-Check: `docs/LLAMA_LANE.md`),
+**Cascade-3-30B-A3B** (`cascade3`, NVIDIA Nemotron-Labs-Cascade-3 auf der llama.cpp-Engine;
+die 128 Experten pro Layer streamen aus dem RAM — pinned sind netprojects' LayerFit-Bauten
+Q2_0_M/Q2_0),
 **Qwen4-MINI** (`qwen4-35b-a3b`, unser
 Eigenquant) und **Inkling-2-Mini** (`inkling-2-mini`, unser Eigenquant
 `Inkling-MINI` ist auf Karten unter 11 GiB die Empfehlung).

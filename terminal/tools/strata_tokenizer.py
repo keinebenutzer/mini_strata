@@ -100,7 +100,7 @@ O200K_PATTERN = (
 )
 O200K_PRES = ("o200k", "o200k_base", "gpt-4o", "inkling", "inkling2")
 # Qwen4 (`tokenizer.ggml.pre = "qwen4"`) uses the qwen35 splitting rule with ignore_merges=true (llama.cpp src/llama-vocab.cpp).
-IGNORE_MERGES_PRES = O200K_PRES + ("qwen4", "minicpm5")
+IGNORE_MERGES_PRES = O200K_PRES + ("qwen4", "minicpm5", "tekken")   # tekken: llama.cpp sets ignore_merges for LLAMA_VOCAB_PRE_TYPE_TEKKEN (TEKKEN_PRES below)
 
 # SentencePiece (SPM): GGUF `tokenizer.ggml.model = "llama"` maps to LLAMA_VOCAB_TYPE_SPM
 # (llama.cpp src/llama-vocab.cpp L2311).  Nanbeige4.3-3B's GGUF is this shape: NO merges, ▁-prefixed
@@ -153,6 +153,26 @@ NEMOCHONK_PATTERN = (
 )
 NEMOCHONK_PRES = ("nemochonk",)       # only the name Strata's own tokenizer directory writes: a GGUF's `tekken-*` pre names are NOT claimed (their digit rule has not been checked against this one)
 
+# Nemotron-Labs-Cascade-3's pre-tokenizer: GGUF `tokenizer.ggml.pre = "tekken"` maps to
+# LLAMA_VOCAB_PRE_TYPE_TEKKEN (llama.cpp src/llama-vocab.cpp at LLAMA_PIN 2af3213395db, L450/L2682):
+# clean_spaces off, ignore_merges on, add_bos on.  The split is the o200k shape WITHOUT contraction
+# arms, with a `[\r\n/]*` tail on the punctuation arm, and the digit alternative as its OWN entry:
+# llama.cpp runs a custom digit handler over the matched spans (unicode.cpp
+# unicode_regex_split_custom_digit, "shared by ... tekken ...") which cuts EVERY digit run into
+# SINGLE codepoints.  Transcribed as a two-pattern sequence: `\p{N}` first (each digit its own piece),
+# then the main pattern with the digit arm removed (the pin's first regex_expr verbatim, RE2 syntax
+# kept as the `regex` module reads it).  Byte-level BPE, ignore_merges True.
+TEKKEN_PATTERN = (
+    r"[^\r\n\p{L}\p{N}]?((?=[\p{L}\p{M}])([^a-z]))*((?=[\p{L}\p{M}])([^A-Z]))+"
+    r"|[^\r\n\p{L}\p{N}]?(?=[\p{L}\p{M}])([^a-z])+((?=[\p{L}\p{M}])([^A-Z]))*"
+    r"| ?[^\s\p{L}\p{N}]+[\r\n/]*"
+    r"|\s*[\r\n]+"
+    r"|\s+(?!\S)"
+    r"|\s+"
+)
+TEKKEN_PATTERNS = (r"\p{N}", TEKKEN_PATTERN)
+TEKKEN_PRES = ("tekken",)
+
 
 def _sequence_findall(patterns, text: str) -> list[str]:
     """llama.cpp's unicode_regex_split: the pieces of `text` after each pattern in turn splits every piece into its
@@ -201,6 +221,8 @@ def pre_tokenizer_kind(pre) -> str | None:
         return "ling32"
     if p in NEMOCHONK_PRES:
         return "nemochonk"
+    if p in TEKKEN_PRES:
+        return "tekken"
     if p.startswith("deepseek") or p in DEEPSEEK3_PRES:
         return "deepseek3"
     if p in O200K_PRES:
@@ -294,6 +316,9 @@ class Tokenizer:
         elif pre_tokenizer_kind(pre) == "nemochonk":
             self._re = regex.compile(NEMOCHONK_PATTERN)
             self._split = self._re.findall
+        elif pre_tokenizer_kind(pre) == "tekken":
+            seq = [regex.compile(x) for x in TEKKEN_PATTERNS]
+            self._split = lambda text: _sequence_findall(seq, text)
         elif pre_tokenizer_kind(pre) == "inkling2":
             self._re = regex.compile(O200K_PATTERN)
             self._split = self._re.findall
@@ -814,6 +839,7 @@ def extract(gguf_path, out_dir) -> dict:
     is_spm = getattr(tk, "spm", False)
     is_o200k = pre_tokenizer_kind(tk.pre) == "o200k"
     is_mcp5 = tk.pre == "minicpm5"
+    is_tekken = pre_tokenizer_kind(tk.pre) == "tekken"
     cfg = {
         "model": "llama-spm" if is_spm else "gpt2",
         "type": "spm" if is_spm else "bpe",
@@ -853,6 +879,13 @@ def extract(gguf_path, out_dir) -> dict:
         cfg.update(add_bos_token=bool(md.get("tokenizer.ggml.add_bos_token", False)),
                    pre_pattern=None, pre_patterns=list(MINICPM5_PATTERNS),
                    pre_pattern_source="llama.cpp LLAMA_VOCAB_PRE_TYPE_MINICPM5")
+        (out / "tokenizer.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
+    if is_tekken:
+        if not tpl:
+            raise ValueError("Cascade-3 (tekken) GGUF is missing its original chat template")
+        cfg.update(add_bos_token=bool(GGUFFile(pathlib.Path(gguf_path)).metadata.get("tokenizer.ggml.add_bos_token", True)),
+                   pre_pattern=None, pre_patterns=list(TEKKEN_PATTERNS),
+                   pre_pattern_source="llama.cpp LLAMA_VOCAB_PRE_TYPE_TEKKEN (src/llama-vocab.cpp L450/L2682)")
         (out / "tokenizer.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
     if tpl:
         (out / "chat_template.jinja").write_text(tpl, encoding="utf-8", newline="\n")

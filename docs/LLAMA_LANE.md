@@ -1,7 +1,7 @@
 # Die llama.cpp-Lane: Modell-Tabelle, Selbstheilung, fester Basis-Ref
 
-Die Familien **MiniCPM5**, **Nanbeige4.3-3B** und **Bienenelfe-Mini** laufen auf einer
-llama.cpp-Engine (ein Component-Pack auf dem Shape `minicpm5`). Diese Doku beschreibt,
+Die Familien **MiniCPM5**, **Nanbeige4.3-3B**, **Bienenelfe-Mini** und **Cascade-3-30B-A3B**
+laufen auf einer llama.cpp-Engine (ein Component-Pack auf dem Shape `minicpm5`). Diese Doku beschreibt,
 wie diese Engine gebaut wird und wie ein neues Modell dazukommt — ohne Code-Änderung.
 
 Entwurfsdok (18.12.2026): `docs/superpowers/specs` des llama-builder-Projekts; die
@@ -32,6 +32,7 @@ Projekt `llama-builder`.
 bienenelfe = a9760f8203f648e68aa1abcbcad3529857278070
 minicpm5   = e18d1b21505423004e48b85403e3c699407e97c1
 nanbeige   = b77d646751d01c0962bc203b6809e9d94f7d50b7
+cascade3   = 994118a1831fdede28ee2d228e0570db9b728c45   # nemotron_h_moe, nativ seit 2026-05-04
 ```
 
 - Format `name = <commit oder PR-Nummer>`; Name nur `[a-z0-9_-]`.
