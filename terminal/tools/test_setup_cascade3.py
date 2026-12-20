@@ -1,7 +1,7 @@
 """Cascade-3-30B-A3B setup contract: family table, pinned netprojects LayerFit files, the HF revision pin,
 the folder helpers, the KV math of the 6 attention layers, the context ladder and the dense-side VRAM gate.
 The 4 GB numbers are the plan of 20.12.2026 (dense ~1 GiB + 32k KV q4_0 + buffers on an RTX A2000 4 GB);
-the first measured klapp run may recalibrate CASCADE3_BUFFER_BYTES - update the test together with it."""
+the first measured 4 GB run may recalibrate CASCADE3_BUFFER_BYTES - update the test together with it."""
 from __future__ import annotations
 
 import sys

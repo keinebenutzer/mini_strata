@@ -15,7 +15,8 @@ einem festen Basis-Ref pro Auslieferung — Tagesfrische per `STRATA_LLAMA_LIVE=
 Selbstheilungs-Check: [docs/LLAMA_LANE.md](docs/LLAMA_LANE.md)),
 **Cascade-3-30B-A3B** (`cascade3`, NVIDIA Nemotron-Labs-Cascade-3-30B-A3B auf der
 llama.cpp-Engine; die Experten streamen aus dem RAM, pinned sind netprojects'
-LayerFit-Bauten Q2_0_M/Q2_0 — GPTQ-Rundung, kein Eigenbau-Quant),
+LayerFit-Bauten Q2_0_M/Q2_0 — GPTQ-Rundung, kein Eigenbau-Quant; auf der 4-GB-Karte
+gemessen: 34,5 Token/s Decode, 76–114 Token/s Prefill, 1,9 GiB VRAM bei 32k Kontext),
 **Qwen4-MINI** (`qwen4-35b-a3b`, unser eigenes
 IQ2_XXS-Quant, Standard-Auswahl im Qwen4-Menü) und **Inkling-2-Mini**
 (`inkling-2-mini`, mit unserem Eigenquant `Inkling-MINI` als Small-Card-Empfehlung
