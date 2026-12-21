@@ -792,7 +792,10 @@ def layer_split_value(cfg: dict) -> str:
 
 def layer_split_of(cfg: dict) -> bool:
     """Several GPUs in the config are a layer split, unless the args put the later card(s) to another use: with
-    --peer-device the second card is an expert-cache tier, and the engine refuses that beside --layer-split (#665)."""
+    --peer-device the second card is an expert-cache tier, and the engine refuses that beside --layer-split (#665).
+    NemoChonk (ncx) never uses --layer-split (#10329)."""
+    if str(cfg.get("arch") or "").lower() == "nemochonk":
+        return False
     return len(gpu_list(cfg)) > 1 and "--peer-device" not in cfg["args"]
 
 
@@ -854,6 +857,14 @@ def parallel_args(cfg: dict, args: list[str], *, components=None, ram_gb: float 
         if isinstance(n, int) and not isinstance(n, bool) and n >= 1:
             args[args.index("--batch") + 1] = str(min(n, SPLIT_MAX_LANES))
         return []
+    if cfg.get("arch") in ("inkling2_loop", "inkling2", "inkling2_loop_text"):
+        # Inkling-2-Mini supports native 1..64 continuous batching (`--parallel 1|4|8|32|64`)!
+        if "--parallel" in args or "--batch" in args or "--slots" in args:
+            return []
+        n = cfg.get("parallel")
+        if isinstance(n, bool) or not isinstance(n, int) or n <= 1:
+            return []
+        return ["--parallel", str(min(n, 64))]
     if "--batch" in args or "--slots" in args:
         return []
     n = cfg.get("parallel")
@@ -1144,9 +1155,9 @@ def pick_hip_devices(devices: list[dict]) -> tuple[list[int] | None, str | None]
 
 
 def parallel_slots(cfg: dict) -> int:
-    """How many batch slots the config asks for (0 = none): the args' own --batch/--slots, else "parallel"."""
+    """How many batch slots the config asks for (0 = none): the args' own --batch/--slots/--parallel, else "parallel"."""
     args = list(cfg.get("args") or [])
-    for k in ("--batch", "--slots"):
+    for k in ("--batch", "--slots", "--parallel"):
         if k in args:
             try:
                 return int(args[args.index(k) + 1])
