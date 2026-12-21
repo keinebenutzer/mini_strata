@@ -90,7 +90,8 @@ class Hy4Serve(unittest.TestCase):
             s.bind(("127.0.0.1", 0))
             cls.port = s.getsockname()[1]
         cfg = {"exe": str(exe), "arch": "hy4flash", "model_name": "hy4-flash-sq-64", "tokenizer": str(tokdir), "cwd": str(d), "log": str(d / "engine.log"), "port": cls.port,
-               "args": ["--native", str(model), "--engram", str(d / "e.strata"), "--vision", str(d / "v.strata"), "--max-context", "8192", "--script", str(cls.script), "--record", str(cls.record)]}
+               "args": ["--native", str(model), "--engram", str(d / "e.strata"), "--vision", str(d / "v.strata"), "--max-context", "8192", "--script", str(cls.script), "--record", str(cls.record)],
+               "warmup": False}      # fork: the serve warm-up would shift the scripted replay
         cls.cfg_path = d / "strata-hy4-flash-sq-64.json"
         cls.cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
         cls.proc = None

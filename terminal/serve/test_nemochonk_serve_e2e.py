@@ -126,7 +126,7 @@ class Harness:
         model_file.write_bytes(b"STRATA\x00\x01")
         cfg = {"exe": str(self.exe), "arch": "nemochonk", "tokenizer": str(self.tok_dir), "model_name": "nemochonk-ultra",
                "args": ["--model", str(model_file), "--ctx", "32768", "--script", str(script_path), "--record", str(self.record_path), *(extra_args or [])],
-               "host": "127.0.0.1", "port": self.port, "open_browser": False}
+               "host": "127.0.0.1", "port": self.port, "open_browser": False, "warmup": False}   # fork: the serve warm-up would shift the scripted replay
         cfg.update(cfg_extra or {})
         self.cfg_path = tmp / "run.json"
         self.cfg_path.write_text(json.dumps(cfg), encoding="utf-8")

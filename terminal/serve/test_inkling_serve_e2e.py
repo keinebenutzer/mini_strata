@@ -192,6 +192,7 @@ class _MockServerHarness:
             "host": "127.0.0.1",
             "port": self.port,
             "open_browser": False,
+            "warmup": False,      # fork: the serve warm-up would consume a scripted reply and shift the replay
         }), encoding="utf-8")
         self.proc: subprocess.Popen | None = None
 

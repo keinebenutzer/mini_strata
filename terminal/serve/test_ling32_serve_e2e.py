@@ -130,7 +130,7 @@ class Harness:
         model_file.write_bytes(b"STRATA\x00\x01")
         cfg = {"exe": str(self.exe), "arch": "ling32", "tokenizer": str(self.tok_dir), "model_name": "ling-3.2-air-sq-96",
                "args": ["--model", str(model_file), "--ctx", "32768", "--tier", tier, "--script", str(script_path), "--record", str(self.record_path), *(extra_args or [])],
-               "host": "127.0.0.1", "port": self.port, "open_browser": False}
+               "host": "127.0.0.1", "port": self.port, "open_browser": False, "warmup": False}   # fork: the serve warm-up would shift the scripted replay
         if thinking:
             cfg["thinking"] = thinking
         cfg.update(cfg_extra or {})

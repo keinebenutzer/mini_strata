@@ -80,7 +80,9 @@ class TestInklingFitAndHardwareSelection(unittest.TestCase):
 
     def test_8gb_gpu_16gb_mac_and_amd_igpus_select_sq10(self):
         rec_8 = inkling_fit.recommend(vram_gib=8, ram_gib=32)
-        self.assertEqual(rec_8["build"], "SQ-10")
+        # fork (owner decision 2026-12-16): on a discrete card under 11 GiB the mini fork recommends
+        # its own Inkling-MINI quant (the IQ2_XXS that runs 4-8 GB cards); upstream would say SQ-10.
+        self.assertEqual(rec_8["build"], "Inkling-MINI")
         self.assertTrue(rec_8["fits"])
 
         # at 32K: the default context is 128K since 0.2.25, which a 16 GB Mac does not hold; it steps down (test_inkling_default_context.py), this test is about the build
@@ -183,7 +185,8 @@ class TestInklingFitAndHardwareSelection(unittest.TestCase):
             "UD-Q8_K_XL", "UD-Q4_K_XL", "UD-Q4_K_M", "UD-IQ4_XS", "UD-Q3_K_XL",
             "UD-IQ3_XXS", "UD-Q2_K_XL", "UD-IQ2_XXS", "UD-IQ1_M", "UD-IQ1_S",
         )
-        self.assertEqual(set(inkling_fit.GGUF_ORDER), {"GSQ-RCO-IQ3_S", *unsloth_quants})
+        # fork: GGUF_ORDER also carries our own Inkling-MINI quant (the small-card IQ2_XXS)
+        self.assertEqual(set(inkling_fit.GGUF_ORDER), {"GSQ-RCO-IQ3_S", "Inkling-MINI", *unsloth_quants})
         self.assertEqual(tuple(inkling_fit.GGUF_ORDER[:2]), ("GSQ-RCO-IQ3_S", "UD-Q4_K_XL"))
         all_builds = (*inkling_fit.STRATA_ORDER, *inkling_fit.GGUF_ORDER)
 
@@ -247,9 +250,13 @@ class TestInklingFitAndHardwareSelection(unittest.TestCase):
         t = harness.Target("http://127.0.0.1:8080", "strata-local", "inkling-2-mini-sq-20", 32768)
         oc_ink = json.loads(harness.opencode_file(t))
         self.assertFalse(oc_ink["providers"]["strata"]["models"]["inkling-2-mini-sq-20"]["capabilities"]["reasoning"]["supported"])
-        self.assertIn("reasoning: false", harness.omp_models(t))
-        self.assertIn("defaultThinkingLevel: off", harness.omp_config(t))
-        self.assertIn('"defaultThinkingLevel": "off"', harness.pi_settings(t))
+        # fork: the omp (opencode-models) wiring advertises reasoning for our inkling (its serve returns
+        # reasoning_content; owner's clients read thinking there), upstream's YAML said false.
+        self.assertIn("reasoning: true", harness.omp_models(t))
+        # fork: our inkling thinks — the omp config opens it at medium (upstream's off wiring was for the
+        # non-thinking plain build).
+        self.assertIn("defaultThinkingLevel: medium", harness.omp_config(t))
+        self.assertIn('"defaultThinkingLevel": "medium"', harness.pi_settings(t))
         self.assertEqual(inkling_fit.build_of_model_name("inkling-2-mini-sq-20"), "SQ-20")
         self.assertEqual(inkling_fit.build_of_model_name("inkling-2-mini-sq-15"), "SQ-15")
         self.assertEqual(inkling_fit.build_of_model_name("inkling-2-mini-sq-10"), "SQ-10")

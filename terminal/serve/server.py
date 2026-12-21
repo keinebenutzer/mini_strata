@@ -10806,6 +10806,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     httpd = serve(svc, host=a.host, port=a.port)
     bound_port = httpd.server_address[1]               # --port 0: report the port the OS actually assigned
     # Warm-up: the first request after a start pays load and warmup costs that read like broken hardware; pay them now
+    # (opt out with "warmup": false in the run config — the serve e2e tests drive a scripted mock whose replay
+    #  position is exact, and a warm-up request would shift it)
     def _warmup():
         import json as _json
         import urllib.request as _ur
@@ -10820,7 +10822,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             print("[strata] warm-up: the engine has made its first tokens", flush=True)
         except Exception as exc:
             print(f"[strata] warm-up skipped ({exc})", flush=True)
-    threading.Thread(target=_warmup, daemon=True, name="strata-warmup").start()
+    if cfg.get("warmup", True) and not cfg.get("lazy_load"):   # lazy_load means: nothing loads before the first real request - a warm-up would contradict it
+        threading.Thread(target=_warmup, daemon=True, name="strata-warmup").start()
     svc.start_idle_unload()
     svc.start_vision_idle()
     here = "[::1]" if a.host == "::" else "127.0.0.1" if a.host in ("0.0.0.0", "") else f"[{a.host}]" if ":" in a.host else a.host
