@@ -40,7 +40,10 @@
 Diese Variablen setzt man **vor dem Start** des Modells (gleiche Shell oder im Startskript).
 Sie sind abgestuft: erst `LOW_VRAM`, dann `ATT_SCORE_MIB` enger, dann `SPLIT_PREFILL_ATT` —
 jede Stufe spart mehr, kostet aber Prompt-Durchsatz. Die Zeile `V3 ... MiB` im Startprotokoll
-zeigt, was jede Stufe gebracht hat.
+zeigt, was jede Stufe gebracht hat.  Das Setup schreibt die Stufen für die 2-Bit-Größe auf Karten
+bis 6,5 GB inzwischen selbst in die Start-Config (`"env"`): `LOW_VRAM` immer, `SPLIT_PREFILL_ATT`
+ab 64K — deshalb startet dort auch `--max-context 65536` neben dem DFlash2-Drafter.  Eigene
+`env`-Einträge in der Config bleiben bei einem erneuten Setup erhalten.
 
 | Variable | Wert | Wirkung |
 |---|---|---|

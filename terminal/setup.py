@@ -10717,6 +10717,22 @@ def own_path_contexts(fam: dict | None = None) -> list:
     return [c for c in ((fam or {}).get("contexts") or CONTEXTS) if c <= cap]
 
 
+def q36_small_card_env(model: str | None, vram_gb: float, ctx: int) -> dict:
+    """The fork's q36 VRAM ladder (README "VRAM sparen über Umgebungsvariablen"), written into the run config's
+    "env" so serve hands it to the engine (server.py: the config's "env" reaches the engine process).  The 4 GB
+    card needed it: beside the DFlash2 drafter's 352 MiB, 64K left ~50 MiB free and place_experts refused
+    ("not enough VRAM left for the hybrid experts' buffers and slots", live on a 4 GB A2000 17./21.12.) while the ladder
+    that frees those buffers was documented but never applied.  Graduated as the README says: LOW_VRAM first
+    (the GEMM attention path stays), SPLIT_PREFILL_ATT only from 64K up - the biggest stage, it costs prompt
+    throughput, and below 64K the plain plan already fits."""
+    if str(model or "") != "UD-IQ2_XXS" or not (0 < float(vram_gb) <= 6.5):
+        return {}
+    env = {"STRATA_Q36_LOW_VRAM": "1"}
+    if int(ctx) >= 65536:
+        env["STRATA_Q36_SPLIT_PREFILL_ATT"] = "1"
+    return env
+
+
 def own_path_context(fam: dict, vram_gb: float, model: str | None = None) -> int:
     """The recommended context for an own-path family: 128K (owner, 2026-11-01), or on a card where 128K does not fit the largest
     size that does (#5715, strata_control/own_path_fit.py; the smallest when none fits).  A recommendation only: any size can be chosen.
@@ -10903,7 +10919,7 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         a.kv = "q4_0"      # the proved DFlash2 line on the A2000 (03.12 banner): --kv fp4 (q4_0, rotated). turbo3 rides q36 only since
                            # the 0220 kernel and was only ever proved with MTP (24./25.11) - turbo3+DF2 has never ran end to end, and the
                            # first live attempt (04.12) answered garbage. fp32 wants 2.93 GiB at 64K and dies on 4 GB.
-    rec_ctx = 32768 if small_q36 and 32768 in own_path_contexts(fam) else own_path_context(fam, gpu.get("vram_gb", 0.0), model)   # 32K is the strict-proved 4 GB step (turbo3@32768 ran on the A2000 24.11.); 64K ran on 0.1.72 but 0.1.73 declined it beside the drafter (live 04.12) - it stays selectable
+    rec_ctx = 65536 if small_q36 and 65536 in own_path_contexts(fam) else own_path_context(fam, gpu.get("vram_gb", 0.0), model)   # owner 21.12.: below 64K makes no sense on this path.  0.1.73 declined 64K beside the drafter (live 04.12) - the config's env ladder (q36_small_card_env) now frees the GEMM attention buffers for it: 4 GB A2000 arithmetic 50 MiB free + ~390 MiB avoided >= 8 MiB need + 96 MiB headroom, and a turbo3@64K+DFlash2 start runs live on that card
     if a.context:
         ctx = a.context
     else:
@@ -11096,6 +11112,7 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     if model == "UD-IQ2_XXS" and vram_gb <= 6.5 and "--expert-vram" not in args:
         ev = 0.0 if drafter == "dflash2" else max(vram_gb - 3.7, 0.3)   # DFlash2 on 4 GB: the card's room belongs to the drafter (measured 03.12 on 4 GB: hybrid experts 0 of 256 in VRAM, 0.74 GiB free); the MTP recipe keeps its 0.3 slice
         args += ["--expert-vram", f"{ev:.1f}"]
+    q36_env = q36_small_card_env(model, vram_gb, ctx)   # fork: the README's q36 VRAM ladder IN the run config - serve passes cfg["env"] to the engine (server.py), so the documented savings are actually used instead of only printed in the README
     if kv:
         args += ["--kv", kv]
         ok(f"KV cache: --kv {kv}")
@@ -11112,6 +11129,10 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     cfg = {"exe": engine_exe(eng), "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
            "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"],
            "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port}
+    if q36_env:
+        cfg["env"] = q36_env
+        ok("q36 VRAM ladder in the config's env: " + ", ".join(f"{k}={v}" for k, v in sorted(q36_env.items())) +
+           " (the engine reads them; the start log shows what each stage freed)")
     if cuda_tk == 12:
         cfg["cuda"] = 12
     if hip:
