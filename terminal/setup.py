@@ -8201,7 +8201,7 @@ def write_config(path: Path, cfg: dict):
 SETUP_KEYS = frozenset({"exe", "args", "cwd", "tokenizer", "model_name", "log", "lib_dirs", "port", "backend", "env",
                         "gpu", "gpus_asked", "gpus_by", "layer_split", "host", "api_key", "draft_vocab", "vision", "args_written", "ui_budget_work_gib", "shape_title", "state_epoch"})
 SETUP_ENV = frozenset({"STRATA_HIPBLASLT_TUNING", "STRATA_ROCBLAS_TUNING", "STRATA_RESIDENT_PIN", "STRATA_NO_ARENA_THP", "STRATA_MMQ_KQ", "STRATA_HC_Q8",
-                       "STRATA_ROUTE_TAIL_SKIP"}) | frozenset(GFX1103_SWITCHES) | frozenset(GFX1150_SWITCHES) | frozenset(RETIRED_SWITCHES)   # the "env" entries setup writes (the gfx1103 switches are setup's too: a re-run refreshes them, they do not linger)
+                       "STRATA_ROUTE_TAIL_SKIP", "STRATA_Q36_LOW_VRAM", "STRATA_Q36_SPLIT_PREFILL_ATT"}) | frozenset(GFX1103_SWITCHES) | frozenset(GFX1150_SWITCHES) | frozenset(RETIRED_SWITCHES)   # the "env" entries setup writes (the gfx1103 switches are setup's too: a re-run refreshes them, they do not linger; the q36 ladder entries likewise - a re-run at a smaller context drops SPLIT_PREFILL_ATT again)
 # 0.1.44 added these three, written for Unsloth's files only (unsloth_default_env).  In any other model's config they are the
 # user's own (STRATA_ROUTE_TAIL_SKIP=0 to turn the tail skip off, STRATA_MMQ_KQ=1 ...): a setup run again keeps them there
 # (0.1.44 dropped them with the rest of SETUP_ENV).
@@ -11133,6 +11133,10 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         cfg["env"] = q36_env
         ok("q36 VRAM ladder in the config's env: " + ", ".join(f"{k}={v}" for k, v in sorted(q36_env.items())) +
            " (the engine reads them; the start log shows what each stage freed)")
+    if small_q36:                                   # fork: the thinking guard the llama-lane installers already write (nanbeige, cascade3): this is a reasoning model on a small card - without a cap the thinking floods the context, and a plain serve has none of the per-request budget guard our LAN routers inject.  serve applies both keys family-generically (#1641 the config's reasoning_effort is the level of requests naming none, #123 the config's reasoning_budget_tokens the default thinking budget)
+        cfg["reasoning_effort"] = "low"
+        cfg["reasoning_budget_tokens"] = 1024       # the cascade3/bienenelfe number: thinking stays ~1.6 % of the 64K window
+        ok("thinking: reasoning_effort low, reasoning_budget_tokens 1024 (a request that names its own keeps its own)")
     if cuda_tk == 12:
         cfg["cuda"] = 12
     if hip:

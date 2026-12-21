@@ -57,6 +57,12 @@ class WizardRecommendation(unittest.TestCase):
         self.assertIn('cfg["env"] = q36_env', src)
         self.assertIn('q36_env = q36_small_card_env(model, vram_gb, ctx)', src)
 
+    def test_small_card_config_carries_the_thinking_guard(self):
+        # the nanbeige/cascade3 installers write it since weeks - the q36 wizard must not be the one family left without it
+        src = (ROOT / "setup.py").read_text(encoding="utf-8")
+        self.assertIn('cfg["reasoning_effort"] = "low"', src)
+        self.assertIn('cfg["reasoning_budget_tokens"] = 1024', src)
+
 
 if __name__ == "__main__":
     unittest.main()
