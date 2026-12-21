@@ -1800,17 +1800,20 @@ void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream) {
             cudaMemsetAsync(st.v_q4, 0, rows * strata::kernels::kv_q4_bytes_per_head((int) s.head_dim), cs);
         }
     } else if (st.kv_turbo2) {
+        const size_t rows = (size_t) st.n_slots * s.n_head_kv * s.page_size;
         if (rows > 0) {
             cudaMemsetAsync(st.k_turbo, 0, rows * strata::kernels::kv_turbo_bytes_per_head((int) s.head_dim), cs);
             cudaMemsetAsync(st.v_turbo, 0, rows * strata::kernels::kv_turbo_bytes_per_head((int) s.head_dim), cs);
         }
     } else if (st.kv_k3v8) {
+        const size_t rows = (size_t) st.n_slots * s.n_head_kv * s.page_size;
         if (rows > 0) {
             cudaMemsetAsync(st.k_turbo3, 0, rows * strata::kernels::kv_turbo3_bytes_per_head((int) s.head_dim), cs);
             cudaMemsetAsync(st.v_q, 0, rows * s.head_dim, cs);
             cudaMemsetAsync(st.v_scale, 0, rows * (s.head_dim / strata::kernels::KV_Q8_GROUP) * 2, cs);
         }
     } else if (st.kv_turbo3) {
+        const size_t rows = (size_t) st.n_slots * s.n_head_kv * s.page_size;
         if (rows > 0) {
             cudaMemsetAsync(st.k_turbo3, 0, rows * strata::kernels::kv_turbo3_bytes_per_head((int) s.head_dim), cs);
             cudaMemsetAsync(st.v_turbo3, 0, rows * strata::kernels::kv_turbo3_bytes_per_head((int) s.head_dim), cs);

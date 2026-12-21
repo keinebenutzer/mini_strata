@@ -10005,6 +10005,7 @@ int main(int argc, char** argv) {
                 batch_direct_slot_saved_ss_bytes += strata::core::session_bytes(g, o.max_context, K, stages[i]->lb, stages[i]->le);
         } else if (pre_bds.decline_reason != nullptr) {
             std::fprintf(stderr, "strata generate: WARNING: STRATA_BATCH_DIRECT_SLOT is off: %s\n", pre_bds.decline_reason);
+        }
         const bool kqp_cuda_24gb_skv = strata::core::kqp_parallel_active() && !multi_gpu && o.serve && o.batch >= 8 &&
                                        kqp_dev0_vram_bytes > 0 && kqp_dev0_vram_bytes <= (26ULL << 30) &&
                                        (std::getenv("STRATA_SHARED_KV_POOL") == nullptr || std::getenv("STRATA_SHARED_KV_POOL")[0] == '\0') &&
@@ -17943,7 +17944,6 @@ int main(int argc, char** argv) {
                                                              hand_host[(size_t) st - 1], hand_host[(size_t) st], o.spec);
                     ok_s = true;
                 } else if (split_same) {
-                if (split_same) {
 #if defined(STRATA_MOE_PROVIDER) && STRATA_MOE_PROVIDER
                     ver_same.bind_providers(cuda_providers);
 #endif
