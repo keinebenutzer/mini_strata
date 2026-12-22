@@ -41,6 +41,10 @@ inline bool __builtin_add_overflow(uint64_t a, uint64_t b, uint64_t* r) {
 #include <stdexcept>
 
 #include "tensor_convert.hpp"
+// The shared LoRA fold (both engine doors). Relative path on purpose: split_convert_dump compiles this
+// file without engine/include on its include path; every other consumer resolves the same header as
+// "strata/artifact/lora_fold.hpp" via -I engine/include.
+#include "../../../include/strata/artifact/lora_fold.hpp"
 
 namespace fnx {
 
@@ -798,11 +802,11 @@ int Gguf::write_gguf(const std::string& path) const {
 // LoRA at load (declared in gguf.hpp). The adapter is itself a GGUF read by this class: its F32 tensors are
 // "<model tensor>.lora_a" (ne = {n_in, r}) and "<model tensor>.lora_b" (ne = {r, n_out}), the bytes row-major
 // along ne[0], so A reads as r rows of n_in and B as n_out rows of r. llama.cpp scales the delta by alpha / r.
+// This door keeps the file-format paragraph (the adapter file's own metadata) and the file-facing
+// bookkeeping: dequantizing each target as stored, the load-time conversion mirror, the owned byte
+// buffers. What an adapter may name, what a target may be and the fold arithmetic live in strata::lora
+// (artifact/lora_fold.hpp), shared with the normal engine's artifact reader.
 int Gguf::apply_lora(const Gguf& adapter, bool normal_engine) {
-    if (normal_engine && (!for_export_ || !has_key("general.architecture") ||
-        !adapter.has_key("general.architecture") ||
-        (this->s("general.architecture") != "qwen35moe" && this->s("general.architecture") != "qwen4exp")))
-        throw std::runtime_error("normal LoRA: expected qwen35moe or qwen4exp export with explicit adapter architecture");
     if (!adapter.has_key("general.type") || adapter.s("general.type") != "adapter" ||
         !adapter.has_key("adapter.type") || adapter.s("adapter.type") != "lora")
         throw std::runtime_error("apply_lora: the adapter file is not a llama.cpp lora adapter");
@@ -815,158 +819,74 @@ int Gguf::apply_lora(const Gguf& adapter, bool normal_engine) {
         if (!(type <= 6 || (type >= 10 && type <= 12)))
             throw std::runtime_error("apply_lora: alpha must be a numeric scalar, not a bool or array");
     }
-    const double alpha_raw = adapter.num("adapter.lora.alpha");
-    if (!std::isfinite(alpha_raw) || alpha_raw <= 0 || alpha_raw > std::numeric_limits<float>::max())
-        throw std::runtime_error("apply_lora: adapter.lora.alpha must be finite and positive");
-    const float alpha = (float) alpha_raw;
-    if (alpha == 0.f) throw std::runtime_error("apply_lora: alpha underflows F32");
-    if (has_key("general.architecture") && adapter.has_key("general.architecture") &&
-        s("general.architecture") != adapter.s("general.architecture"))
-        throw std::runtime_error("apply_lora: model/adapter architecture mismatch");
-    auto suffix = [](const std::string& name, const char* tail) {
-        return name.size() > 7 && name.compare(name.size() - 7, 7, tail) == 0;
+    // Name -> view maps for the shared helper; both doors validate and fold through strata::lora.
+    const auto views = [](const Gguf& g) {
+        strata::lora::TensorMap m;
+        for (const auto& kv : g.tensors()) {
+            strata::lora::TensorView v;   // field-wise: an array member needs a brace-enclosed initializer
+            v.data = kv.second.data;
+            v.type = kv.second.type;
+            v.ne[0] = kv.second.ne[0];
+            v.ne[1] = kv.second.ne[1];
+            v.ne[2] = kv.second.ne[2];
+            v.ne[3] = kv.second.ne[3];
+            v.nbytes = kv.second.nbytes;
+            m.emplace(kv.first, v);
+        }
+        return m;
     };
-    for (const auto& kv : adapter.tensors_) {
-        const std::string& name = kv.first;
-        if (!suffix(name, ".lora_a") && !suffix(name, ".lora_b"))
-            throw std::runtime_error("apply_lora: unsupported adapter tensor " + name);
-        if (suffix(name, ".lora_b") && !adapter.find(name.substr(0, name.size() - 7) + ".lora_a"))
-            throw std::runtime_error("apply_lora: '" + name + "' has no lora_a");
-    }
-    struct Fold { Tensor* target; const Tensor* a; const Tensor* b; uint32_t type; };
-    std::vector<Fold> folds;
-    for (const auto& kv : adapter.tensors_) {
-        const std::string& an = kv.first;
-        if (!suffix(an, ".lora_a")) continue;
-        const std::string base = an.substr(0, an.size() - 7);
-        const Tensor* a = &kv.second;
-        const Tensor* b = adapter.find(base + ".lora_b");
-        if (!b) throw std::runtime_error("apply_lora: '" + base + "' has a lora_a but no lora_b");
-        if (a->type != T_F32 || b->type != T_F32)
-            throw std::runtime_error("apply_lora: adapter tensor '" + an + "' is not F32");
-        auto it = tensors_.find(base);
-        if (it == tensors_.end())
-            throw std::runtime_error("apply_lora: adapter names '" + base + "', the model has no such tensor");
-        Tensor& t = it->second;
-        if (base == "token_embd.weight" || base == "per_layer_token_embd.weight" || base == "output.weight" ||
-            (base.size() >= 12 && base.compare(base.size() - 12, 12, "_exps.weight") == 0))
-            throw std::runtime_error("apply_lora: '" + base + "' is frozen (embeddings are stored transposed, experts stay as they are)");
-        uint32_t type = t.type;
-        if (normal_engine) {
-            // Only projections served by both native loaders, plus Qwen3.6 float-side matrices.
-            static const char* projections[] = {".attn_q.weight", ".attn_k.weight", ".attn_v.weight",
-                ".attn_output.weight", ".attn_qkv.weight", ".attn_gate.weight", ".ssm_out.weight",
-                ".ffn_gate_shexp.weight", ".ffn_up_shexp.weight", ".ffn_down_shexp.weight"};
-            bool supported = false;
-            if (base.rfind("blk.", 0) == 0) for (const char* tail : projections) {
-                const size_t len = std::strlen(tail);
-                supported |= base.size() >= len && base.compare(base.size() - len, len, tail) == 0;
-            }
-            const bool float_side = base.rfind("blk.", 0) == 0 && s("general.architecture") == "qwen35moe" &&
-                conv::wanted_type(base) == T_F32 && (base.find(".ssm_alpha.weight") != std::string::npos ||
-                base.find(".ssm_beta.weight") != std::string::npos || base.find(".ffn_gate_inp") != std::string::npos);
-            if (!supported && !float_side) throw std::runtime_error("normal LoRA: unsupported native projection " + base);
-            type = float_side ? T_F32 : T_Q8_0;
-        } else if (for_export_ && iq_experts_) {
-            const uint32_t want = conv::wanted_type(t.name);
-            if (t.type == T_Q2_0) type = T_Q4_0;
-            else if (want != 0xFFFFFFFFu) type = want;
-        }
-        if (type != T_Q8_0 && type != T_F32)
-            throw std::runtime_error("apply_lora: '" + base + "' is ggml type " + std::to_string(type) + " at load, only Q8_0 and F32 fold");
-        // the fold below is a 2D operation (n_in x n_out); a genuinely 4D tensor (ne[2] or ne[3] > 1) would be
-        // half-covered by n = n_in * n_out and written back corrupted — refuse instead (review finding W2)
-        if (t.ne[2] > 1 || t.ne[3] > 1 || a->ne[2] > 1 || a->ne[3] > 1 || b->ne[2] > 1 || b->ne[3] > 1)
-            throw std::runtime_error("apply_lora: '" + base + "' or its adapter is more than 2D, folding supports rows x columns only");
-        const int64_t n_in = t.ne[0], n_out = t.ne[1], r = a->ne[1];
-        if (a->ne[0] != n_in || b->ne[0] != r || b->ne[1] != n_out)
-            throw std::runtime_error("apply_lora: shape mismatch on '" + base + "' (model " + std::to_string(n_in) + "x" +
-                                     std::to_string(n_out) + ", adapter " + std::to_string(a->ne[0]) + "x" + std::to_string(a->ne[1]) +
-                                     " / " + std::to_string(b->ne[0]) + "x" + std::to_string(b->ne[1]) + ")");
-        if (type == T_Q8_0 && n_in % 32)
-            throw std::runtime_error("apply_lora: Q8_0 row is not a whole block: " + base);
-        if (alpha / (float) r == 0.f)
-            throw std::runtime_error("apply_lora: scale underflows F32: " + base);
-        for (const Tensor* v : {a, b}) {
-            if (reinterpret_cast<uintptr_t>(v->data) % alignof(float))
-                throw std::runtime_error("apply_lora: unaligned F32 adapter tensor " + v->name);
-            const float* values = (const float*) v->data;
-            for (size_t i = 0; i < v->nbytes / sizeof(float); ++i)
-                if (!std::isfinite(values[i])) throw std::runtime_error("apply_lora: non-finite adapter value in " + v->name);
-        }
-        folds.push_back({&t, a, b, type});
-    }
-    if (folds.empty()) throw std::runtime_error("apply_lora: no LoRA tensor pairs");
-    // Validate all tensor pairs before changing any weights. Stage replacements until the fold succeeds.
+    strata::lora::FoldContext ctx;
+    ctx.normal_engine = normal_engine;
+    ctx.for_export = for_export_;
+    ctx.iq_experts = iq_experts_;
+    ctx.model_arch = has_key("general.architecture") ? s("general.architecture") : std::string();
+    ctx.adapter_arch = adapter.has_key("general.architecture") ? adapter.s("general.architecture") : std::string();
+    ctx.alpha = adapter.num("adapter.lora.alpha");
+    ctx.wanted_type = conv::wanted_type;
+    const std::vector<strata::lora::FoldPlan> plans = strata::lora::validate_adapter(views(adapter), views(*this), ctx);
+    // All pairs were validated by the helper; stage the replacements until every fold succeeds.
     std::vector<Tensor> replacements;
-    replacements.reserve(folds.size());
-    for (const Fold& fold : folds) {
-        Tensor t = *fold.target;
-        const Tensor* a = fold.a;
-        const Tensor* b = fold.b;
+    replacements.reserve(plans.size());
+    for (const strata::lora::FoldPlan& plan : plans) {
+        Tensor t = tensors_.at(plan.base);
+        const Tensor* a = adapter.find(plan.base + ".lora_a");
+        const Tensor* b = adapter.find(plan.base + ".lora_b");
         const int64_t n_in = t.ne[0], n_out = t.ne[1], r = a->ne[1];
         size_t n;
-        if (__builtin_mul_overflow((size_t) n_in, (size_t) n_out, &n) || n > SIZE_MAX / sizeof(float))
+        if (__builtin_mul_overflow((size_t) n_in, (size_t) n_out, &n) || n > SIZE_MAX / sizeof(float) ||
+            n_in > (int64_t) std::numeric_limits<int>::max() || n_out > (int64_t) std::numeric_limits<int>::max() ||
+            r > (int64_t) std::numeric_limits<int>::max())
             throw std::runtime_error("apply_lora: tensor size overflow: " + t.name);
-        auto check_values = [&](const std::vector<float>& values, bool q8) {
-            for (float v : values) {
-                if (!std::isfinite(v) || (q8 && std::fabs(v) > 65504.f * 127.f))
-                    throw std::runtime_error("apply_lora: non-finite or out-of-range weight: " + t.name);
-            }
-            // Avoid an overflowing reciprocal inside the reference Q8_0 quantizer on extreme subnormal blocks.
-            if (q8) for (size_t j = 0; j < values.size(); j += 32) {
-                float amax = 0.f;
-                for (size_t k = 0; k < 32; ++k) amax = std::max(amax, std::fabs(values[j + k]));
-                const float d = amax / 127.f;
-                if (d != 0.f && !std::isfinite(1.f / d))
-                    throw std::runtime_error("apply_lora: Q8_0 scale underflow: " + t.name);
-            }
-        };
         // Mirror convert_small_tensors for this named target only, including its initial Q8_0 rounding.
         // Validate the dequantized input before any quantization can hide a non-finite source weight.
         std::vector<float> f(n);
         conv::dequantize(t.type, t.data, n, f.data());
-        check_values(f, fold.type == T_Q8_0);
-        if (t.type != fold.type) {
-            if (fold.type == T_Q8_0 && !normal_engine) {
+        strata::lora::check_fold_values(f.data(), n, plan.target_type == T_Q8_0, t.name);
+        if (t.type != plan.target_type) {
+            if (plan.target_type == T_Q8_0 && !normal_engine) {
                 std::vector<uint8_t> converted(n / 32 * 34);
                 conv::quantize_q8_0(f.data(), n, converted.data());
                 conv::dequantize(T_Q8_0, converted.data(), n, f.data());
             }
-            t.type = fold.type;
+            t.type = plan.target_type;
             ++converted_;
         }
-        const float scale = alpha / (float) r;
-        const float* fa = (const float*) a->data;
-        const float* fb = (const float*) b->data;
-        for (int64_t o = 0; o < n_out; ++o) {
-            float* wr = f.data() + (size_t) o * (size_t) n_in;
-            for (int64_t k = 0; k < r; ++k) {
-                const float bv = fb[o * r + k] * scale;
-                if (bv == 0.f) continue;
-                const float* ar = fa + (size_t) k * (size_t) n_in;
-                for (int64_t i = 0; i < n_in; ++i) wr[i] += bv * ar[i];
-            }
-        }
-        check_values(f, t.type == T_Q8_0);
         owned_.emplace_back();
         std::vector<uint8_t>& out = owned_.back();
-        if (t.type == T_F32) {
-            out.resize(n * 4);
-            std::memcpy(out.data(), f.data(), n * 4);
-        } else {
-            out.resize(n / 32 * 34);
-            conv::quantize_q8_0(f.data(), n, out.data());
-        }
-        t.type = t.type == T_F32 ? T_F32 : T_Q8_0;
+        out.resize(plan.target_type == T_F32 ? n * 4 : n / 32 * 34);
+        strata::lora::fold_tensor(f.data(), out.data(), plan.target_type,
+                                  (const float*) a->data, (const float*) b->data,
+                                  (int) n_in, (int) r, (int) n_out, plan.alpha, t.name);
+        t.type = plan.target_type;
         t.data = out.data();
         t.nbytes = out.size();
         t.shard = -1;
         t.offset = 0;
         replacements.push_back(std::move(t));
     }
-    for (size_t i = 0; i < folds.size(); ++i) *folds[i].target = std::move(replacements[i]);
-    return (int) folds.size();
+    for (size_t i = 0; i < replacements.size(); ++i)
+        tensors_.at(replacements[i].name) = std::move(replacements[i]);
+    return (int) replacements.size();
 }
 
 }  // namespace fnx
