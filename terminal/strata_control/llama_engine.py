@@ -281,11 +281,11 @@ def restage_wrapper(folder: Path, shape: str, *, say=print) -> None:
     """Put this checkout's protocol wrapper into an installed pack and re-hash it in the manifest.
 
     The wrapper is this fork's glue, not llama.cpp.  When ONLY it changed, recompiling is both wrong and — on a
-    PC whose CUDA toolkit is not on the loader path — impossible: klapp, 22.12.2026, died in the repackage on
-    "the pack needs libraries that are nowhere: libcublas.so.12, libcublasLt.so.12, libcudart.so.12" although the
-    installed pack of that very commit was complete and had served the family the day before.  The manifest must
-    follow the file: the start path verifies every file (full=True), so a copied wrapper without a re-hash would
-    be an integrity failure at the next start.
+    PC whose CUDA toolkit is not on the loader path — impossible: 22.12.2026, a 4 GB laptop died in the repackage
+    on "the pack needs libraries that are nowhere: libcublas.so.12, libcublasLt.so.12, libcudart.so.12" although
+    the installed pack of that very commit was complete and had served the family the day before.  The manifest
+    must follow the file: the start path verifies every file (full=True), so a copied wrapper without a re-hash
+    would be an integrity failure at the next start.
     """
     name = shape_engine.exe_name(shape)
     source = _wrapper_source()

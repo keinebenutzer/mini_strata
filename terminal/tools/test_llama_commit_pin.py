@@ -160,7 +160,8 @@ class PinnedLane(unittest.TestCase):
 
     def test_ensure_commit_re_stages_the_glue_without_touching_llama_cpp(self):
         """A pack whose protocol wrapper predates the checkout must not drag llama.cpp through a recompile.
-        klapp, 22.12.2026: that repackage died on "the pack needs libraries that are nowhere: libcublas.so.12,
+        22.12.2026, on a 4 GB laptop: that repackage died on
+        "the pack needs libraries that are nowhere: libcublas.so.12,
         libcublasLt.so.12, libcudart.so.12" although the installed pack of that very commit was complete and had
         served the family the day before - the toolkit is not on that PC's loader path, so ldd cannot resolve what
         the pack already carries.  ensure_commit copies the checkout's wrapper in and re-hashes the manifest (the
