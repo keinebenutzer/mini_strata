@@ -264,7 +264,9 @@ class TheMove(Fixture):
         self.assertTrue(res["moved"], res)
         out = self.read()
         mp = F.main_paths(self.folder, "Compact")
-        self.assertEqual(out["vision"], {"exe": str(self.reader), "mmproj": str(mp["mmproj"]), "model": str(mp["gguf"]), "gpu": True, "max_tokens": setup.VISION["gpu"]["max_tokens"]})
+        # the card decides the reader: upstream's 23 GB floor (vision_reader.default_mode, #10504) puts a
+        # 12 GB card on the CPU reader; pictures stay on, and the config's kept budget stays with them
+        self.assertEqual(out["vision"], {"exe": str(self.reader), "mmproj": str(mp["mmproj"]), "model": str(mp["gguf"]), "gpu": False, "max_tokens": setup.VISION["gpu"]["max_tokens"]})
         self.assertEqual(out["vision"]["max_tokens"], 1024)
         self.assertIn("--vision", out["args"], "the engine's own bare --vision flag")
         self.assertEqual(self.prepared[0]["vision"], self.vision, "the picture file the config named is the one converted")
