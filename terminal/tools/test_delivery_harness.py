@@ -71,6 +71,8 @@ class DeliveryHarness(unittest.TestCase):
         src = SCRIPT.read_text(encoding="utf-8")
         pats = re.findall(r're\.findall\(r"([^"]+)"', src)
         self.assertGreaterEqual(len(pats), 3, "the decode parser lost a format")
+        self.assertIn("predicted_per_second", src,
+                      "the response-timings fallback (inkling writes no timing line) is gone")
         fixtures = {
             "strata": "decode eval time: 291.32 ms (99.55 tokens per second)",
             "llama_plain": "eval time: 291.32 ms (99.55 tokens per second)",

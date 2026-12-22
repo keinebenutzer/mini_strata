@@ -106,6 +106,8 @@ if log:
         hits = re.findall(r"generated in \d+ ms \(([\d.]+) tok/s\)", txt)
     if hits:
         tps = float(hits[-1])
+if tps is None and rt is not None:  # engine writes no timing line (inkling 0.2.38 klapp): the response carries its own timings
+    tps = (r.get("timings") or {}).get("predicted_per_second")
 floor = th.get("min_decode_tps")
 if tps is not None:
     print(f"decode_tps={tps}")
