@@ -128,3 +128,4 @@ node_modules/
 
 # scratch folder of local audit scripts (never committed)
 _tmp_audit/
+app/host/node_modules
