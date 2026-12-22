@@ -64,7 +64,7 @@ class DeliveryHarness(unittest.TestCase):
         self.assertIn("ORPHAN GATE", src)
 
     def test_decode_patterns_read_every_engine_log_format(self):
-        # 0.2.38 klapp live: the harness read no decode number although the log had one —
+        # 0.2.38, live on the 4 GB card: the harness read no decode number although the log had one —
         # llama.cpp print_timing spells "eval time = ... ( 10.05 ms per token, 99.55 tokens per second)".
         # The patterns live inside the script's verdict heredoc; pull them out and run them on fixtures.
         import re

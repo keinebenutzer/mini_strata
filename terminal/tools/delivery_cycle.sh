@@ -100,13 +100,13 @@ if log:
     hits = re.findall(r"decode eval time:.*?\(([\d.]+) tokens per second", txt)
     if not hits:  # llama.cpp's plain line
         hits = re.findall(r"eval time:.*?\(([\d.]+) tokens per second", txt)
-    if not hits:  # llama.cpp print_timing (0.2.38 klapp live): "eval time = 291.32 ms / 30 tokens ( 10.05 ms per token, 99.55 tokens per second)"
+    if not hits:  # llama.cpp print_timing (0.2.38, live on the 4 GB card): "eval time = 291.32 ms / 30 tokens ( 10.05 ms per token, 99.55 tokens per second)"
         hits = re.findall(r"eval time\s*=.*?,\s*([\d.]+)\s+tokens per second", txt)
-    if not hits:  # strata serve's own line (0.2.38 klapp live): "4 generated in 108 ms (37.2 tok/s)"
+    if not hits:  # strata serve's own line (0.2.38, live on the 4 GB card): "4 generated in 108 ms (37.2 tok/s)"
         hits = re.findall(r"generated in \d+ ms \(([\d.]+) tok/s\)", txt)
     if hits:
         tps = float(hits[-1])
-if tps is None and rt is not None:  # engine writes no timing line (inkling 0.2.38 klapp): the response carries its own timings
+if tps is None and rt is not None:  # engine writes no timing line (inkling, 0.2.38 on the 4 GB card): the response carries its own timings
     tps = (r.get("timings") or {}).get("predicted_per_second")
 floor = th.get("min_decode_tps")
 if tps is not None:
