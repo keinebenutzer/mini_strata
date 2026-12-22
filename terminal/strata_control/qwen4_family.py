@@ -2613,6 +2613,22 @@ def small_card_effort(asked: str | None, backend: str | None, vram_gib: float | 
     return DEFAULT_EFFORT
 
 
+#: fork (22.12.2026, user report: qwen4-mini on a 4 GB card thought 26k+ tokens even at Effort Low): Effort only writes
+#: the template's header, it never caps the chain's length. serve's thinking budget (#123, config key
+#: `reasoning_budget_tokens`) closes the block with a short wrap-up and the think-end token at that count — serve-side,
+#: engine-agnostic, a request naming its own budget still wins, 0 in the config = no cap.  Same <= 6.5 GiB CUDA band
+#: as small_card_effort; the number is the fork's small-card pattern (q36 writes 1024, cascade3/bienenelfe likewise).
+SMALL_CARD_THINK_BUDGET = 1024
+
+
+def small_card_think_budget(backend: str | None, vram_gib: float | None) -> int | None:
+    """The thinking cap for a small CUDA card's run config, or None: uncapped (the upstream behaviour, big cards,
+    other backends, unknown card).  Effort picks the level, this picks the length — Low without a cap still wanders."""
+    if str(backend or "cuda").strip().lower() == "cuda" and vram_gib is not None and vram_gib <= 6.5:
+        return SMALL_CARD_THINK_BUDGET
+    return None
+
+
 def df2_recipe(build=None) -> dict:
     """fork: a row that pins its own DFlash2 recipe (Qwen4-MINI on a 4 GB card: the drafter and its head eat ~1.2 GiB, so the resident
     KV window shrinks to 4096 and the prefill to 128 — measured on an RTX A2000 Laptop 4 GB, 09.12.: ~59 t/s with the drafter vs

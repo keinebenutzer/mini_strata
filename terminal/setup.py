@@ -14951,6 +14951,10 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     cfg = {"exe": engine_exe(eng), "args": args, "cwd": str(ROOT), "tokenizer": str(tokdir), "model_name": qwen4_family.model_key(model), "arch": fam["arch"],
            "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port, "drafting": "dflash2" if df2_pack is not None else "off",
            **qwen4_family.effort_keys(effort)}
+    think_budget = qwen4_family.small_card_think_budget(backend, vram_gib)   # fork (22.12., user report: 26k+ thinking tokens on the 4 GB card): Effort Low sets the level, never the length - serve closes the thinking block at this budget (#123)
+    if think_budget:
+        cfg["reasoning_budget_tokens"] = think_budget
+        ok(f"thinking cap: reasoning_budget_tokens {think_budget} (a request that names its own keeps its own; 0 in this config turns it off)")
     if backend != "cuda":
         cfg["backend"] = backend
     run_env = qwen4_family.gguf_run_env(model)                         # a GSQ-RCO build's own env (STRATA_SPEC_COST=1); {} for the Unsloth builds
@@ -15989,6 +15993,10 @@ def install_qwen4_main(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
         "env": dict(qwen4_family.MAIN_ENV),
         **qwen4_family.effort_keys(effort),
     }
+    think_budget = qwen4_family.small_card_think_budget(backend, vram_gib)   # fork (22.12., same as the q4-lite path): Effort Low never caps the chain's length - serve closes the thinking block at this budget (#123)
+    if think_budget:
+        cfg["reasoning_budget_tokens"] = think_budget
+        ok(f"thinking cap: reasoning_budget_tokens {think_budget} (a request that names its own keeps its own; 0 in this config turns it off)")
     if backend != "cuda":
         cfg["backend"] = backend
     if mtp_ok:

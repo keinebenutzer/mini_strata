@@ -833,6 +833,15 @@ class GgufBuild(unittest.TestCase):
         self.assertEqual(qwen4_family.small_card_effort("high", "cuda", 4.0), "high")                    # an asked level wins over the rule
         self.assertEqual(qwen4_family.small_card_effort("off", "cuda", 4.0), "off")                      # off is an asked level too (truthy word, not the switch)
 
+    def test_a_small_card_writes_a_thinking_budget(self):
+        # fork (22.12., user report: qwen4-mini on the 4 GB card thought 26k+ tokens): Effort Low sets the template's
+        # level but never caps the chain's length; serve's #123 closes the thinking block at reasoning_budget_tokens.
+        self.assertEqual(qwen4_family.small_card_think_budget("cuda", 4.0), qwen4_family.SMALL_CARD_THINK_BUDGET)   # the 4 GB card: capped
+        self.assertEqual(qwen4_family.small_card_think_budget("cuda", 6.5), qwen4_family.SMALL_CARD_THINK_BUDGET)   # the band's edge still capped
+        self.assertIsNone(qwen4_family.small_card_think_budget("cuda", 8.0))                                      # bigger cards: uncapped (upstream)
+        self.assertIsNone(qwen4_family.small_card_think_budget("hip", 4.0))                                       # other backends untouched
+        self.assertIsNone(qwen4_family.small_card_think_budget("cuda", None))                                     # unknown card: untouched
+
     def test_the_quant_table_has_every_pin_filled(self):
         self.assertEqual(qwen4_family.GGUF_BUILDS, ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL", "UD-Q4_K_M", "GSQ-RCO-IQ2_S", "GSQ-RCO-Q2_K_XL", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ3_XXS-abliterated", "GSQ-RCO-IQ2_S-abliterated", "UkisAI-GSQ-RCO-IQ2_S", "UkisAI-GSQ-RCO-Q2_K_XL", "UkisAI-GSQ-RCO-IQ3_XXS", "UkisAI-GSQ-RCO-IQ3_S", "GSQ-RCO-Q3_K_XXS", "GSQ-RCO-Q3_K", "GSQ-RCO-Q3_K_XL", "GSQ-RCO-Q4_K_S", *qwen4_family.ATOMIC_BUILDS, *qwen4_family.ABIRAY_BUILDS, "Qwen4-MINI"))   # fork: our own IQ2_XXS quant rides last
         self.assertEqual(set(qwen4_family.GGUF_QUANTS), set(qwen4_family.GGUF_BUILDS))
