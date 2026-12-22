@@ -66,14 +66,17 @@ empty); door == eager fold byte-identical.
 
 ## Diff statistics
 
-Whole lane vs `origin/main` (`git diff --stat origin/main HEAD`) — includes
+Both statistics are measured at lane commit `3f624134a`, i.e. excluding the
+documentation commit itself.
+
+Whole lane vs `origin/main` (`git diff --stat origin/main 3f624134a`) — includes
 the pre-existing split-engine line on the lane's base (not part of this work):
 
 ```text
  43 files changed, 11854 insertions(+), 110 deletions(-)
 ```
 
-LoRA-only range (`git diff --stat 994c605bc..HEAD`, lane base = merge of
+LoRA-only range (`git diff --stat 994c605bc..3f624134a`, lane base = merge of
 upstream main):
 
 ```text
@@ -82,4 +85,5 @@ upstream main):
 
 9 of the 17 files are tests or tooling, 2 are two-line load-time offset
 accessor fixes; the remaining 6 are the fold, both doors and the flag
-plumbing. No kernel and no CUDA file in the range.
+plumbing. No CUDA file and no compute-kernel change in the range (the one
+file under `kernels/` is the two-line load-time accessor fix in `ngram.cpp`).

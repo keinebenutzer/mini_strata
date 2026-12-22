@@ -180,6 +180,7 @@ def deq_cat(raw, bsize, deq):
 
 
 rng = np.random.default_rng(42)
+n_checks = 0   # every PASS line below counts as one check; the final line reports the total
 with tempfile.TemporaryDirectory() as d:
     p = Path(d)
     for arch in ('qwen35moe', 'qwen4exp'):
@@ -241,6 +242,7 @@ with tempfile.TemporaryDirectory() as d:
             if ty == 42:
                 ne, rty, rnb, roff = man[marker]
                 assert rty == 21, (arch,'marker survived into the reader dump')
+            n_checks += 1
             print(f'PASS {arch}: type {ty} -> Q8_0, offline fold, runtime fold, untouched bytes')
         out.unlink()
         # The float-side door: qwen35moe ssm_alpha folds to F32, exact bytes on both doors.
@@ -259,6 +261,7 @@ with tempfile.TemporaryDirectory() as d:
             ne, rty, rnb, roff = man[fs]
             assert ne == [256,2,1,1] and rty == 0 and rnb == 2048, (arch,'float-side reader geometry')
             assert blob[roff:roff+rnb] == exp, (arch,'float-side reader vs offline, byte-identical F32')
+            n_checks += 1
             print(f'PASS {arch}: float-side ssm_alpha -> F32, reader byte-identical to offline')
             out.unlink()
         bad = 'blk.0.hc_attn_down.weight'
@@ -273,5 +276,6 @@ with tempfile.TemporaryDirectory() as d:
         ad.write_bytes(gguf_bytes(am, [(expert+'.lora_a',[256,2],0,a.tobytes()),(expert+'.lora_b',[2,2],0,b.tobytes())]))
         r3 = subprocess.run([harness,str(base),str(ad),str(dmp)],capture_output=True)
         assert r3.returncode != 0 and b'frozen' in r3.stderr, (arch,'reader frozen refusal')
+        n_checks += 1
         print(f'PASS {arch}: unsupported projection and frozen expert refused (offline + reader)')
-print('NORMAL RESULT: ALL OK')
+print(f'NORMAL RESULT: ALL OK ({n_checks} checks)')
