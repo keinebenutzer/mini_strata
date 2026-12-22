@@ -176,13 +176,17 @@ TEKKEN_PRES = ("tekken",)
 
 # North-Mini-Code-1.0's pre-tokenizer: GGUF `tokenizer.ggml.pre = "tiny_aya"` (and the arch name
 # "cohere2moe") map to LLAMA_VOCAB_PRE_TYPE_TINY_AYA (llama.cpp src/llama-vocab.cpp at LLAMA_PIN
-# 2af3213395db, L501/L2752): clean_spaces off, NO ignore_merges, add_bos from the GGUF (True here).
-# The split is the o200k shape WITH contraction arms and a `[\r\n/]*` tail on the punctuation arm; the
-# digit alternative is its OWN entry `\p{N}{1,3}`, which llama.cpp runs through
-# unicode_regex_split_custom_digits ("digit runs in groups of 3 from the left", shared with minicpm5) -
-# a plain greedy `\p{N}{1,3}` produces exactly those groups, so the two-pattern sequence reproduces it
-# (the same reasoning the minicpm5 sequence above already relies on).  Byte-level BPE (GGUF
-# tokenizer.ggml.model = "gpt2"), ignore_merges False.
+# 2af3213395db, L501-510 / L2754): clean_spaces off, NO ignore_merges, add_bos from the GGUF (True here).
+# The pin lists THREE entries, applied in order (unicode_regex_split feeds each entry the pieces the
+# previous one left):  1) `\d{1,3}(?=(?:\d{3})*\b)` - the digit rule, which unicode.cpp runs through
+# unicode_regex_split_custom_afmoe: a digit run pays its count%3 leading digits first, then groups of
+# three, i.e. groups of three FROM THE RIGHT ("1234" -> "1","234"; "12345" -> "12","345").  A greedy
+# regex with that lookahead reproduces the handler piece for piece (the backtracking is what moves the
+# remainder to the front).  2) the word pattern - the o200k shape WITH contraction arms and a `[\r\n/]*`
+# tail on the punctuation arm, digit alternative removed.  3) `\p{N}{1,3}` (the left-grouped handler
+# shared with minicpm5) - a no-op after entry 1 isolated every run at <= 3 digits, kept because the pin
+# lists it.  Byte-level BPE (GGUF tokenizer.ggml.model = "gpt2"), ignore_merges False.
+TINY_AYA_DIGITS = r"\d{1,3}(?=(?:\d{3})*\b)"
 TINY_AYA_PATTERN = (
     r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+"
     r"(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])?"
@@ -192,7 +196,7 @@ TINY_AYA_PATTERN = (
     r"|\s+(?!\S)"
     r"|\s+"
 )
-TINY_AYA_PATTERNS = (TINY_AYA_PATTERN, r"\p{N}{1,3}")
+TINY_AYA_PATTERNS = (TINY_AYA_DIGITS, TINY_AYA_PATTERN, r"\p{N}{1,3}")
 TINY_AYA_PRES = ("tiny_aya", "cohere2moe")     # llama.cpp maps both names to the one rule (L2752-2754)
 
 

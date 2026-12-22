@@ -117,16 +117,34 @@ class NorthminiTokenizer(unittest.TestCase):
         self.assertNotIn("tiny_aya", st.IGNORE_MERGES_PRES)
         self.assertNotIn("cohere2moe", st.IGNORE_MERGES_PRES)
 
-    def test_digit_groups_of_three_from_the_left(self):
-        # llama.cpp runs \p{N}{1,3} through unicode_regex_split_custom_digits: groups of three from the
-        # left, so a 4-digit run is 3+1 and a 7-digit run is 3+3+1
+    def test_digit_groups_of_three_from_the_right(self):
+        # the pin's first entry is \d{1,3}(?=(?:\d{3})*\b), which llama.cpp runs through
+        # unicode_regex_split_custom_afmoe: a digit run pays its count%3 leading digits first, then
+        # triples - groups of three FROM THE RIGHT, the opposite of the minicpm5 rule
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import strata_tokenizer as st
         import regex
         seq = [regex.compile(p) for p in st.TINY_AYA_PATTERNS]
-        self.assertEqual(st._sequence_findall(seq, "1234"), ["123", "4"])
-        self.assertEqual(st._sequence_findall(seq, "1234567"), ["123", "456", "7"])
+        self.assertEqual(st._sequence_findall(seq, "1234"), ["1", "234"])
+        self.assertEqual(st._sequence_findall(seq, "12345"), ["12", "345"])
+        self.assertEqual(st._sequence_findall(seq, "1234567"), ["1", "234", "567"])
         self.assertEqual(st._sequence_findall(seq, "42"), ["42"])
+        self.assertEqual(st._sequence_findall(seq, "123"), ["123"])
+
+    def test_digit_rule_reproduces_the_cpp_handler(self):
+        # the C++ handler (unicode.cpp, unicode_regex_split_custom_afmoe) cut a run of n digits into
+        # n%3 leading digits plus full triples; the transcribed regex must answer identically for every
+        # length, and a run mixed with letters must keep the letters in one piece
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import strata_tokenizer as st
+        import regex
+        seq = [regex.compile(p) for p in st.TINY_AYA_PATTERNS]
+        for n in range(1, 31):
+            run = "".join(str((i + 1) % 10) for i in range(n))
+            head, rest = n % 3, n - (n % 3)
+            want = ([run[:head]] if head else []) + [run[head + 3 * i: head + 3 * i + 3] for i in range(rest // 3)]
+            self.assertEqual(st._sequence_findall(seq, run), want, f"run of {n}")
+        self.assertEqual(st._sequence_findall(seq, "12a34"), ["12", "a", "34"])
 
     def test_words_and_contractions(self):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -140,9 +158,10 @@ class NorthminiTokenizer(unittest.TestCase):
         # no contraction arms at all
         self.assertIn(" don't", pieces)
         self.assertNotIn("don", pieces)
-        self.assertIn("202", pieces)
-        self.assertIn("6", pieces)
-        self.assertNotIn("2026", pieces)         # digits never stay one piece at 4+
+        self.assertIn("2", pieces)
+        self.assertIn("026", pieces)             # 4-digit run: remainder first, then a triple
+        self.assertNotIn("2026", pieces)
+        self.assertNotIn("202", pieces)          # left-grouping would have produced this
 
     def test_a_tokenizer_with_the_rule_builds(self):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
