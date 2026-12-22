@@ -8147,6 +8147,15 @@ int main(int argc, char** argv) {
                      "  The tokens below are NOT this model's; this is only useful for A/B measurement.\n");
     }
 
+    // The registered adapter must have folded somewhere: every model GGUF the engine opens is open
+    // by now (geometry, head, dense, PLE), and a fold count of zero means the adapter names tensors
+    // no opened file carries - a silent fallback to the base model otherwise.
+    if (!o.lora.empty() && strata::lora_fold_count() == 0) {
+        std::fprintf(stderr, "strata generate: --lora %s: the adapter names tensors no opened model file carries\n",
+                     o.lora.c_str());
+        return 1;
+    }
+
     float* d_parts = nullptr;
     if (cudaMalloc(&d_parts, (size_t) K * g.n_embd * 4) != cudaSuccess ||
         cudaMemset(d_parts, 0, (size_t) K * g.n_embd * 4) != cudaSuccess) {

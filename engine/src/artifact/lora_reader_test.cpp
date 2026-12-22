@@ -108,6 +108,8 @@ int main(int argc, char** argv) {
         if (argc == 5 && std::strcmp(argv[1], "--lora") == 0) {
             strata::GgufFile::set_lora_adapter(argv[2]);
             const strata::GgufFile base(argv[3]);
+            std::fprintf(stderr, "lora_reader_test: fold count %llu\n",
+                         (unsigned long long) strata::lora_fold_count());
             dump(base, argv[4]);
             return 0;
         }

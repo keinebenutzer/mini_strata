@@ -627,13 +627,17 @@ inline MetaValue read_value(Cursor& c, MetaType t, int depth = 0, std::vector<ui
 class GgufFile;
 /// The process-wide LoRA adapter slot (GgufFile::set_lora_adapter), defined below the class.
 inline std::unique_ptr<GgufFile>& lora_adapter_slot();
+/// The registered adapter's fold counter, defined below the class.
+inline uint64_t& lora_fold_count();
 
 class GgufFile {
 public:
     explicit GgufFile(const std::string& path) : path_(path) {
         try {
             open();
-            mapped_size_ = size_;   // the mapping's real byte count; size_ may grow with a re-layout
+            // The mapping's real byte count.  A re-layout records it before growing size_, so this
+            // only fills it when no fold ran; size_ may have grown past the mapping by then.
+            if (mapped_size_ == 0) mapped_size_ = size_;
         } catch (...) { close(); throw; }
     }
     ~GgufFile() { close(); }
@@ -714,6 +718,9 @@ public:
     /// Release mapped/cached file pages back to the OS (useful on unified-memory devices before large GPU allocations).
     void drop_pages() const {
 #ifndef _WIN32
+        // mapped_size_ is the mapping's real length - the re-layout records it before growing size_,
+        // and the constructor fills it otherwise - so the length always fits the mapping and the
+        // return value needs no check; an EINVAL here would be a wiring bug, pinned by that comment.
         if (base_ && mapped_size_ > 0) ::madvise(const_cast<uint8_t*>(base_), mapped_size_, MADV_DONTNEED);
 #if defined(POSIX_FADV_DONTNEED)
         if (fd_ >= 0) ::posix_fadvise(fd_, 0, 0, POSIX_FADV_DONTNEED);
@@ -864,6 +871,16 @@ public:
         // MetaValue::is_num() lets a BOOL through; the split refuses the raw types 7/8/9 the same way.
         if (akv->type == MetaType::BOOL || akv->type == MetaType::STRING || akv->type == MetaType::ARRAY)
             throw std::runtime_error("apply_lora: alpha must be a numeric scalar, not a bool or array");
+        // Structural guard: the file's own architecture - or the adapter's when the file carries
+        // none, a split model's later shards declare split.count only - must be one of the fold's
+        // two architectures.  A foreign-architecture file (hy4flash's model files read raw bytes at
+        // directory offsets) is skipped by construction: no fold, no re-layout - not by the fold
+        // whitelist's tensor names happening not to match.
+        const MetaValue* aarch = adapter.get("general.architecture");
+        const std::string adapter_arch = (aarch && aarch->type == MetaType::STRING) ? aarch->s : std::string();
+        const MetaValue* arch = get("general.architecture");
+        const std::string model_arch = (arch && arch->type == MetaType::STRING) ? arch->s : adapter_arch;
+        if (model_arch != "qwen35moe" && model_arch != "qwen4exp") return;
         // The adapter's pairs, restricted to the tensors this file carries.
         lora::TensorMap am;
         for (const TensorInfo& t : adapter.tensors()) {
@@ -877,11 +894,7 @@ public:
         ctx.normal_engine = true;
         ctx.for_export = true;   // the gate reads the normal door as an export-shaped fold
         ctx.iq_experts = false;
-        const MetaValue* aarch = adapter.get("general.architecture");
-        const std::string adapter_arch = (aarch && aarch->type == MetaType::STRING) ? aarch->s : std::string();
-        const MetaValue* arch = get("general.architecture");
-        // A split model's later shards carry no general.architecture; they fold under the adapter's.
-        ctx.model_arch = (arch && arch->type == MetaType::STRING) ? arch->s : adapter_arch;
+        ctx.model_arch = model_arch;
         ctx.adapter_arch = adapter_arch;
         ctx.alpha = akv->num();
         ctx.wanted_type = lora_wanted_type;
@@ -896,6 +909,7 @@ public:
             lora_folded_.emplace(s.name, s.bytes);
         }
         lora_relayout();
+        lora_fold_count() += staged.size();
     }
 
     /// The directory re-layout: every tensor's span becomes max(the file's, the folded geometry's),
@@ -1117,7 +1131,15 @@ inline std::unique_ptr<GgufFile>& lora_adapter_slot() {
     static std::unique_ptr<GgufFile> slot;
     return slot;
 }
+// Tensors the registered adapter has folded across every file opened since its registration.  The
+// engine's start path aborts on zero: an adapter whose names no opened file carries would fold
+// nothing and run the base model silently.
+inline uint64_t& lora_fold_count() {
+    static uint64_t n = 0;
+    return n;
+}
 inline void GgufFile::set_lora_adapter(const std::string& path) {
+    lora_fold_count() = 0;
     lora_adapter_slot() = std::make_unique<GgufFile>(path);
 }
 

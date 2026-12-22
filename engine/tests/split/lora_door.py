@@ -23,7 +23,13 @@ What is proven here, at the CPU level of the engine's start path:
   5. a file carrying none of the adapter's tensors is left alone (the skip rule: the PLE table,
      the control vectors, a shard without the named tensors - dump equals the unfolded dump);
   6. the flag-off probe: --dump keeps the original directory types (the battery's dump-hash gate
-     is the full byte-identity proof; this is the manifest side of it).
+     is the full byte-identity proof; this is the manifest side of it);
+  7. the structural arch guard: a foreign-architecture file (hy4flash's model files, say) is
+     skipped by the hook by construction - no fold, no re-layout, fold count zero - not by the
+     fold whitelist's tensor names happening not to match;
+  8. the fold counter: the matching file counts its folds, the no-overlap file counts zero - the
+     engine's start path aborts on a zero count (an adapter fitting no opened file would run the
+     base model silently).
 
 usage: python lora_door.py <path-to-lora_reader_test>
 """
@@ -59,6 +65,13 @@ def run(*args):
     return p.returncode, p.stdout, p.stderr
 
 
+def fold_count(err):
+    for line in err.splitlines():
+        if "fold count" in line:
+            return int(line.split()[-1])
+    return -1
+
+
 def build_fixtures(d: Path):
     """base.gguf: one dense Q4_K target, a Q8_0 neighbour, an IQ3_S marker, an F32 float-side
     target and the frozen token embedding.  adapter.gguf: the attn_q and ssm_alpha pairs.
@@ -82,6 +95,9 @@ def build_fixtures(d: Path):
     # and the frozen embedding - neither is named by the adapter).
     (d / "base2.gguf").write_bytes(
         gguf_bytes(base_kvs, [tensors[1], tensors[4]]))
+    # A foreign-architecture file carrying the same tensors: the structural guard's fixture.
+    (d / "base_hy4.gguf").write_bytes(
+        gguf_bytes([("general.architecture", GG_STRING, "hy4"), ("general.alignment", 4, 32)], tensors))
 
     def adapter_kvs(arch="qwen35moe"):
         return [("general.architecture", GG_STRING, arch), ("general.type", GG_STRING, "adapter"),
@@ -145,6 +161,22 @@ with tempfile.TemporaryDirectory() as td:
     head = (d / "dump_off").read_bytes().split(b"\n", 1)[0].decode() if rc == 0 else ""
     check("flag off: original directory types", rc == 0 and head.startswith("blk.0.attn_q.weight 12 "),
           head)
+
+    # 7. the structural arch guard: a foreign-architecture file is skipped by construction.
+    base_hy4 = str(d / "base_hy4.gguf")
+    rc, out, err = run("--lora", adapter, base_hy4, str(d / "dump_hy4"))
+    rc_u, _, _ = run("--dump", base_hy4, str(d / "dump_hy4_off"))
+    check("guard: foreign arch skipped",
+          rc == 0 and rc_u == 0 and (d / "dump_hy4").read_bytes() == (d / "dump_hy4_off").read_bytes()
+          and fold_count(err) == 0,
+          f"fold count {fold_count(err)}")
+
+    # 8. the fold counter: the matching file counts its folds, the no-overlap file counts zero.
+    rc, out, err = run("--lora", adapter, base, str(d / "dump_c1"))
+    check("counter: matching file folds", rc == 0 and fold_count(err) == 2, f"fold count {fold_count(err)}")
+    rc, out, err = run("--lora", adapter, base2, str(d / "dump_c2"))
+    check("counter: no-overlap file counts zero", rc == 0 and fold_count(err) == 0,
+          f"fold count {fold_count(err)}")
 
 print()
 if FAILURES:
