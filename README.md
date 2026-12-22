@@ -2,8 +2,8 @@
 > Qwen3.6-35B-A3B (MoE, 35 Mrd.) mit Experten im Arbeitsspeicher — gemessen 35–38 Token/s
 > Decode (q4_0 mit MTP2) auf einer RTX A2000 Laptop 4 GB. Alles dazu: [MINI.md](MINI.md) ·
 > Ablauf: [LESEN.md](LESEN.md).
-> Basis ist Upstream [Niko1221/Strata](https://github.com/Niko1221/Strata) v0.2.37
-> (Engine 0.1.89, MIT). Das Setup-Menü trägt acht Familien: 2-Bit-Expertenunterstützung
+> Basis ist Upstream [Niko1221/Strata](https://github.com/Niko1221/Strata) v0.2.38
+> (Engine 0.1.90, MIT). Das Setup-Menü trägt acht Familien: 2-Bit-Expertenunterstützung
 > für den q36-Pfad (Qwen3.6-35B-A3B), MiniCPM5 als native Engine-Quellinstallation
 > neben der llama.cpp-Engine ([docs/MINICPM5_NATIVE.md](docs/MINICPM5_NATIVE.md)),
 > **Nanbeige4.3-3B** (3B-looped-Modell auf der llama.cpp-Engine, optionaler DFlash2-Drafter,
@@ -20,8 +20,8 @@
 > dazu **Inkling-2-Mini** mit unserem Eigenquant **Inkling-MINI IQ2_XXS** (9,9 GB,
 > Small-Card-Empfehlung unter 11 GB VRAM, gemessen ~16 Token/s auf 4-GB-Laptop-GPU,
 > [HF](https://huggingface.co/keinebenutzer/Inkling-2-Mini-MINI-IQ2_XXS)).
-> Ornith, Hy4-Flash, Ling-3.2-Air, NemoChonk-Nano-95B-A7B und die Flash-Next-Familien sind
-> ebenfalls im Baum enthalten — nicht im Menü, aber über `--family` installierbar.
+> Ornith, Hy4-Flash, Ling-3.2-Air, NemoChonk-Nano-95B-A7B, Muse-Glimmer 1.5 30B und die
+> Flash-Next-Familien sind ebenfalls im Baum enthalten — nicht im Menü, aber über `--family` installierbar.
 
 > **Engine-Bau: der CUDA-Compiler muss gefunden werden.** Dieser Fork baut die Engine selbst (nur sein Code
 > nimmt die 2-Bit-Experten). `setup.sh` sucht `nvcc` an vier Stellen: PATH, `$CUDA_HOME`/`$CUDA_PATH`,
