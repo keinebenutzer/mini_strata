@@ -63,6 +63,31 @@ class DeliveryHarness(unittest.TestCase):
         self.assertNotIn("pkill", src, "pkill would kill engines this run did not start (orphan rule)")
         self.assertIn("ORPHAN GATE", src)
 
+    def test_decode_patterns_read_every_engine_log_format(self):
+        # 0.2.38 klapp live: the harness read no decode number although the log had one —
+        # llama.cpp print_timing spells "eval time = ... ( 10.05 ms per token, 99.55 tokens per second)".
+        # The patterns live inside the script's verdict heredoc; pull them out and run them on fixtures.
+        import re
+        src = SCRIPT.read_text(encoding="utf-8")
+        pats = re.findall(r're\.findall\(r"([^"]+)"', src)
+        self.assertGreaterEqual(len(pats), 3, "the decode parser lost a format")
+        fixtures = {
+            "strata": "decode eval time: 291.32 ms (99.55 tokens per second)",
+            "llama_plain": "eval time: 291.32 ms (99.55 tokens per second)",
+            "llama_print_timing": ("0.08.553.090 I slot print_timing: id  0 | task 10 |"
+                                   "        eval time =     291.32 ms /    30 tokens"
+                                   " (   10.05 ms per token,    99.55 tokens per second)"),
+        }
+        for name, line in fixtures.items():
+            got = None
+            for p in pats:
+                hits = re.findall(p, line)
+                if hits:
+                    got = float(hits[-1])
+                    break
+            self.assertIsNotNone(got, f"no decode pattern reads the {name} line")
+            self.assertAlmostEqual(got, 99.55, msg=name)
+
 
 if __name__ == "__main__":
     unittest.main()
