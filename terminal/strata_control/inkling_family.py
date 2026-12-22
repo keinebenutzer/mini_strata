@@ -63,6 +63,28 @@ DEFAULT_PARALLEL = inkling_fit.DEFAULT_PARALLEL
 PARALLEL_CHOICES = inkling_fit.PARALLEL_CHOICES
 MAX_PARALLEL = inkling_fit.MAX_PARALLEL
 
+#: ---- fork (2026-12-22): the thinking guard, the rule every other family's recipe already carries ----------------
+#: The dialect's own level is already low (serve/inkling_dialect.py DEFAULT_EFFORT), but nothing ever capped the LENGTH of the
+#: chain: on a small card an uncapped chain floods the context, and a plain serve — what an external user runs — has none of the
+#: per-request budget guard our LAN routers inject.  serve applies both keys family-generically (#1641: the config's
+#: reasoning_effort is the level of requests that name none; #123: its reasoning_budget_tokens the default thinking budget),
+#: so the installer only has to write them.  Same number as nanbeige / bienenelfe / cascade3 / q36 / qwen4.
+THINK_EFFORT = "low"
+THINK_BUDGET_TOKENS = 1024
+#: setup's `--effort` words -> the words serve's generic check accepts for EVERY family
+#: (serve/server_parts/http_api.py::clean_shared_defaults: none | low | medium | high; `off` is turned into `none` there,
+#: and `xhigh` exists for Qwen4/Muse only — for Inkling the dialect's own step above high is 0.99 = max, so high is the word).
+THINK_EFFORT_WORDS = {"off": "none", "none": "none", "low": "low", "medium": "medium", "high": "high", "xhigh": "high"}
+
+
+def think_guard_keys(asked: str | None = None) -> dict:
+    """The two run-config keys of the thinking guard: level low and a 1024-token thinking cap.
+    `asked` is a level the person named (`--effort`, or `--thinking` as its alias): it always wins over the guard's level,
+    the cap stays (a request naming its own budget still wins over that).  A word the family cannot say — `--thinking on`,
+    anything unknown — keeps the guard's level."""
+    return {"reasoning_effort": THINK_EFFORT_WORDS.get(str(asked or "").strip().lower(), THINK_EFFORT),
+            "reasoning_budget_tokens": THINK_BUDGET_TOKENS}
+
 #: ---- The 0.2.23 lineup (owner decision 2026-11-26): the three Strata packs, then GSQ-RCO IQ3_S, then Unsloth's UD-Q4_K_XL. Nothing else is offered. ----------------
 #: Every download is pinned to a Hugging Face commit, so a later upload to a repository never changes what an install fetches.
 STRATA_REPO = "strata-engine/Inkling-2-Mini-Strata"

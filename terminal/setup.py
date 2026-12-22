@@ -17200,6 +17200,9 @@ def install_inkling2(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
             inkling_family.DEFAULT_DRAFTER if drafter_asked in ("dflash2", "dspark") else inkling_family.default_drafting(ink_backend)),    # the choice, not today's missing file
         "parallel": par if par > 1 else inkling_family.DEFAULT_PARALLEL,
     }
+    guard = inkling_family.think_guard_keys(getattr(a, "effort", None) or getattr(a, "thinking", None))   # fork (2026-12-22, owner rule "Denk-Schutz ist Auslieferpflicht"): inkling was the one installer left without it.  Effort alone never capped the LENGTH of the chain (the 4 GB report of 22.12.: 26k+ thinking tokens on qwen4), and a plain serve has no per-request guard; serve applies both keys family-generically (#1641 / #123).  A level the person named with --effort / --thinking wins, a request naming its own budget wins.
+    cfg.update(guard)
+    ok(f"thinking: reasoning_effort {guard['reasoning_effort']}, reasoning_budget_tokens {guard['reasoning_budget_tokens']} (a request that names its own keeps its own; 0 in this config turns the cap off)")
     if use_ink_ls:
         cfg["layer_split"] = "auto"
     if hip:
