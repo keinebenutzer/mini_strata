@@ -12495,6 +12495,10 @@ NORTHMINI_RESERVE_BYTES = 128 * 1024 ** 2       # what the card keeps free
 # 21.12.2026): IQ4_XS carries more bytes per expert, so its cache is the smaller one.  The pair (size, cache) IS
 # the calibration - never mix a size with the other size's cache.  Per-token expert traffic: 583 MB (Q2_K_XL),
 # 844 MB (IQ4_XS) - the cache is what keeps that traffic off the PCIe lane, so it is the family's speed knob.
+# Q2_K_XL at 1950 loads to ~3982 of 4096 MiB: it needs the card FULLY free (the owner frees his - gpu-unlock,
+# no desktop holder).  With anything else on the GPU the first request dies in cuMemCreate; 1600 (3634 MiB,
+# 39.4 t/s measured 22.12.) is the fallback for a not-fully-free card, but 1950 stays the pinned best (owner
+# decision 22.12.2026: "1950 war der beste wert im llama test script").
 NORTHMINI_MOE_CACHE_MIB = {"Q2_K_XL": 1950, "IQ4_XS": 1450}
 NORTHMINI_SMALL_CARD_GIB = 6.5                  # the same band the Qwen4 helpers use: at or below this, the measured values stand
 NORTHMINI_MOE_CACHE_MAX_MIB = 8192              # the growth above the small card is a plan, not a measurement (see the delivery note)
