@@ -4298,6 +4298,63 @@ class MuseOutputParser(JsonOutputParser):
         return out + super().finish(reason)
 
 
+class Cohere2OutputParser(OutputParser):
+    """The parser for North-Mini-Code (arch cohere2moe): the pack's template ends the generation prompt INSIDE
+    `<|START_THINKING|>`, and the model switches channels with its own markers —
+    `<|END_THINKING|>` / `<|START_TEXT|>` / `<|START_ACTION|>[{"tool_name": F, "tool_input": {...}}]`
+    (serve/cohere2_dialect.py).  The base parser runs in content mode; the dialect emits the reasoning events and hands
+    the answer — and a tool call translated to the XML form the base parser reads — to it.
+    Without this class the base parser waits for `</think>`, which this family never writes: the whole reply, answer
+    included, lands in `reasoning_content` and `content` stays empty (the 0.2.38 delivery cycle's northmini failure)."""
+
+    #: serve reads the model's output with this parser, and its per-service `think_end` (the budget wrap-up, a forced
+    #: close) has to be the marker this family actually writes — see serve/server.py where `family_think_end` is applied.
+    family_think_end = "<|END_THINKING|>"
+
+    def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = False,
+                 recover: bool = False, declared_only: bool = False, deferred: bool = False):
+        super().__init__(thinking=False, tools=tools, stream_tools=stream_tools, recover=recover,
+                         declared_only=declared_only, deferred=deferred)
+        from serve import cohere2_dialect
+        self._dialect = cohere2_dialect.Cohere2Dialect(tools)
+        self.wrap_up = cohere2_dialect.WRAP_UP              # the budget is spent: close thinking, open the answer
+        self.wrap_up_short = cohere2_dialect.WRAP_UP_SHORT  # little room left: only the block's end
+
+    @property
+    def reasoning_now(self) -> bool:
+        """The model is inside its `<|START_THINKING|>` block (the base parser's own state stays "content")."""
+        return self._dialect.in_reasoning
+
+    @property
+    def clean(self) -> bool:
+        """A safe place to close the reasoning: nothing held, and between channels or inside the answer channel."""
+        return super().clean and not self._dialect.buf and self._dialect.state in ("between", "text")
+
+    def _dispatch(self, chunks: list[tuple[str, str]]) -> list[Event]:
+        out: list[Event] = []
+        saw = False
+        for kind, chunk in chunks:
+            if kind == "reasoning":
+                out.append(Event("reasoning", chunk))
+            elif kind == "literal":
+                out.append(Event("content", chunk))                  # an action body this module could not read: text, never a call
+            elif kind == "boundary":
+                self._reset_track()                                  # clear markdown fence state at a channel edge
+            else:
+                saw = True
+                out.extend(super().feed(chunk))
+        if not saw:
+            out.extend(super().feed(""))                             # a held call of the base parser is looked at on every feed
+        return out
+
+    def feed(self, delta: str) -> list[Event]:
+        return self._dispatch(self._dialect.feed_events(delta))
+
+    def finish(self, reason: str | None = None) -> list[Event]:
+        out = self._dispatch(self._dialect.feed_events("", final=True, reason=reason))
+        return out + super().finish(reason)
+
+
 def parser_for_template(source: str | None):
     """The OutputParser class for a chat template's text, by the tool-call form the template documents (serve/toolformat.py):
     the JSON form gets JsonOutputParser; the XML form every Strata model ships with, templates without tools, and forms nothing
@@ -4314,4 +4371,6 @@ def parser_for_template(source: str | None):
         return InklingOutputParser
     if kind == "muse":
         return MuseOutputParser
+    if kind == "cohere2":
+        return Cohere2OutputParser
     return JsonOutputParser if kind == "json" else OutputParser

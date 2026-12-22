@@ -5313,6 +5313,8 @@ class Service:
         self.family = None                            # the model family: set_family() below (None: the Qwen form)
         self.parser_cls = parser_for_template(getattr(template, "source", None))   # reads the model's output (reasoning, content, tool calls): by the template's tool-call form
         self.think_end = THINK_END
+        if getattr(self.parser_cls, "family_think_end", None):   # a family whose thinking block does not close with `</think>`:
+            self.think_end = self.parser_cls.family_think_end    # northmini writes `<|END_THINKING|>` — the budget wrap-up and a forced close must append the same
         # #567: a prompt re-encodes only what follows the last special token it shares with a recent prompt (the
         # same ids as a full encode: tools/strata_tokenizer.py PromptEncoder).  Tokenizers without resume points
         # encode in full.

@@ -174,5 +174,30 @@ class NorthminiTokenizer(unittest.TestCase):
         self.assertTrue(tk._split("hello 1234"))
 
 
+class RecipeMatchesTheOwnersScripts(unittest.TestCase):
+    """The 0.2.38 cycle CUDA-OOM'd at the calibrated cache 1950 because the recipe carried `--fit on` while BOTH of
+    the owner's measured scripts (northmini4.sh Q2_K_XL, northmini5.sh IQ4_XS) say `-fit off`.  A golden recipe is
+    only golden while it says what the measured runs say — these pins are that check."""
+
+    def _args(self, model):
+        return setup.northmini_recipe_args("/m.gguf", setup.NORTHMINI_DEFAULT_CONTEXT,
+                                           1950 if model == "Q2_K_XL" else 1450, "q4_0", model)
+
+    def test_fit_is_off_for_both_sizes(self):
+        for model in ("Q2_K_XL", "IQ4_XS"):
+            a = self._args(model)
+            self.assertEqual(a[a.index("--fit") + 1], "off", model)
+
+    def test_cache_reuse_follows_each_script(self):
+        for model, want in (("Q2_K_XL", "0"), ("IQ4_XS", "4096")):
+            a = self._args(model)
+            self.assertEqual(a[a.index("--cache-reuse") + 1], want, model)
+
+    def test_the_expert_cache_pair_is_the_calibration(self):
+        for model, want in (("Q2_K_XL", "1950"), ("IQ4_XS", "1450")):
+            a = self._args(model)
+            self.assertEqual(a[a.index("--moe-cache-mib") + 1], want, model)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

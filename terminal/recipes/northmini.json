@@ -18,7 +18,7 @@
     "--moe-cache-cpu-share",
     "0.35",
     "--fit",
-    "on",
+    "off",
     "--spec-type",
     "ngram-map-k4v",
     "--spec-draft-n-max",

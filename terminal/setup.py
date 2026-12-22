@@ -12576,6 +12576,7 @@ NORTHMINI_SMALL_CARD_GIB = 6.5                  # the same band the Qwen4 helper
 NORTHMINI_MOE_CACHE_MAX_MIB = 8192              # the growth above the small card is a plan, not a measurement (see the delivery note)
 NORTHMINI_BATCH = {"Q2_K_XL": ("512", "256"), "IQ4_XS": ("1024", "128")}   # -b/-ub as the owner measured them
 NORTHMINI_THREADS = {"Q2_K_XL": ("8", "8"), "IQ4_XS": ("6", None)}         # -t/-tb as the owner measured them
+NORTHMINI_CACHE_REUSE = {"Q2_K_XL": "0", "IQ4_XS": "4096"}                 # --cache-reuse as the owner measured them (his Q2_K_XL script leaves it off, his IQ4_XS script sets 4096)
 
 NORTHMINI_FAMILIES = {
     "northmini": {
@@ -14687,10 +14688,11 @@ def northmini_recipe_args(gguf, ctx, cache_mib, kv, model):
     threads, tbatch = NORTHMINI_THREADS.get(model, NORTHMINI_THREADS["Q2_K_XL"])
     return ["--model", str(gguf), "--max-context", str(ctx),
             "--cpu-moe", "--moe-cache-mib", str(cache_mib), "--moe-cache-cpu-share", "0.35",
-            # fit stays on, the way the owner started his measured runs: llama.cpp may pull the last
-            # layers back when the card gets tight.  The wrapper's default (-fit off) protects the
-            # calibrated --cpu-moe lines of the other families; here the measurement says otherwise.
-            "--fit", "on",
+            # -fit off, exactly as in BOTH of the owner's measured scripts (northmini4.sh / northmini5.sh).
+            # The 0.2.38 cycle ran `--fit on` on a wrong reading of those runs and CUDA-OOM'd after the first
+            # request at the calibrated cache 1950; the owner's fit-off runs load ~3982/4096 MiB at 1950 and
+            # answer at ~40 t/s.  llama.cpp must not pull layers back onto a card that is already full.
+            "--fit", "off",
             # the drafter of the owner's runs: ngram-map-k4v drafts from the prompt's own n-gram map,
             # so it needs no draft file and no draft layers - the reason this family ships "without a
             # drafter" only ever meant without a DSpark/dflash2 file.
@@ -14702,10 +14704,10 @@ def northmini_recipe_args(gguf, ctx, cache_mib, kv, model):
             "--load-mode", "mlock",
             "-ctk", kv, "-ctv", kv, "-fa", "on", "-b", batch, "-ub", ubatch,
             "-t", threads, "-np", "1"] + (["-tb", tbatch] if tbatch else []) + [
-            # the owner's runs cap the prompt cache at 4096 MiB and leave cache_reuse off; the wrapper's
-            # own --cache-ram follows the context (64 GiB of host RAM here) and --jinja is what lets the
-            # engine apply the GGUF's own chat template
-            "--cache-ram", "4096", "--cache-reuse", "0", "--jinja"]
+            # the owner's runs cap the prompt cache at 4096 MiB and set cache_reuse per size (see
+            # NORTHMINI_CACHE_REUSE); the wrapper's own --cache-ram follows the context (64 GiB of host RAM
+            # here) and --jinja is what lets the engine apply the GGUF's own chat template
+            "--cache-ram", "4096", "--cache-reuse", NORTHMINI_CACHE_REUSE.get(model, "0"), "--jinja"]
 
 
 def install_northmini(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):

@@ -23,6 +23,7 @@ _LING32 = ("<tool_call>{function-name}", "<arg_key>{arg-key-1}</arg_key>")     #
 _NEMOCHONK = ("[TOOL_CALLS]", "[ARGS]", "[MODEL_SETTINGS]")      # NemoChonk-Nano-95B-A7B (Mistral Tekken v15): `[TOOL_CALLS]NAME[ARGS]{json}`, the pack's own template
 _INKLING2 = "<|content_invoke_tool_json|>"   # Thinking Machines Inkling-2-Mini: tool_declare<|content_xml|> + <|content_invoke_tool_json|>
 _MUSE = "<atem:function_calls>"      # Muse Glimmer: Meta's ATEM spelling, `<atem:invoke name="F"><atem:parameter name="K">V</atem:parameter>`, in a channel sent to the tool's name
+_COHERE2 = ("<|START_THINKING|>", "<|START_ACTION|>")   # North-Mini-Code (Cohere chat format): thinking/text/action channels as `<|START_ACTION|>[{"tool_name": F, "tool_input": {...}}]` (serve/cohere2_dialect.py)
 _XML_OPEN = re.compile(r"<function=[^>]*>")
 
 
@@ -42,6 +43,8 @@ def tool_format(source: str) -> str:
         return "inkling2"
     if _MUSE in source:
         return "muse"
+    if all(part in source for part in _COHERE2):
+        return "cohere2"
     has_call = "<tool_call>" in source
     if has_call and _XML_OPEN.search(source) and "<parameter=" in source:
         return "xml"
