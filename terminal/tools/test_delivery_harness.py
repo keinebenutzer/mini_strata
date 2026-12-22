@@ -77,6 +77,9 @@ class DeliveryHarness(unittest.TestCase):
             "llama_print_timing": ("0.08.553.090 I slot print_timing: id  0 | task 10 |"
                                    "        eval time =     291.32 ms /    30 tokens"
                                    " (   10.05 ms per token,    99.55 tokens per second)"),
+            "serve_own_line": ("strata serve: prompt 53 tokens = 0 reused + 53 read in 557 ms"
+                               " (95.2 tok/s), 81 generated in 813 ms (99.55 tok/s),"
+                               " drafts accepted 47 of 109, 1 checkpoints"),
         }
         for name, line in fixtures.items():
             got = None

@@ -102,6 +102,8 @@ if log:
         hits = re.findall(r"eval time:.*?\(([\d.]+) tokens per second", txt)
     if not hits:  # llama.cpp print_timing (0.2.38 klapp live): "eval time = 291.32 ms / 30 tokens ( 10.05 ms per token, 99.55 tokens per second)"
         hits = re.findall(r"eval time\s*=.*?,\s*([\d.]+)\s+tokens per second", txt)
+    if not hits:  # strata serve's own line (0.2.38 klapp live): "4 generated in 108 ms (37.2 tok/s)"
+        hits = re.findall(r"generated in \d+ ms \(([\d.]+) tok/s\)", txt)
     if hits:
         tps = float(hits[-1])
 floor = th.get("min_decode_tps")
