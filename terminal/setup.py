@@ -141,6 +141,7 @@ HF_REVISIONS = {
     "keinebenutzer/Bienenelfe-Mini-FREI": "47fbd7c1bd88e4d6f78724fd7be39c9d55e7a666",         # 2026-12-16 (fixed rebuild: Heretic trial 132, refusals 0/100, KL 0.46; replaces the too-aggressive first abliteration at 71d8b579)
     "onemunanoyo/Bienenelfe-Mini-Abliterated-GGUF": "d4934195a00dde3f22d2972afb61d85bd13df94f",  # 2026-12-17 (community abliteration of the same base, Apache 2.0; a third-party artifact, not our FREI)
     "netprojects/Nemotron-Labs-Cascade-3-30B-A3B-GGUF": "bb7bec897ba6ae4fcfce8912bbd06d1d5d48a68a",  # 2026-12-20 (verified via HF API; the LayerFit 2-bit builds of NVIDIA Cascade-3)
+    "unsloth/North-Mini-Code-1.0-GGUF": "e306bb4bf0df610f5471d97a01de2b6e0b24d356",                 # 2026-12-21 (verified via HF API; the UD quants of Cohere North-Mini-Code-1.0)
 }
 
 
@@ -8722,7 +8723,7 @@ def choices_from_config(cfg_path: Path) -> dict:
     if custom_models.is_custom_cfg(cfg):               # a custom build is read as the published size it is run as (base_family, base_model), whatever its own tag says
         tag = custom_models.FAMILY_TAGS.get(cfg["base_family"], "") + str(cfg.get("base_model") or "")
     special_fams = {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES,
-                    **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **CASCADE3_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES}
+                    **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **CASCADE3_FAMILIES, **NORTHMINI_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES}
     own = next((f for f, d in special_fams.items() if tag.startswith(d["tag"])), None)
     if own is not None:                                # Qwen3.6 / Hy4-Flash / Inkling-2-Mini: own sizes; no Flash-Next KV / projection settings
         d = special_fams[own]
@@ -8773,7 +8774,7 @@ def choices_from_config(cfg_path: Path) -> dict:
 
 def calibration_targets(have: list, model: str | None, family: str | None) -> list:
     """#2036: the installed configs `--calibrate --model X` (and/or --family) means; every config with neither."""
-    skip = set(OWN_PATH_FAMILIES) | set(HY4_FAMILIES) | set(INKLING_FAMILIES) | set(LING32_FAMILIES) | set(MINICPM5_FAMILIES) | set(NANBEIGE_FAMILIES) | set(BIENENELFE_FAMILIES) | set(CASCADE3_FAMILIES) | set(NEMOCHONK_FAMILIES) | set(QWEN4_FAMILIES)
+    skip = set(OWN_PATH_FAMILIES) | set(HY4_FAMILIES) | set(INKLING_FAMILIES) | set(LING32_FAMILIES) | set(MINICPM5_FAMILIES) | set(NANBEIGE_FAMILIES) | set(BIENENELFE_FAMILIES) | set(CASCADE3_FAMILIES) | set(NORTHMINI_FAMILIES) | set(NEMOCHONK_FAMILIES) | set(QWEN4_FAMILIES)
     have = [c for c in have if not config_is_custom(c)]      # a custom build is the person's own files: calibration would rewrite the settings of the official size it is run as
     if not (model or family):
         return [c for c in have if choices_from_config(c)["family"] not in skip]
@@ -12463,6 +12464,144 @@ def cascade3_dense_fits(vram_gib: float, model_bytes: int, ctx: int, kv: str = C
     return dense + cascade3_kv_bytes(ctx, kv) + CASCADE3_BUFFER_BYTES + CASCADE3_RESERVE_BYTES <= vram_gib * 1024 ** 3
 
 
+NORTHMINI_LLAMA_REF = None   # the lane pin answers (llama_engine.LLAMA_PIN), like Bienenelfe and Cascade-3
+NORTHMINI_FILES = {
+    "North-Mini-Code-1.0-UD-Q2_K_XL.gguf": (10480001120, "3d4687064b2309d79094481ca638b8556d5fa1b720b54d9a3b09cea2f8130ef5"),
+    "North-Mini-Code-1.0-UD-IQ4_XS.gguf": (15230132320, "34565d2cbce8202e7baacce74845e34852038f95c0f612398c3b794524a945c0"),
+}
+NORTHMINI_DEFAULT_CONTEXT = 65536               # the owner's measured 4 GB line of 21.12.2026 (both sizes ran 65536 on an RTX A2000 4 GB)
+NORTHMINI_KV = "q4_0"                           # -ctk/-ctv in both measured runs
+NORTHMINI_THINK_BUDGET = 1024                   # the llama-lane family pattern (nanbeige/cascade3/bienenelfe); the owner's own scripts ran 256
+NORTHMINI_LAYERS_TOTAL = 49                     # cohere2moe.block_count
+NORTHMINI_DENSE_LAYERS = 1                      # cohere2moe.leading_dense_block_count
+NORTHMINI_EXPERT_LAYERS = 48                    # the MoE levels: 128 experts each, 8 routed (+ shared), expert_ff 768
+NORTHMINI_EXPERT_COUNT = 128
+NORTHMINI_EXPERTS_PER_TOKEN = 8
+NORTHMINI_FULL_ATTENTION_LAYERS = 13            # sliding_window_pattern [F,T,T,T,...]: 13 levels pay for the whole context
+NORTHMINI_SWA_LAYERS = 36                       # the rest keep only the 4096-token window
+NORTHMINI_WINDOW = 4096                         # cohere2moe.attention.sliding_window
+NORTHMINI_KV_VALUES_PER_LAYER_TOKEN = 2 * 128 * 4   # K and V x key/value length 128 x 4 KV heads
+NORTHMINI_KV_BYTES_PER_VALUE = {"q8_0": 1.125, "q4_0": 0.5625, "fp16": 2.0}
+# What the card must hold besides the expert cache and the KV: every tensor that is NOT a routed expert
+# (attention, embeddings, head, router, norms), summed tensor by tensor from the GGUF tensor tables -
+# experts + these = the file size exactly (9,394,135,136 + 1,085,865,984 and 13,606,264,928 + 1,623,867,392).
+NORTHMINI_DENSE_BYTES = {"Q2_K_XL": 1085865984, "IQ4_XS": 1623867392}
+# compute buffers + llama.cpp overhead, calibrated to the owner's live IQ4_XS run of 21.12.2026: that server
+# held 3944 MiB on the card = dense 1549 MiB + KV 549 MiB + expert cache 1450 MiB + these 400 MiB.
+NORTHMINI_BUFFER_BYTES = 400 * 1024 ** 2
+NORTHMINI_RESERVE_BYTES = 128 * 1024 ** 2       # what the card keeps free
+# The GPU expert cache per size, exactly as the owner measured it on the 4 GB card (northmini4.sh / northmini5.sh,
+# 21.12.2026): IQ4_XS carries more bytes per expert, so its cache is the smaller one.  The pair (size, cache) IS
+# the calibration - never mix a size with the other size's cache.  Per-token expert traffic: 583 MB (Q2_K_XL),
+# 844 MB (IQ4_XS) - the cache is what keeps that traffic off the PCIe lane, so it is the family's speed knob.
+NORTHMINI_MOE_CACHE_MIB = {"Q2_K_XL": 1950, "IQ4_XS": 1450}
+NORTHMINI_SMALL_CARD_GIB = 6.5                  # the same band the Qwen4 helpers use: at or below this, the measured values stand
+NORTHMINI_MOE_CACHE_MAX_MIB = 8192              # the growth above the small card is a plan, not a measurement (see the delivery note)
+NORTHMINI_BATCH = {"Q2_K_XL": ("512", "256"), "IQ4_XS": ("1024", "128")}   # -b/-ub as the owner measured them
+
+NORTHMINI_FAMILIES = {
+    "northmini": {
+        "title": "North-Mini-Code-1.0",
+        "by": "Cohere; GGUFs by unsloth",
+        "arch": "cohere2moe",
+        "about": "30B coding mixture of experts with ~3B active (49 layers: 1 dense + 48 MoE levels with 128 experts, 8 routed; sliding-window attention 4096 in a 1-in-4 pattern); runs on llama.cpp only - the experts stream from system RAM",
+        "hf": hf("unsloth/North-Mini-Code-1.0-GGUF"),
+        "file": "North-Mini-Code-1.0-UD-{q}.gguf",
+        "tag": "northmini-",
+        "name": "north-mini-code-1.0",
+        "license": "Apache 2.0: https://www.apache.org/licenses/LICENSE-2.0 (Cohere / Cohere Labs)",
+        "models": {"Q2_K_XL": {"about": "Unsloth Dynamic 2-bit - the 4 GB pick, 10.5 GB file, 583 MB of expert traffic per token", "ram_gb": 16},
+                   "IQ4_XS": {"about": "4-bit - the quality pick, 15.2 GB file, 844 MB of expert traffic per token (needs the RAM and likes a bigger card)", "ram_gb": 24}},
+        "sha256": NORTHMINI_FILES,
+        # only the 13 full-attention levels grow with the context; the 36 sliding-window levels cost a flat
+        # 36 x 4096 x 1024 x 0.5625 B (~81 MiB at q4_0) no matter how long the conversation gets
+        "kv_bytes_per_token": NORTHMINI_FULL_ATTENTION_LAYERS * NORTHMINI_KV_VALUES_PER_LAYER_TOKEN * 0.5625,
+    }
+}
+
+
+def northmini_folder(a) -> Path:
+    """Where the North-Mini-Code files live: --gguf-dir (the person's own folder or file), else the family's usual place -
+    Strata-data/models/northmini beside the install."""
+    if getattr(a, "gguf_dir", None):
+        p = Path(a.gguf_dir)
+        return p.parent if p.is_file() else p
+    if getattr(a, "models_dir", None):
+        return Path(a.models_dir) / "northmini"
+    data, _ = data_folder_for(a)
+    return data / "models" / "northmini"
+
+
+def northmini_have(a, dst: Path) -> bool:
+    if not dst.is_file():
+        return False
+    if done(dst) or bool(getattr(a, "gguf_dir", None)):
+        return True
+    pin = NORTHMINI_FILES.get(dst.name)
+    return bool(pin and dst.stat().st_size == pin[0] and not dst.with_name(dst.name + ".part").exists())
+
+
+def northmini_fetch(a, table: dict, name: str, folder: Path, own: bool) -> Path:
+    """One North-Mini-Code file in `folder`, whole and checked: already there, or downloaded from Hugging Face and
+    verified against its pinned size and SHA-256 (NORTHMINI_FILES)."""
+    dst = folder / name
+    if northmini_have(a, dst):
+        ok(f"{name} already downloaded")
+        verify_sha256(dst, *table["sha256"][name], own=own)
+        return dst
+    if own:
+        fail(f"{dst} is missing", f"put {name} in {folder}, or drop --gguf-dir to download it")
+    download(table.get("hf_by_file", {}).get(name, table["hf"]) + name, dst, name)
+    verify_sha256(dst, *table["sha256"][name], own=own)
+    return dst
+
+
+def northmini_kv_bytes(ctx: int, kv: str = NORTHMINI_KV) -> int:
+    """KV cache bytes for a context of `ctx`: the 13 full-attention levels pay for the whole context, the
+    36 sliding-window levels pay for the 4096-token window once.  At 65536 tokens that is ~549 MiB at q4_0 -
+    a linear estimate over all 49 levels would read ~2 GiB and cap the family to a quarter of its context."""
+    bpv = NORTHMINI_KV_BYTES_PER_VALUE.get(kv, NORTHMINI_KV_BYTES_PER_VALUE[NORTHMINI_KV])
+    return int((NORTHMINI_FULL_ATTENTION_LAYERS * ctx + NORTHMINI_SWA_LAYERS * NORTHMINI_WINDOW)
+               * NORTHMINI_KV_VALUES_PER_LAYER_TOKEN * bpv)
+
+
+def northmini_ctx_cap(vram_gib: float) -> int | None:
+    """The context this card runs North-Mini-Code at: the measured 64k on the 4 GB card, raised with the
+    card (the model was trained to 500k, but every token costs 7.3 KB of KV in the 13 full levels).
+    None when the VRAM is unknown."""
+    if vram_gib <= 0:
+        return None
+    if vram_gib <= 4.5:
+        return 65536
+    if vram_gib <= 12:
+        return 131072
+    return 262144
+
+
+def northmini_moe_cache_mib(vram_gib: float, model: str) -> int:
+    """The GPU expert cache for this card and size.  At or below the small card the owner's measured value
+    stands (Q2_K_XL 1950 MiB, IQ4_XS 1450 MiB on 4 GB).  Above it the cache grows into what the card still
+    holds after the dense side, the KV and the buffers - a plan for the bigger cards, NOT yet measured there:
+    the owner's hill-climb on a 12 GB card recalibrates it (the pair size/cache is the calibration)."""
+    base = NORTHMINI_MOE_CACHE_MIB.get(model, NORTHMINI_MOE_CACHE_MIB["Q2_K_XL"])
+    if vram_gib <= 0 or vram_gib <= NORTHMINI_SMALL_CARD_GIB:
+        return base
+    grown = base + int((vram_gib - NORTHMINI_SMALL_CARD_GIB) * 1024 * 0.5)
+    return max(base, min(grown, NORTHMINI_MOE_CACHE_MAX_MIB))
+
+
+def northmini_dense_fits(vram_gib: float, model_bytes: int, ctx: int, model: str = "Q2_K_XL",
+                         kv: str = NORTHMINI_KV) -> bool:
+    """True when everything the card must hold fits: the dense side (attention, embeddings, shared expert -
+    ~11 % of the file), the KV cache and the GPU expert cache the recipe asks for, plus buffers and reserve.
+    Every other routed expert streams from host RAM by design."""
+    if vram_gib <= 0 or model_bytes <= 0:
+        return True                                      # unknown card: the measured run decides
+    dense = NORTHMINI_DENSE_BYTES.get(model, int(model_bytes * 0.113))   # unknown size: the measured band
+    cache = northmini_moe_cache_mib(vram_gib, model) * 1024 ** 2
+    return dense + northmini_kv_bytes(ctx, kv) + cache + NORTHMINI_BUFFER_BYTES + NORTHMINI_RESERVE_BYTES <= vram_gib * 1024 ** 3
+
+
 def nanbeige_folder(a) -> Path:
     """Where the Nanbeige files live: --gguf-dir (the person's own folder or file), else the family's usual place -
     Strata-data/models/nanbeige beside the install (the data folder every other family's models live in)."""
@@ -14434,6 +14573,133 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     say()
     say("All set. Cascade-3 streams its 128 experts per layer from system RAM: keep ~"
         f"{fam['models'][model]['ram_gb']} GB free while it runs.")
+
+
+def install_northmini(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
+    """Steps 2-7 for Cohere North-Mini-Code-1.0 GGUF (`model`: UD-Q2_K_XL, UD-IQ4_XS).  The arch
+    `cohere2moe` is not in the Strata engine's family whitelist, so the family rides the llama.cpp lane
+    (the minicpm5 shape's protocol wrapper) on the lane pin - src/models/cohere2moe.cpp is native there
+    since PR #24260 (merged 13.06.2026, Merge 4988f6e86), so no source-build ref of its own is needed and
+    unsloth's card note 'build PR #24260' is simply outdated.  The 4 GB plan (the owner's measured runs of
+    21.12.2026, northmini4.sh / northmini5.sh on an RTX A2000 4 GB): every routed expert lives in system
+    RAM (--cpu-moe), llama.cpp's GPU expert cache keeps the HOT ones on the card (1950 MiB for Q2_K_XL,
+    1450 MiB for IQ4_XS - the pair is the calibration), --load-mode mlock pins the host copy so the
+    per-token expert traffic (583 / 844 MB) does not fault.  Both sizes ran 65536 tokens at ~40 t/s.
+    No drafter ships with the family yet: the official DSpark (CohereLabs/North-Mini-Code-1.0-dspark)
+    needs a llama.cpp loader that does not exist at the pin, and the GGUFs carry no MTP tensors."""
+    from strata_control import shape_engine, llama_engine
+    fam = NORTHMINI_FAMILIES[family]
+    say(f"  {fam['title']} - {fam['by']}: {fam['about']}")
+    ok(f"model: {fam['title']}")
+    say(f"  Its license: {fam['license']}")
+    if hip or amd:
+        fail(f"{fam['title']} runs on NVIDIA for now", "choose another family for this card")
+    if multi or (getattr(a, "parallel", None) or 1) != 1 or (getattr(a, "replicas", None) or 1) != 1:
+        fail("North-Mini-Code currently runs on one GPU with one inference slot", "choose one GPU with --gpu N")
+    names = list(fam["models"])
+    for i, m in enumerate(names, 1):
+        d = fam["models"][m]
+        gb = fam["sha256"][fam["file"].format(q=m)][0] / 1e9
+        say(f"  {i}) {m} {d['about']}; download ~{gb:.1f} GB, needs ~{d['ram_gb']} GB of RAM")
+    model = a.model or names[int(ask("Which size?", [str(i) for i in range(1, len(names) + 1)], "1", a.yes)) - 1]
+    if model not in fam["models"]:
+        fail(f"{fam['title']} has no {model} model file", "choose: " + ", ".join(fam["models"]))
+    ok(f"engine: llama.cpp on the lane pin {llama_engine.LLAMA_PIN['ref']} (the arch is native there; the same build serves MiniCPM5, Nanbeige, Bienenelfe and Cascade-3)")
+    ctx = a.context or NORTHMINI_DEFAULT_CONTEXT
+    if not 1 <= ctx <= 262144:
+        fail("North-Mini-Code context must be between 1 and 262144 tokens")
+    kv = getattr(a, "kv", None) or NORTHMINI_KV
+    if kv != NORTHMINI_KV:
+        warn(f"North-Mini-Code uses {NORTHMINI_KV} KV; other KV choices are not supported here")
+        kv = NORTHMINI_KV
+    vram_gib = float((gpu or {}).get("vram_gb") or 0.0)
+    cap = northmini_ctx_cap(vram_gib)
+    if cap is not None and cap < ctx:
+        warn(f"this card has {vram_gib:.1f} GB of VRAM: context capped from {ctx} to {cap} tokens "
+             f"(the measured band for North-Mini-Code on a card this size)")
+        ctx = cap
+    cache_mib = northmini_moe_cache_mib(vram_gib, model)
+    ok(f"context: {ctx} tokens, KV {kv}, GPU expert cache {cache_mib} MiB")
+    base_tag = run_tag(a, family, fam, model)
+    tag = base_tag
+    folder = northmini_folder(a)
+    own = bool(getattr(a, "gguf_dir", None))
+    gguf_name = fam["file"].format(q=model)
+    model_bytes = fam["sha256"][gguf_name][0]
+    left = 0.0 if northmini_have(a, folder / gguf_name) else model_bytes / 1e9
+    free = free_gb(folder) if folder.exists() or folder.parent.exists() else None
+    if left and free is not None and free < left:
+        fail(f"not enough free disk space in {folder}: need ~{left:.0f} GB, {free:.0f} GB free", "use --models-dir on a bigger drive")
+    if left and free is not None and free < left + 1:
+        warn(f"little free disk space in {folder}: {free:.1f} GB free for about {left:.1f} GB. Setup goes on and should fit")
+    step(3, "Python packages")
+    pip_install(runtime_packages(), "numpy, jinja2, regex, pyyaml, tqdm, requests, cmake, ninja, pillow, psutil, textual (the screens)")
+    SHAPE_ENGINE["shape"], SHAPE_ENGINE["title"] = shape_engine.MINICPM5_SHAPE, fam["title"]   # the llama.cpp component the whole lane shares
+    try:
+        eng = llama_engine.ensure_commit(shape_engine.MINICPM5_SHAPE, NORTHMINI_LLAMA_REF, say=say)
+    except OSError as exc:
+        fail(f"the llama.cpp engine for the lane pin {llama_engine.LLAMA_PIN['ref']!r} could not be resolved, built or installed: {exc}",
+             "North-Mini-Code runs on the pinned llama.cpp lane; without the pin it would ride a release pack that "
+             "predates its model. Check the internet connection and the CUDA toolkit (nvcc on PATH or CUDA_HOME "
+             "set), then run this again - nothing is built twice")
+    lib_dirs = [str(eng)]
+    exe = engine_exe(eng)
+    ok(f"engine: {eng / shape_engine.exe_name(shape_engine.MINICPM5_SHAPE)}")
+    step(5, f"downloading {fam['title']} {model}")
+    folder.mkdir(parents=True, exist_ok=True)
+    gguf = northmini_fetch(a, fam, gguf_name, folder, own).resolve()
+    ok(f"model file: {gguf}")
+    from gguf_reader import GGUFFile
+    md = GGUFFile(gguf).metadata
+    if md.get("general.architecture") != fam["arch"] or not md.get("tokenizer.chat_template"):
+        fail(f"expected a North-Mini-Code GGUF of architecture {fam['arch']} with its original tokenizer and chat template")
+    # --gpu-layers is not the family's knob: every routed expert lives in host RAM on purpose (9.3-13.5 GB
+    # of experts never fit a small card); what the card holds is the dense side plus the expert CACHE.
+    if getattr(a, "gpu_layers", None):
+        warn("--gpu-layers is not North-Mini-Code's knob: every expert streams from system RAM, the card holds the dense side plus the expert cache")
+    if not northmini_dense_fits(vram_gib, model_bytes, ctx, model, kv):
+        warn(f"the dense side of {gguf_name} plus {ctx} tokens of KV plus the {cache_mib} MiB expert cache may not fit "
+             f"{vram_gib:.1f} GB of VRAM - lower --context, or pick the other size; the experts already stream from system RAM")
+    ok(f"expert cache on the GPU: {cache_mib} MiB of the {NORTHMINI_EXPERT_COUNT} experts per layer "
+       f"(the rest streams from system RAM, {NORTHMINI_EXPERTS_PER_TOKEN} are read per token)")
+    step(6, "preparing the model for Strata")
+    data, _ = data_folder_for(a)
+    pack = data / "packs" / tag.lower()
+    run([sys.executable, str(ROOT / "tools" / "strata_tokenizer.py"), "--gguf", str(gguf), "--out", str(pack)], env=dict(os.environ))
+    ok(f"tokenizer: {pack / 'tokenizer'}")
+    step(7, "writing the start script")
+    # the measured 4 GB recipe of 21.12.2026: --cpu-moe keeps every expert in host RAM (the WRAPPER's named
+    # knob - naming it stops the wrapper from adding its own --n-cpu-moe), --moe-cache-mib/-cpu-share put the
+    # hot experts on the card, --load-mode mlock pins the host copy against paging.  Sampling per the owner's
+    # runs (temp 0.15, top_k 20, top_p 0.9), NOT the model card's 1.0/0.95: the owner's setting won on this
+    # model.  Thinking capped by --reasoning-budget and closed cleanly by --reasoning-budget-message.
+    batch, ubatch = NORTHMINI_BATCH.get(model, NORTHMINI_BATCH["Q2_K_XL"])
+    args = ["--model", str(gguf), "--max-context", str(ctx),
+            "--cpu-moe", "--moe-cache-mib", str(cache_mib), "--moe-cache-cpu-share", "0.35",
+            "--reasoning-budget", str(NORTHMINI_THINK_BUDGET),
+            "--reasoning-budget-message", "\nENDE des laut Denkens",
+            "--temp", "0.15", "--top-k", "20", "--top-p", "0.9", "--min-p", "0.0", "--repeat-penalty", "1.0",
+            "--load-mode", "mlock",
+            "-ctk", kv, "-ctv", kv, "-fa", "on", "-b", batch, "-ub", ubatch, "-np", "1"]
+    cfg = {"exe": exe, "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
+           "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"], "backend": "cuda",
+           "gpu": gpu["index"], "gpus_asked": True, "parallel": 1,
+           "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port,
+           "drafting": "off", "reasoning_effort": "low", "reasoning_budget_tokens": NORTHMINI_THINK_BUDGET,
+           "family": family, "model_size": model, "ram_required_gb": fam["models"][model]["ram_gb"]}
+    if a.host:
+        cfg["host"] = a.host
+    if a.api_key:
+        cfg["api_key"] = a.api_key
+    cfg_path = home() / f"strata-{tag.lower()}.json"
+    write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, after_carry=None)
+    script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
+    ok(f"start script: {script.name}")
+    say()
+    say("All set. North-Mini-Code reads 8 of its 128 experts per layer on every token, straight from system RAM:")
+    say(f"keep ~{fam['models'][model]['ram_gb']} GB free while it runs, and close the programs that compete for that memory.")
+    if vram_gib > NORTHMINI_SMALL_CARD_GIB:
+        say(f"On a card this size the expert cache (--moe-cache-mib {cache_mib}) is the speed knob - it is a plan here, not yet measured above 4 GB.")
 
 
 
@@ -17869,19 +18135,20 @@ def main() -> int:
     _ling_ask = _ling_ask or _nemo_ask                  # NemoChonk-Nano-95B-A7B goes on below like Ling-3.2-Air (its own Mac path, mac_nemochonk_setup)
     if sys.platform == "darwin" and not CONTROL and not _hy4_ask and not _ink_ask and not _ling_ask:       # a Mac: metal/setup_mac.py (the Metal engine); the app (Control mode), Hy4-Flash and Inkling-2-Mini go on below.
         return mac_setup(sys.argv[1:])                 # (after the retired names above, so a Mac gets the same sentence and exit 2, M1 11-16)
-    if (_peek("--family") and _peek("--family") not in {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **CASCADE3_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES}) \
+    if (_peek("--family") and _peek("--family") not in {**FAMILIES, **OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **CASCADE3_FAMILIES, **NORTHMINI_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES}) \
             or (_peek("--model") and not _peek("--family") and model_alias(_peek("--model")) not in MODELS
-                and not any(model_alias(_peek("--model")) in sizes_of_family(f) for f in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **CASCADE3_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES}.values())):
+                and not any(model_alias(_peek("--model")) in sizes_of_family(f) for f in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **CASCADE3_FAMILIES, **NORTHMINI_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES}.values())):
         feed_models_setup(_peek("--feed"))             # a name the built-in tables do not know may be a model of the signed feed
         if _peek("--family") in FEED_UNAVAILABLE:
             fail(f"{FEED_UNAVAILABLE[_peek('--family')]['title']} is {FEED_UNAVAILABLE[_peek('--family')]['reason']}")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--family", choices=list(FAMILIES) + list(PREVIEW_FAMILIES) + list(HY4_FAMILIES) + list(INKLING_FAMILIES) + list(LING32_FAMILIES) + list(MINICPM5_FAMILIES) + list(NANBEIGE_FAMILIES) + list(BIENENELFE_FAMILIES) + list(CASCADE3_FAMILIES) + list(NEMOCHONK_FAMILIES) + list(QWEN4_FAMILIES),
+    ap.add_argument("--family", choices=list(FAMILIES) + list(PREVIEW_FAMILIES) + list(HY4_FAMILIES) + list(INKLING_FAMILIES) + list(LING32_FAMILIES) + list(MINICPM5_FAMILIES) + list(NANBEIGE_FAMILIES) + list(BIENENELFE_FAMILIES) + list(CASCADE3_FAMILIES) + list(NORTHMINI_FAMILIES) + list(NEMOCHONK_FAMILIES) + list(QWEN4_FAMILIES),
                     help="nemochonk = Mistral 5 Nano NemoChonk-Nano-95B-A7B (Ultra / Compact; --tier, --effort, --kv, --parallel), qwen = Qwen3.8-Flash-Next, swift = Swift 1.5, qwen36 = Qwen3.6-35B-A3B (pictures with --vision, "
                          "several requests at once with --parallel; docs/QWEN36.md), ornith = Ornith-1.5-35B-A3B (the same engine path; Q4_K_M / Q5_K_M / Q6_K / Q8_0), hy4-flash = Tencent Hy4-Flash (SQ-64 / SQ-96 / SQ-128), "
                          "inkling-2-mini = Thinking Machines Inkling-2-Mini (SQ-20 / SQ-15 / SQ-10 / GSQ-RCO-IQ3_S / UD-Q4_K_XL), "
                          "ling-3.2-air = inclusionAI Ling-3.2-Air (SQ-96; --tier, --thinking), "
                          "cascade3 = NVIDIA Nemotron-Labs-Cascade-3-30B-A3B (LayerFit Q2_0_M / Q2_0 on the llama.cpp lane; the experts stream from system RAM), "
+                         "northmini = Cohere North-Mini-Code-1.0 (UD-Q2_K_XL / UD-IQ4_XS on the llama.cpp lane; the 128 experts stream from system RAM, a GPU expert cache keeps the hot ones close), "
                          "qwen4-35b-a3b = Qwen Qwen4-35B-A3B (Compact / Balanced / Ultra; --ple, --thinking)")
     ap.add_argument("--model", type=model_alias, choices=list(dict.fromkeys([*MODELS, *(m for f in PREVIEW_FAMILIES.values()
                                                                        for m in f["models"]), *(m for f in HY4_FAMILIES.values() for m in f["models"]),
@@ -17891,6 +18158,7 @@ def main() -> int:
                                                                        *(m for f in NANBEIGE_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in BIENENELFE_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in CASCADE3_FAMILIES.values() for m in f["models"]),
+                                                                       *(m for f in NORTHMINI_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in NEMOCHONK_FAMILIES.values() for m in f["models"]),
                                                                        *(m for f in QWEN4_FAMILIES.values() for m in f["models"])])))
     ap.add_argument("--context", type=int)
@@ -18136,8 +18404,8 @@ def main() -> int:
     if getattr(a, "dsv41_package", None):              # DeepSeek's engine package: no longer offered (strata_control/retired.py)
         say("  " + retired.NOT_OFFERED)
         return 2
-    if a.model and a.model not in MODELS and a.family not in PREVIEW_FAMILIES and a.family not in HY4_FAMILIES and a.family not in INKLING_FAMILIES and a.family not in LING32_FAMILIES and a.family not in MINICPM5_FAMILIES and a.family not in NANBEIGE_FAMILIES and a.family not in BIENENELFE_FAMILIES and a.family not in CASCADE3_FAMILIES and a.family not in NEMOCHONK_FAMILIES and a.family not in QWEN4_FAMILIES:
-        ap.error(f"--model {a.model} is a size of " + ", ".join(f"--family {f}" for f, d in {**PREVIEW_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **CASCADE3_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES}.items()
+    if a.model and a.model not in MODELS and a.family not in PREVIEW_FAMILIES and a.family not in HY4_FAMILIES and a.family not in INKLING_FAMILIES and a.family not in LING32_FAMILIES and a.family not in MINICPM5_FAMILIES and a.family not in NANBEIGE_FAMILIES and a.family not in BIENENELFE_FAMILIES and a.family not in CASCADE3_FAMILIES and a.family not in NORTHMINI_FAMILIES and a.family not in NEMOCHONK_FAMILIES and a.family not in QWEN4_FAMILIES:
+        ap.error(f"--model {a.model} is a size of " + ", ".join(f"--family {f}" for f, d in {**PREVIEW_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **CASCADE3_FAMILIES, **NORTHMINI_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES}.items()
                                                               if a.model in sizes_of_family(d)))
     if a.set_source:                                   # the Download source setting: kept beside settings.json (source_home(), tools/download_source.py); nothing is downloaded
         path = download_source.save(source_home(), a.set_source)
@@ -18220,7 +18488,7 @@ def main() -> int:
         else:
             a.gpu = order[0]
     _fams = {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES,
-             **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **CASCADE3_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES}
+             **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **CASCADE3_FAMILIES, **NORTHMINI_FAMILIES, **NEMOCHONK_FAMILIES, **QWEN4_FAMILIES}
     say("Strata - " + (_fams[a.family]["title"] if a.family in _fams else "Qwen3.8-Flash-Next")
         + " on a normal PC (a GPU + system RAM + CPU)")
     have = installed_configs()
@@ -18301,9 +18569,9 @@ def main() -> int:
         targets = calibration_targets(have, a.model, a.family)
         if not targets:                                # #2036: --model names a model that is not installed
             names = ", ".join(sorted({choices_from_config(c)["model"] or c.stem for c in have}))
-            own_fams = set(OWN_PATH_FAMILIES) | set(HY4_FAMILIES) | set(INKLING_FAMILIES) | set(LING32_FAMILIES) | set(MINICPM5_FAMILIES) | set(NANBEIGE_FAMILIES) | set(BIENENELFE_FAMILIES) | set(CASCADE3_FAMILIES)
+            own_fams = set(OWN_PATH_FAMILIES) | set(HY4_FAMILIES) | set(INKLING_FAMILIES) | set(LING32_FAMILIES) | set(MINICPM5_FAMILIES) | set(NANBEIGE_FAMILIES) | set(BIENENELFE_FAMILIES) | set(CASCADE3_FAMILIES) | set(NORTHMINI_FAMILIES)
             installed_own = sorted({choices_from_config(c)["family"] for c in have} & own_fams)
-            own_models = {m for f in own_fams for m in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **CASCADE3_FAMILIES}[f].get("models", {})}
+            own_models = {m for f in own_fams for m in {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **CASCADE3_FAMILIES, **NORTHMINI_FAMILIES}[f].get("models", {})}
             asked_own = a.family in own_fams or str(a.model or "").upper() in own_models
             if installed_own and (asked_own or not (a.model or a.family)):   # fork (mini_strata): qwen36/Inkling ARE installed — calibration just does not apply to their engine path
                 fail(f"--calibrate: {' or '.join(installed_own)} runs on its own engine path: --calibrate tunes the Flash-Next engine settings and has nothing to measure here",
@@ -18590,17 +18858,18 @@ def main() -> int:
     # fork (07.12.2026, note updated 2026-12-16): the model menu lists this fork's families - Qwen3.6 (qwen36), MiniCPM5,
     # Nanbeige, Bienenelfe, Qwen4 and, since the owner decision of 2026-12-16 ("full integration of our own quant"),
     # Inkling-2-Mini again (our Inkling-MINI IQ2_XXS build is the small-card pick below 11 GiB of card memory).
+    # Since 2026-12-21 also North-Mini-Code-1.0 (Cohere's coding MoE on the llama.cpp lane).
     # The Flash-Next families (qwen, swift, coder, unsloth, gyro, nvfp4), Ornith, Hy4-Flash and Ling-3.2 are off the
     # menu; --family still installs any of them.  Qwen4 is runnable now: our own Qwen4-MINI IQ2_XXS build (4 GB cards, 2026-12-09) installs from Hugging Face with its Loop adapter.
     fams = []
-    rest = [f for f in OWN_PATH_FAMILIES if f == "qwen36"] + [*MINICPM5_FAMILIES, *NANBEIGE_FAMILIES, *BIENENELFE_FAMILIES, *CASCADE3_FAMILIES, *QWEN4_FAMILIES] + [f for f in INKLING_FAMILIES if inkling_offered(a)]   # fork: qwen36 only, no ornith; inkling back on the menu (2026-12-16); NemoChonk stays --family-only (it is an upstream family, not one of ours)
+    rest = [f for f in OWN_PATH_FAMILIES if f == "qwen36"] + [*MINICPM5_FAMILIES, *NANBEIGE_FAMILIES, *BIENENELFE_FAMILIES, *CASCADE3_FAMILIES, *NORTHMINI_FAMILIES, *QWEN4_FAMILIES] + [f for f in INKLING_FAMILIES if inkling_offered(a)]   # fork: qwen36 only, no ornith; inkling back on the menu (2026-12-16); NemoChonk stays --family-only (it is an upstream family, not one of ours)
     if a.family:
         family = a.family
     else:
         cyan, reset = menu_colour("36")
         rec_fam = "qwen36" if "qwen36" in rest else rest[0]      # fork: the own-path 2-bit model is the recommendation
         for i, f in enumerate(rest, 1):
-            d = {**OWN_PATH_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **CASCADE3_FAMILIES, **QWEN4_FAMILIES, **INKLING_FAMILIES}[f]
+            d = {**OWN_PATH_FAMILIES, **MINICPM5_FAMILIES, **NANBEIGE_FAMILIES, **BIENENELFE_FAMILIES, **CASCADE3_FAMILIES, **NORTHMINI_FAMILIES, **QWEN4_FAMILIES, **INKLING_FAMILIES}[f]
             note = ""                                          # fork (09.12.2026): Qwen4 is runnable (our Qwen4-MINI build): the old "[not implemented yet]" note is gone
             say(f"  {i}) {cyan}{d['title']:20s}{reset} {d['by']} - {d['about']}{note}"
                 + ("   (recommended for this PC)" if f == rec_fam else ""))
@@ -18622,6 +18891,8 @@ def main() -> int:
         return install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in CASCADE3_FAMILIES:
         return install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
+    if family in NORTHMINI_FAMILIES:                   # North-Mini-Code-1.0: the llama.cpp lane of the pinned commit (the arch is native there), its own steps 2-7
+        return install_northmini(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in NEMOCHONK_FAMILIES:                   # NemoChonk-Nano-95B-A7B: its own engine program (strata-nemochonk), Ultra or Compact, the memory tier by the PC, its own steps 2-7
         return install_nemochonk(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted)
     if family in QWEN4_FAMILIES:                       # Qwen4-35B-A3B: the engine of the shape q4_lite (strata-q4-lite), the build by the PC, its own steps 2-7

@@ -11258,6 +11258,12 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                 tok.add_bos_token = bool(tcfg.get("add_bos_token", True))
                 if not (tpath / "chat_template.jinja").is_file():
                     ap.error("Cascade-3 (tekken) requires its original GGUF chat template")
+            if tok.pre in ("tiny_aya", "cohere2moe"):
+                # North-Mini-Code: llama.cpp takes add_bos from the GGUF for tiny_aya (no override in the
+                # L2752 registration; the file asks for it), and the serve prepends it like the lane's others.
+                tok.add_bos_token = bool(tcfg.get("add_bos_token", True))
+                if not (tpath / "chat_template.jinja").is_file():
+                    ap.error("North-Mini-Code (tiny_aya) requires its original GGUF chat template")
         except ST.UnknownPreTokenizer as e:             # a model with its own splitting rule: stop here, never split with another's
             ap.error(f"the model's tokenizer ({tpath}): {e}")
     if a.engine == "strata" and not cfg.get("arch") and arch_from_tokenizer(None, tcfg.get("pre")):

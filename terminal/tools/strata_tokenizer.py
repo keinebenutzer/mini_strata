@@ -174,6 +174,28 @@ TEKKEN_PATTERNS = (r"\p{N}", TEKKEN_PATTERN)
 TEKKEN_PRES = ("tekken",)
 
 
+# North-Mini-Code-1.0's pre-tokenizer: GGUF `tokenizer.ggml.pre = "tiny_aya"` (and the arch name
+# "cohere2moe") map to LLAMA_VOCAB_PRE_TYPE_TINY_AYA (llama.cpp src/llama-vocab.cpp at LLAMA_PIN
+# 2af3213395db, L501/L2752): clean_spaces off, NO ignore_merges, add_bos from the GGUF (True here).
+# The split is the o200k shape WITH contraction arms and a `[\r\n/]*` tail on the punctuation arm; the
+# digit alternative is its OWN entry `\p{N}{1,3}`, which llama.cpp runs through
+# unicode_regex_split_custom_digits ("digit runs in groups of 3 from the left", shared with minicpm5) -
+# a plain greedy `\p{N}{1,3}` produces exactly those groups, so the two-pattern sequence reproduces it
+# (the same reasoning the minicpm5 sequence above already relies on).  Byte-level BPE (GGUF
+# tokenizer.ggml.model = "gpt2"), ignore_merges False.
+TINY_AYA_PATTERN = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+"
+    r"(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])?"
+    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])?"
+    r"| ?[^\s\p{L}\p{N}]+[\r\n/]*"
+    r"|\s*[\r\n]+"
+    r"|\s+(?!\S)"
+    r"|\s+"
+)
+TINY_AYA_PATTERNS = (TINY_AYA_PATTERN, r"\p{N}{1,3}")
+TINY_AYA_PRES = ("tiny_aya", "cohere2moe")     # llama.cpp maps both names to the one rule (L2752-2754)
+
+
 def _sequence_findall(patterns, text: str) -> list[str]:
     """llama.cpp's unicode_regex_split: the pieces of `text` after each pattern in turn splits every piece into its
     matches and the unmatched spans between them."""
@@ -223,6 +245,8 @@ def pre_tokenizer_kind(pre) -> str | None:
         return "nemochonk"
     if p in TEKKEN_PRES:
         return "tekken"
+    if p in TINY_AYA_PRES:
+        return "tiny_aya"
     if p.startswith("deepseek") or p in DEEPSEEK3_PRES:
         return "deepseek3"
     if p in O200K_PRES:
@@ -318,6 +342,9 @@ class Tokenizer:
             self._split = self._re.findall
         elif pre_tokenizer_kind(pre) == "tekken":
             seq = [regex.compile(x) for x in TEKKEN_PATTERNS]
+            self._split = lambda text: _sequence_findall(seq, text)
+        elif pre_tokenizer_kind(pre) == "tiny_aya":
+            seq = [regex.compile(x) for x in TINY_AYA_PATTERNS]
             self._split = lambda text: _sequence_findall(seq, text)
         elif pre_tokenizer_kind(pre) == "inkling2":
             self._re = regex.compile(O200K_PATTERN)
@@ -840,6 +867,7 @@ def extract(gguf_path, out_dir) -> dict:
     is_o200k = pre_tokenizer_kind(tk.pre) == "o200k"
     is_mcp5 = tk.pre == "minicpm5"
     is_tekken = pre_tokenizer_kind(tk.pre) == "tekken"
+    is_tiny_aya = pre_tokenizer_kind(tk.pre) == "tiny_aya"
     cfg = {
         "model": "llama-spm" if is_spm else "gpt2",
         "type": "spm" if is_spm else "bpe",
@@ -886,6 +914,13 @@ def extract(gguf_path, out_dir) -> dict:
         cfg.update(add_bos_token=bool(GGUFFile(pathlib.Path(gguf_path)).metadata.get("tokenizer.ggml.add_bos_token", True)),
                    pre_pattern=None, pre_patterns=list(TEKKEN_PATTERNS),
                    pre_pattern_source="llama.cpp LLAMA_VOCAB_PRE_TYPE_TEKKEN (src/llama-vocab.cpp L450/L2682)")
+        (out / "tokenizer.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
+    if is_tiny_aya:
+        if not tpl:
+            raise ValueError("North-Mini-Code (tiny_aya) GGUF is missing its original chat template")
+        cfg.update(add_bos_token=bool(GGUFFile(pathlib.Path(gguf_path)).metadata.get("tokenizer.ggml.add_bos_token", True)),
+                   pre_pattern=None, pre_patterns=list(TINY_AYA_PATTERNS),
+                   pre_pattern_source="llama.cpp LLAMA_VOCAB_PRE_TYPE_TINY_AYA (src/llama-vocab.cpp L501/L2752)")
         (out / "tokenizer.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
     if tpl:
         (out / "chat_template.jinja").write_text(tpl, encoding="utf-8", newline="\n")
