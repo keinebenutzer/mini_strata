@@ -3,7 +3,7 @@
 > Decode (q4_0 mit MTP2) auf einer RTX A2000 Laptop 4 GB. Alles dazu: [MINI.md](MINI.md) ·
 > Ablauf: [LESEN.md](LESEN.md).
 > Basis ist Upstream [Niko1221/Strata](https://github.com/Niko1221/Strata) v0.2.37
-> (Engine 0.1.89, MIT). Das Setup-Menü trägt sieben Familien: 2-Bit-Expertenunterstützung
+> (Engine 0.1.89, MIT). Das Setup-Menü trägt acht Familien: 2-Bit-Expertenunterstützung
 > für den q36-Pfad (Qwen3.6-35B-A3B), MiniCPM5 als native Engine-Quellinstallation
 > neben der llama.cpp-Engine ([docs/MINICPM5_NATIVE.md](docs/MINICPM5_NATIVE.md)),
 > **Nanbeige4.3-3B** (3B-looped-Modell auf der llama.cpp-Engine, optionaler DFlash2-Drafter,
@@ -203,6 +203,63 @@ hf download hf://keinebenutzer/Inkling-2-Mini-MINI-IQ2_XXS/Inkling-2-Mini-MINI-I
 ```
 
 [Strata packs on Hugging Face](https://huggingface.co/strata-engine/Inkling-2-Mini-Strata) · [GSQ-RCO GGUF file](https://huggingface.co/ISTA-DASLab/Inkling-2-Mini-GSQ-RCO-GGUF) · [Unsloth GGUF files](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) · [Inkling-MINI on Hugging Face](https://huggingface.co/keinebenutzer/Inkling-2-Mini-MINI-IQ2_XXS)
+
+</details>
+
+<details>
+<summary><b>MiniCPM5-15B-A2.5B (fork)</b></summary>
+
+**MiniCPM5:** 15B mixture of experts with 2.5B active (160 experts, top-16 plus one shared). The setup runs it
+either on this fork's native engine or on the llama.cpp engine ([native engine guide](docs/MINICPM5_NATIVE.md)).
+Sizes: **Q4_K_M** (recommended) and **Q8_0**. Optional **DSpark drafter** (Q4_K_M GGUF, our own repack).
+Measured on a 4 GB laptop GPU: ~34 token/s decode (Q4_K_M with DSpark, ~68 % draft acceptance).
+
+[MiniCPM5 GGUFs on Hugging Face](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF) · [DSpark drafter](https://huggingface.co/keinebenutzer/MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf)
+
+</details>
+
+<details>
+<summary><b>Bienenelfe-Mini (fork)</b></summary>
+
+**Bienenelfe-Mini:** Aleph-Alpha's 11.9B mixture of experts with 0.65B active (384 experts, top-6 plus one shared,
+50 layers, sliding-window attention). It runs on the llama.cpp lane of a pinned base ref — the same version always
+builds the same llama.cpp, day-fresh via `STRATA_LLAMA_LIVE=master` ([llama lane guide](docs/LLAMA_LANE.md)).
+Sizes: **Q4_K_M** (the coding choice, 19 expert layers fit a 4 GB card), **Q6_K** (the quality pick),
+**FREI-Q4_K_M** (our own uncensored Heretic abliteration of this base) and **Abliterated-Q4_K_M** (a community
+abliteration by onemunanoyo, Apache 2.0). Measured on a 4 GB laptop GPU: **97 token/s** decode (Q4_K_M) at 64k
+context — the sliding-window geometry keeps the KV cache at 371 MiB even there.
+
+[Bienenelfe GGUFs on Hugging Face](https://huggingface.co/Aleph-Alpha/Bienenelfe-Mini-GGUF) · [FREI build on Hugging Face](https://huggingface.co/keinebenutzer/Bienenelfe-Mini-FREI) · [Abliterated build on Hugging Face](https://huggingface.co/onemunanoyo/Bienenelfe-Mini-Abliterated-GGUF)
+
+</details>
+
+<details>
+<summary><b>Cascade-3-30B-A3B (fork)</b></summary>
+
+**Cascade-3:** NVIDIA's 30B mixture of experts with ~3B active (52 layers: 23 Mamba-2 + 23 MoE with 128 experts,
+6 routed plus one shared, + 6 attention; 1M trained context). It runs on the llama.cpp engine; the experts stream
+from system RAM, the last four expert layers ride the 4 GB card (`--n-cpu-moe 48`). Pinned are **netprojects'
+LayerFit builds** — GPTQ rounding plus scale refit: **Q2_0_M** (half of each expert kept in IQ4_NL, KL 0.075
+against BF16, the quality pick) and **Q2_0** (KL 0.156, the smaller file). Plain llama-quantize 2-bit on this
+geometry is unusable (KL ~0.83) — the recipe, not the size, decides. Measured on a 4 GB laptop GPU: **39.9
+token/s** decode, 3.0 GiB VRAM at 64k context. Thinking is capped by default (`--reasoning-budget 1024`, effort low).
+
+[Cascade-3 LayerFit GGUFs on Hugging Face](https://huggingface.co/netprojects/Nemotron-Labs-Cascade-3-30B-A3B-GGUF)
+
+</details>
+
+<details>
+<summary><b>North-Mini-Code-1.0 (fork)</b></summary>
+
+**North-Mini:** Cohere's 30B coding mixture of experts with ~3B active (49 levels: 1 dense + 48 MoE levels with
+128 experts, 8 routed; sliding-window attention 4096 in a 1-in-4 pattern, so only 13 levels pay for the context).
+It runs on the llama.cpp engine; the experts stream from system RAM (`--cpu-moe`) and the GPU expert cache keeps
+the hot ones on the card. Pinned are **unsloth's UD builds**: **Q2_K_XL** (the 4 GB pick, 10.5 GB file) and
+**IQ4_XS** (the quality pick, 15.2 GB file, Apache 2.0). Measured on a 4 GB laptop GPU: ~**40 token/s** decode,
+3.9 GiB VRAM at 64k context. No drafter is wired: no DFlash2/DSpark is published for this architecture and its
+GGUFs carry no MTP tensors.
+
+[North-Mini GGUFs on Hugging Face](https://huggingface.co/unsloth/North-Mini-Code-1.0-GGUF)
 
 </details>
 
