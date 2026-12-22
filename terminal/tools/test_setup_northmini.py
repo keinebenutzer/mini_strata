@@ -98,9 +98,11 @@ class NorthminiSetup(unittest.TestCase):
         self.assertEqual(setup.NORTHMINI_WINDOW, 4096)
         self.assertEqual(setup.NORTHMINI_KV, "q4_0")
         self.assertEqual(setup.NORTHMINI_DEFAULT_CONTEXT, 65536)
-        self.assertGreaterEqual(setup.NORTHMINI_THINK_BUDGET, 512)
+        self.assertEqual(setup.NORTHMINI_THINK_BUDGET, 256)   # the owner's measured runs, not the family's 1024
         self.assertEqual(setup.NORTHMINI_BATCH["Q2_K_XL"], ("512", "256"))
         self.assertEqual(setup.NORTHMINI_BATCH["IQ4_XS"], ("1024", "128"))
+        self.assertEqual(setup.NORTHMINI_THREADS["Q2_K_XL"], ("8", "8"))
+        self.assertEqual(setup.NORTHMINI_THREADS["IQ4_XS"], ("6", None))
 
 
 class NorthminiTokenizer(unittest.TestCase):

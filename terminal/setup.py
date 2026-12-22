@@ -12471,7 +12471,8 @@ NORTHMINI_FILES = {
 }
 NORTHMINI_DEFAULT_CONTEXT = 65536               # the owner's measured 4 GB line of 21.12.2026 (both sizes ran 65536 on an RTX A2000 4 GB)
 NORTHMINI_KV = "q4_0"                           # -ctk/-ctv in both measured runs
-NORTHMINI_THINK_BUDGET = 1024                   # the llama-lane family pattern (nanbeige/cascade3/bienenelfe); the owner's own scripts ran 256
+NORTHMINI_THINK_BUDGET = 256                    # the owner's measured 4 GB runs of 21.12.2026;
+                                                # the wider family pattern is 1024, but his number won on this model
 NORTHMINI_LAYERS_TOTAL = 49                     # cohere2moe.block_count
 NORTHMINI_DENSE_LAYERS = 1                      # cohere2moe.leading_dense_block_count
 NORTHMINI_EXPERT_LAYERS = 48                    # the MoE levels: 128 experts each, 8 routed (+ shared), expert_ff 768
@@ -12498,6 +12499,7 @@ NORTHMINI_MOE_CACHE_MIB = {"Q2_K_XL": 1950, "IQ4_XS": 1450}
 NORTHMINI_SMALL_CARD_GIB = 6.5                  # the same band the Qwen4 helpers use: at or below this, the measured values stand
 NORTHMINI_MOE_CACHE_MAX_MIB = 8192              # the growth above the small card is a plan, not a measurement (see the delivery note)
 NORTHMINI_BATCH = {"Q2_K_XL": ("512", "256"), "IQ4_XS": ("1024", "128")}   # -b/-ub as the owner measured them
+NORTHMINI_THREADS = {"Q2_K_XL": ("8", "8"), "IQ4_XS": ("6", None)}         # -t/-tb as the owner measured them
 
 NORTHMINI_FAMILIES = {
     "northmini": {
@@ -14674,13 +14676,28 @@ def install_northmini(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopt
     # runs (temp 0.15, top_k 20, top_p 0.9), NOT the model card's 1.0/0.95: the owner's setting won on this
     # model.  Thinking capped by --reasoning-budget and closed cleanly by --reasoning-budget-message.
     batch, ubatch = NORTHMINI_BATCH.get(model, NORTHMINI_BATCH["Q2_K_XL"])
+    threads, tbatch = NORTHMINI_THREADS.get(model, NORTHMINI_THREADS["Q2_K_XL"])
     args = ["--model", str(gguf), "--max-context", str(ctx),
             "--cpu-moe", "--moe-cache-mib", str(cache_mib), "--moe-cache-cpu-share", "0.35",
+            # fit stays on, the way the owner started his measured runs: llama.cpp may pull the last
+            # layers back when the card gets tight.  The wrapper's default (-fit off) protects the
+            # calibrated --cpu-moe lines of the other families; here the measurement says otherwise.
+            "--fit", "on",
+            # the drafter of the owner's runs: ngram-map-k4v drafts from the prompt's own n-gram map,
+            # so it needs no draft file and no draft layers - the reason this family ships "without a
+            # drafter" only ever meant without a DSpark/dflash2 file.
+            "--spec-type", "ngram-map-k4v", "--spec-draft-n-max", "8", "--spec-draft-n-min", "2",
             "--reasoning-budget", str(NORTHMINI_THINK_BUDGET),
             "--reasoning-budget-message", "\nENDE des laut Denkens",
             "--temp", "0.15", "--top-k", "20", "--top-p", "0.9", "--min-p", "0.0", "--repeat-penalty", "1.0",
+            "--presence-penalty", "0.0", "--frequency-penalty", "0.0", "--dry-multiplier", "0.0",
             "--load-mode", "mlock",
-            "-ctk", kv, "-ctv", kv, "-fa", "on", "-b", batch, "-ub", ubatch, "-np", "1"]
+            "-ctk", kv, "-ctv", kv, "-fa", "on", "-b", batch, "-ub", ubatch,
+            "-t", threads, "-np", "1"] + (["-tb", tbatch] if tbatch else []) + [
+            # the owner's runs cap the prompt cache at 4096 MiB and leave cache_reuse off; the wrapper's
+            # own --cache-ram follows the context (64 GiB of host RAM here) and --jinja is what lets the
+            # engine apply the GGUF's own chat template
+            "--cache-ram", "4096", "--cache-reuse", "0", "--jinja"]
     cfg = {"exe": exe, "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
            "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"], "backend": "cuda",
            "gpu": gpu["index"], "gpus_asked": True, "parallel": 1,

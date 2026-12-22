@@ -30,7 +30,8 @@ def load_wrapper():
 def args_with(**over):
     base = dict(max_context=65536, model="model.gguf", n_cpu_moe=31, moe_cache_mib=0,
                 reasoning_effort="low", reasoning_budget=128, draft_model=None, spec_type="none",
-                spec_draft_n_max=5, llama_arg=[], extra_llama=[])
+                spec_draft_n_max=5, spec_draft_n_min=None, fit="off",
+                llama_arg=[], extra_llama=[])
     base.update(over)
     return SimpleNamespace(**base)
 
@@ -102,6 +103,28 @@ class WrapperFlagTest(unittest.TestCase):
         for flag in ("--temp", "--top-p", "--top-k", "--min-p", "--repeat-penalty"):
             self.assertEqual(count(cmd, flag), 1, f"{flag} appears twice: {cmd}")
         self.assertEqual(cmd[cmd.index("--temp") + 1], "0.0")
+
+
+    def test_fit_follows_the_caller(self):
+        # the wrapper's -fit off protects the calibrated --cpu-moe lines; a family that measured its run
+        # with llama.cpp fitting on its own (North-Mini-Code) must get exactly one -fit, with its value
+        cmd = command(self.mod, args_with())
+        self.assertEqual(count(cmd, "-fit"), 1)
+        self.assertEqual(cmd[cmd.index("-fit") + 1], "off")
+        cmd = command(self.mod, args_with(fit="on"))
+        self.assertEqual(count(cmd, "-fit"), 1)
+        self.assertEqual(cmd[cmd.index("-fit") + 1], "on")
+
+    def test_the_ngram_drafter_needs_no_draft_file(self):
+        # ngram-map-k4v drafts from the prompt's own n-gram map: no -md, no draft layers, but the spec
+        # and its two bounds must reach llama.cpp
+        cmd = command(self.mod, args_with(spec_type="ngram-map-k4v", spec_draft_n_max=8,
+                                          spec_draft_n_min=2))
+        self.assertEqual(cmd[cmd.index("--spec-type") + 1], "ngram-map-k4v")
+        self.assertEqual(cmd[cmd.index("--spec-draft-n-max") + 1], "8")
+        self.assertEqual(cmd[cmd.index("--spec-draft-n-min") + 1], "2")
+        self.assertNotIn("-md", cmd)
+        self.assertNotIn("--n-gpu-layers-draft", cmd)
 
 
 if __name__ == "__main__":

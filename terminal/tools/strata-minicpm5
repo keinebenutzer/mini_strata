@@ -147,10 +147,19 @@ class Engine:
             if not named(flag):
                 cmd += [flag, val]
         cmd += ["--no-context-shift", "--cache-ram", str(self.ctx),
-               # -fit off: with --cpu-moe the experts live in RAM on purpose (the proven 4 GB line);
-               # llama.cpp's fit-params would otherwise rewrite -ngl around that design.
-               "-fit", "off",
+               # -fit off (the default here): with --cpu-moe the experts live in RAM on purpose (the
+               # proven 4 GB line); llama.cpp's fit-params would otherwise rewrite -ngl around that
+               # design.  North-Mini-Code passes --fit on: its measured 4 GB recipe was started with
+               # llama.cpp fitting on its own, and the wrapper must not silently override that.
+               "-fit", args.fit,
                "--host", "127.0.0.1", "--port", str(self.port)]
+        if args.spec_type.startswith("ngram"):
+            # ngram-map-k4v drafts from the prompt's own n-gram map: no draft file, no -md, no draft
+            # layers on the GPU - it is the drafter North-Mini-Code's measured runs use.
+            cmd += ["--spec-type", args.spec_type,
+                    "--spec-draft-n-max", str(args.spec_draft_n_max)]
+            if args.spec_draft_n_min is not None:
+                cmd += ["--spec-draft-n-min", str(args.spec_draft_n_min)]
         if args.draft_model:
             # llama.cpp takes the drafter file as -md only for the classic/MTP-style specs;
             # draft-dflash* want --spec-draft-model (else: failed to create MTP context).
@@ -299,8 +308,15 @@ def main() -> int:
     ap.add_argument("--reasoning-effort", default="low", choices=("low", "medium", "high"))
     ap.add_argument("--reasoning-budget", type=int, default=128)
     ap.add_argument("--spec-draft-n-max", type=int, default=2)
-    ap.add_argument("--spec-type", default="draft-dspark", choices=("draft-dspark", "draft-dflash2"),
-                    help="llama.cpp speculative type (MiniCPM5's DSpark is the default; Nanbeige runs draft-dflash2)")
+    ap.add_argument("--spec-draft-n-min", type=int, default=None)
+    ap.add_argument("--fit", default="off", choices=("on", "off"),
+                    help="llama.cpp's fit-params: 'off' keeps the --cpu-moe line the families calibrated "
+                         "(fit would rewrite -ngl around it); North-Mini-Code runs with fit on, the way "
+                         "its measured 4 GB recipe was started")
+    ap.add_argument("--spec-type", default="draft-dspark",
+                    choices=("draft-dspark", "draft-dflash2", "ngram-map-k4v"),
+                    help="llama.cpp speculative type (MiniCPM5's DSpark is the default; Nanbeige runs "
+                         "draft-dflash2; ngram-map-k4v drafts from the context and needs no draft file)")
     ap.add_argument("--llama-arg", action="append", nargs="+", default=[], help="extra llama-server argument(s); dash-leading values need their own --llama-arg")
     ap.add_argument("--version", action="store_true", help="name this engine (the shape check serve runs on a component)")
     a, extras = ap.parse_known_args()
