@@ -624,11 +624,17 @@ inline MetaValue read_value(Cursor& c, MetaType t, int depth = 0, std::vector<ui
     return v;
 }
 
+class GgufFile;
+/// The process-wide LoRA adapter slot (GgufFile::set_lora_adapter), defined below the class.
+inline std::unique_ptr<GgufFile>& lora_adapter_slot();
+
 class GgufFile {
 public:
     explicit GgufFile(const std::string& path) : path_(path) {
-        try { open(); }
-        catch (...) { close(); throw; }
+        try {
+            open();
+            mapped_size_ = size_;   // the mapping's real byte count; size_ may grow with a re-layout
+        } catch (...) { close(); throw; }
     }
     ~GgufFile() { close(); }
     GgufFile(const GgufFile&) = delete;
@@ -672,7 +678,18 @@ public:
     const uint8_t* tensor_data(const TensorInfo& t) const {
         const auto owned = lora_folded_.find(t.name);
         if (owned != lora_folded_.end()) return owned->second.data();   // a load-time LoRA fold
+        const auto real = lora_real_offsets_.find(t.name);
+        if (real != lora_real_offsets_.end()) return base_ + data_start_ + real->second;
         return base_ + data_start_ + t.offset;
+    }
+    /// A tensor's offset in the file's own bytes.  The directory's offset is the file's until a
+    /// registered adapter re-lays the directory out (every span grows to the folded geometry, so
+    /// native_dense's span checks see the new type's bytes inside their gaps); the raw readers -
+    /// the PLE table's byte offset, the expert layout's gguf_off comparison - take their offsets
+    /// through this, tensor_data() through the same map.
+    uint64_t real_offset(const TensorInfo& t) const {
+        const auto real = lora_real_offsets_.find(t.name);
+        return real != lora_real_offsets_.end() ? real->second : t.offset;
     }
 
     // On POSIX read into the owning pool without faulting the model mapping into RSS.
@@ -697,7 +714,7 @@ public:
     /// Release mapped/cached file pages back to the OS (useful on unified-memory devices before large GPU allocations).
     void drop_pages() const {
 #ifndef _WIN32
-        if (base_ && size_ > 0) ::madvise(const_cast<uint8_t*>(base_), size_, MADV_DONTNEED);
+        if (base_ && mapped_size_ > 0) ::madvise(const_cast<uint8_t*>(base_), mapped_size_, MADV_DONTNEED);
 #if defined(POSIX_FADV_DONTNEED)
         if (fd_ >= 0) ::posix_fadvise(fd_, 0, 0, POSIX_FADV_DONTNEED);
 #endif
@@ -715,7 +732,18 @@ public:
     // pair is staged until all have folded, so a throw partway leaves the reader untouched. Without
     // a call to apply_lora the map stays empty and tensor_data() answers from the mapping exactly as
     // before. Returns the number of folded tensors.
+    //
+    // The registered adapter's door (set_lora_adapter, the --lora flag) runs the same fold at every
+    // open() and then re-lays the directory out: the folded geometry is denser than the file's, and
+    // native_dense validates every span with the NEW type's block geometry, so the offsets are
+    // rewritten cumulatively (every tensor's span becomes max(old, new)) and the file's real
+    // offsets go to lora_real_offsets_. size_ grows with the directory - file_size() - data_start()
+    // is the payload the span checks bound - while mapped_size_ keeps the mapping's real length.
+    static void set_lora_adapter(const std::string& path);
+
     int apply_lora(const GgufFile& adapter) {
+        if (!lora_folded_.empty())
+            throw std::runtime_error("apply_lora: this file already carries a load-time LoRA fold");
         // The adapter file's own paragraph.
         const MetaValue* gt = adapter.get("general.type");
         if (!gt || gt->type != MetaType::STRING || gt->s != "adapter")
@@ -729,19 +757,6 @@ public:
         if (akv->type == MetaType::BOOL || akv->type == MetaType::STRING || akv->type == MetaType::ARRAY)
             throw std::runtime_error("apply_lora: alpha must be a numeric scalar, not a bool or array");
 
-        // Name -> view maps for the shared helper; the reader's file-format paragraph fills the context.
-        const auto views = [](const GgufFile& g) {
-            lora::TensorMap m;
-            for (const TensorInfo& t : g.tensors()) {
-                lora::TensorView v;   // field-wise: ne is an array member
-                v.data = g.tensor_data(t);
-                v.type = t.type;
-                for (int d = 0; d < 4; ++d) v.ne[d] = d < t.shape.size() ? (int64_t) t.shape[d] : 1;
-                v.nbytes = tensor_payload_bytes(t);
-                m.emplace(t.name, v);
-            }
-            return m;
-        };
         lora::FoldContext ctx;
         ctx.normal_engine = true;
         ctx.for_export = true;   // the gate reads the normal door as an export-shaped fold
@@ -752,19 +767,53 @@ public:
         ctx.adapter_arch = (aarch && aarch->type == MetaType::STRING) ? aarch->s : std::string();
         ctx.alpha = akv->num();
         ctx.wanted_type = lora_wanted_type;
-        const std::vector<lora::FoldPlan> plans = lora::validate_adapter(views(adapter), views(*this), ctx);
+        const std::vector<lora::FoldPlan> plans = lora::validate_adapter(lora_views(adapter), lora_views(*this), ctx);
 
-        // Stage every fold; commit only once all of them have succeeded.
-        struct Staged {
-            std::string name;
-            uint32_t type;
-            std::vector<uint8_t> bytes;
-        };
-        std::vector<Staged> staged;
+        std::vector<LoraStaged> staged = lora_stage(adapter, plans);
+        for (LoraStaged& s : staged) {
+            for (TensorInfo& x : tensors_)
+                if (x.name == s.name) {
+                    // The type changes, the offset stays: native_dense's overlap check collects the
+                    // tensor offsets and would see two zeros as a duplicate. tensor_data() prefers
+                    // the fold map by name, so the stale offset is never dereferenced.
+                    x.type = s.type;
+                    break;
+                }
+            lora_folded_.emplace(s.name, std::move(s.bytes));
+        }
+        return (int) staged.size();
+    }
+
+    // ---- the fold's shared machinery (apply_lora and the registered adapter's open-time door) -----
+    struct LoraStaged {
+        std::string name;
+        uint32_t type;
+        std::vector<uint8_t> bytes;
+    };
+
+    static lora::TensorView lora_view_of(const GgufFile& g, const TensorInfo& t) {
+        lora::TensorView v;   // field-wise: ne is an array member
+        v.data = g.tensor_data(t);
+        v.type = t.type;
+        for (int d = 0; d < 4; ++d) v.ne[d] = d < t.shape.size() ? (int64_t) t.shape[d] : 1;
+        v.nbytes = tensor_payload_bytes(t);
+        return v;
+    }
+
+    /// Name -> view maps for the shared helper.
+    static lora::TensorMap lora_views(const GgufFile& g) {
+        lora::TensorMap m;
+        for (const TensorInfo& t : g.tensors()) m.emplace(t.name, lora_view_of(g, t));
+        return m;
+    }
+
+    /// Stage every fold; commit only once all of them have succeeded (the caller commits).
+    std::vector<LoraStaged> lora_stage(const GgufFile& adapter, const std::vector<lora::FoldPlan>& plans) const {
+        std::vector<LoraStaged> staged;
         staged.reserve(plans.size());
         for (const lora::FoldPlan& plan : plans) {
-            TensorInfo* t = nullptr;
-            for (TensorInfo& x : tensors_)
+            const TensorInfo* t = nullptr;
+            for (const TensorInfo& x : tensors_)
                 if (x.name == plan.base) {
                     t = &x;
                     break;
@@ -792,20 +841,86 @@ public:
             lora::fold_tensor(f.data(), out.data(), plan.target_type, (const float*) adapter.tensor_data(*a),
                               (const float*) adapter.tensor_data(*b), (int) n_in, (int) r, (int) n_out, plan.alpha,
                               plan.base);
-            staged.push_back(Staged{plan.base, plan.target_type, std::move(out)});
+            staged.push_back(LoraStaged{plan.base, plan.target_type, std::move(out)});
         }
-        for (Staged& s : staged) {
+        return staged;
+    }
+
+    /// The registered adapter's door, run at the end of every open(): fold the adapter into this
+    /// file's directory. A file that carries none of the adapter's tensors is left alone (a split
+    /// model's later shards hold their share, the PLE table and the control vectors hold none);
+    /// the adapter file itself is never folded into. What folds gets the same staging apply_lora
+    /// runs, then the directory is re-laid out so every span fits the folded geometry.
+    void lora_apply_registered() {
+        const GgufFile& adapter = *lora_adapter_slot();
+        if (const MetaValue* gt = get("general.type");
+            gt && gt->type == MetaType::STRING && gt->s == "adapter")
+            return;
+        const MetaValue* at = adapter.get("adapter.type");
+        if (!at || at->type != MetaType::STRING || at->s != "lora")
+            throw std::runtime_error("apply_lora: the adapter file is not a llama.cpp lora adapter");
+        const MetaValue* akv = adapter.get("adapter.lora.alpha");
+        if (!akv) throw std::runtime_error("apply_lora: missing numeric adapter.lora.alpha");
+        // MetaValue::is_num() lets a BOOL through; the split refuses the raw types 7/8/9 the same way.
+        if (akv->type == MetaType::BOOL || akv->type == MetaType::STRING || akv->type == MetaType::ARRAY)
+            throw std::runtime_error("apply_lora: alpha must be a numeric scalar, not a bool or array");
+        // The adapter's pairs, restricted to the tensors this file carries.
+        lora::TensorMap am;
+        for (const TensorInfo& t : adapter.tensors()) {
+            const bool a = t.name.size() > 7 && t.name.compare(t.name.size() - 7, 7, ".lora_a") == 0;
+            const bool b = t.name.size() > 7 && t.name.compare(t.name.size() - 7, 7, ".lora_b") == 0;
+            if (!a && !b) continue;
+            if (find(t.name.substr(0, t.name.size() - 7)) != nullptr) am.emplace(t.name, lora_view_of(adapter, t));
+        }
+        if (am.empty()) return;
+        lora::FoldContext ctx;
+        ctx.normal_engine = true;
+        ctx.for_export = true;   // the gate reads the normal door as an export-shaped fold
+        ctx.iq_experts = false;
+        const MetaValue* aarch = adapter.get("general.architecture");
+        const std::string adapter_arch = (aarch && aarch->type == MetaType::STRING) ? aarch->s : std::string();
+        const MetaValue* arch = get("general.architecture");
+        // A split model's later shards carry no general.architecture; they fold under the adapter's.
+        ctx.model_arch = (arch && arch->type == MetaType::STRING) ? arch->s : adapter_arch;
+        ctx.adapter_arch = adapter_arch;
+        ctx.alpha = akv->num();
+        ctx.wanted_type = lora_wanted_type;
+        const std::vector<lora::FoldPlan> plans = lora::validate_adapter(am, lora_views(*this), ctx);
+        std::vector<LoraStaged> staged = lora_stage(adapter, plans);
+        for (LoraStaged& s : staged) {
             for (TensorInfo& x : tensors_)
                 if (x.name == s.name) {
-                    // The type changes, the offset stays: native_dense's overlap check collects the
-                    // tensor offsets and would see two zeros as a duplicate. tensor_data() prefers
-                    // the fold map by name, so the stale offset is never dereferenced.
                     x.type = s.type;
                     break;
                 }
-            lora_folded_.emplace(s.name, std::move(s.bytes));
+            lora_folded_.emplace(s.name, s.bytes);
         }
-        return (int) staged.size();
+        lora_relayout();
+    }
+
+    /// The directory re-layout: every tensor's span becomes max(the file's, the folded geometry's),
+    /// so the offsets are rewritten cumulatively in offset order and the file's real offsets go to
+    /// lora_real_offsets_ (tensor_data() reads unfolded tensors through it; the folded ones never
+    /// leave lora_folded_). size_ grows with the directory - file_size() - data_start() is the
+    /// payload the span checks bound - while the file's own bytes did not move.
+    void lora_relayout() {
+        mapped_size_ = size_;   // the mapping's real length, before the directory grows size_
+        std::vector<size_t> order(tensors_.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::sort(order.begin(), order.end(),
+                  [&](size_t a, size_t b) { return tensors_[a].offset < tensors_[b].offset; });
+        uint64_t cursor = tensors_[order.front()].offset;
+        for (size_t i : order) {
+            TensorInfo& t = tensors_[i];
+            lora_real_offsets_.emplace(t.name, t.offset);
+            const uint64_t sz = tensor_payload_bytes(t);   // the folded type's geometry now
+            if (sz == 0) throw std::runtime_error("apply_lora: re-layout lost the geometry of " + t.name);
+            if (sz > (std::numeric_limits<uint64_t>::max)() - cursor)
+                throw std::runtime_error("apply_lora: re-layout size overflow");
+            t.offset = cursor;
+            cursor += sz;
+        }
+        size_ = data_start_ + cursor;
     }
 
 private:
@@ -902,6 +1017,8 @@ private:
         }
         listed_ = n_tensors;
         split_qwen4_merged();
+        // The registered adapter's door: every file opened after set_lora_adapter folds it here.
+        if (lora_adapter_slot()) lora_apply_registered();
     }
 
     // A Qwen4 GGUF as llama.cpp publishes it merges some projections along the output rows (attn_qkv_gate, ssm_beta_alpha,
@@ -988,7 +1105,21 @@ private:
     std::map<std::string, MetaValue> meta_;
     // Load-time LoRA folds (apply_lora): tensor name -> folded bytes; tensor_data() prefers these by name.
     std::map<std::string, std::vector<uint8_t>> lora_folded_;
+    // A re-laid-out directory's real (file) offsets by tensor name; empty until a registered adapter
+    // folds. size_ grows with the re-layout, mapped_size_ keeps the mapping's real length.
+    std::map<std::string, uint64_t> lora_real_offsets_;
+    uint64_t mapped_size_ = 0;
 };
+
+// The process-wide LoRA adapter slot (GgufFile::set_lora_adapter): the opened adapter file every
+// GgufFile opened afterwards folds into at open. Defined after the class because it holds one.
+inline std::unique_ptr<GgufFile>& lora_adapter_slot() {
+    static std::unique_ptr<GgufFile> slot;
+    return slot;
+}
+inline void GgufFile::set_lora_adapter(const std::string& path) {
+    lora_adapter_slot() = std::make_unique<GgufFile>(path);
+}
 
 // Bytes of a tensor's payload from its shape and block geometry; 0 when the type is unknown, a row is not whole
 // blocks, or the count overflows.

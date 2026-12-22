@@ -6944,8 +6944,8 @@ bool check_experts_gguf(const std::string& gguf, const strata::kernels::cpu::Exp
                           std::to_string(lay.n_expert) + "]";
                 else if (strata::tensor_payload_bytes(*t) != bytes)
                     why = "is not " + std::to_string(per[r]) + " B per expert";
-                else if (f->data_start() + t->offset != lay.gguf_off[(size_t) (3 * l + r)])
-                    why = "starts at byte " + std::to_string(f->data_start() + t->offset) + ", the pack says " +
+                else if (f->data_start() + f->real_offset(*t) != lay.gguf_off[(size_t) (3 * l + r)])
+                    why = "starts at byte " + std::to_string(f->data_start() + f->real_offset(*t)) + ", the pack says " +
                           std::to_string(lay.gguf_off[(size_t) (3 * l + r)]);
                 else if (t->offset > payload || bytes > payload - t->offset)
                     why = "runs past the end of the file (a truncated shard?)";

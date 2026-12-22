@@ -20,3 +20,7 @@ uv run --with numpy python engine/tests/split/lora_synth.py engine/build-tools/l
 uv run --with numpy python engine/tests/split/lora_roundtrip.py engine/build-tools/lora_gguf_patch
 uv run --with numpy python engine/tests/split/lora_hardening.py engine/build-tools/lora_gguf_patch
 uv run --with numpy python engine/tests/split/lora_normal.py engine/build-tools/lora_gguf_patch engine/build-tools/lora_native_check engine/build-tools/lora_reader_test
+# The registered adapter's door (the engine's --lora flag): dump equality against the eager door,
+# native_dense's span checks over the re-laid-out directory, the double-apply guard, the door's
+# refusals and the skip rule for files carrying none of the adapter's tensors.
+uv run --with numpy python engine/tests/split/lora_door.py engine/build-tools/lora_reader_test
