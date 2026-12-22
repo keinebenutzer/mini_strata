@@ -19,6 +19,6 @@ tensors = [
     ("blk.0.ssm_alpha.weight", [256, 2], 0, rng.normal(0, .3, 512).astype("<f4").tobytes()),
     ("blk.0.ffn_up_exps.weight", [256, 2, 1], 12, bytes(rng.integers(0, 256, 288, dtype=np.uint8))),
 ]
-out = Path("/work/hermes/home/.hermes/cache/scratch/task3_fixed.gguf")
+out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("task3_fixed.gguf")
 out.write_bytes(gguf_bytes(meta, tensors))
 print("fixed file:", out, out.stat().st_size, "bytes")

@@ -797,8 +797,10 @@ public:
         for (Staged& s : staged) {
             for (TensorInfo& x : tensors_)
                 if (x.name == s.name) {
+                    // The type changes, the offset stays: native_dense's overlap check collects the
+                    // tensor offsets and would see two zeros as a duplicate. tensor_data() prefers
+                    // the fold map by name, so the stale offset is never dereferenced.
                     x.type = s.type;
-                    x.offset = 0;
                     break;
                 }
             lora_folded_.emplace(s.name, std::move(s.bytes));
