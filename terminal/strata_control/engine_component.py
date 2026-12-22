@@ -890,15 +890,24 @@ def _windows_display_adapters_registry() -> list[dict]:
 
 
 def windows_amd_cards(adapters: list[dict] | None = None) -> list[dict]:
-    """The AMD graphics cards (not an integrated Radeon) among the Windows display adapters, each with the architecture Strata
-    runs it as ("" when the id is not in the table but the adapter has 3 GB or more of its own memory, so it is no APU)."""
-    cards = []
+    """The AMD graphics devices Strata supports among the Windows display adapters. Discrete Radeon cards always take
+    precedence over integrated UMA APUs when both are present; when only a supported UMA APU (Strix Halo gfx1151,
+    Strix Point 890M/880M gfx1150, or Radeon 780M/760M/740M gfx1103) is present, it is returned."""
+    discrete = []
+    uma = []
     for adapter in (windows_display_adapters() if adapters is None else adapters):
         if adapter.get("vendor") != "1002":
             continue
         device = adapter.get("device")
-        arch = WIN_AMD_DEVICE_ARCH.get(device) or WIN_AMD_UMA_IDS.get(device) or ""
-        if not arch and device not in WIN_AMD_IGPU_IDS:
+        d_arch = WIN_AMD_DEVICE_ARCH.get(device) or ""
+        u_arch = WIN_AMD_UMA_IDS.get(device) or ""
+        if d_arch:
+            discrete.append({"arch": d_arch, "name": adapter.get("name", ""), "device": device})
+            continue
+        if u_arch:
+            uma.append({"arch": u_arch, "name": adapter.get("name", ""), "device": device})
+            continue
+        if device not in WIN_AMD_IGPU_IDS:
             guess = gfx_from_name(adapter.get("name", ""))              # a card whose id is not in the table: its name says
             if guess in ("gfx1151", "gfx1150", "gfx1103", "gfx1152"):
                 uma.append({"arch": guess, "name": adapter.get("name", ""), "device": device})
