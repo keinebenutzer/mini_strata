@@ -7,5 +7,5 @@
   "qwen4-35b-a3b":    {"min_decode_tps": 55, "min_reasoning_tokens": 16, "health_budget_s": 300, "measured_0237": "63.1 t/s MINI-IQ2_XXS, suffix 65/112"},
   "inkling-2-mini":   {"min_decode_tps": 14, "min_reasoning_tokens": 16, "health_budget_s": 180, "measured_0237": "health 48 s; decode host-bound ~16 t/s"},
   "cascade3":         {"min_decode_tps": 32, "min_reasoning_tokens": 16, "health_budget_s": 240, "measured_0237": "36.0 t/s Q2_0_M"},
-  "northmini":        {"min_decode_tps": 35, "min_reasoning_tokens": 16, "health_budget_s": 240, "measured_0237": "~40 t/s Q2_K_XL, ngram-map-k4v"}
+  "northmini":        {"min_decode_tps": 35, "min_reasoning_tokens": 16, "health_budget_s": 240, "measured_0237": "39.4 t/s Q2_K_XL bei moe-cache 1600 (22.12., Build 13463); Cache 1950 = CUDA-OOM bei 3982 MiB — Entscheidung ueber Cache-Setzung steht beim Nutzer"}
 }
