@@ -277,6 +277,37 @@ def _wrapper_source() -> Path:
     return Path(__file__).resolve().parent.parent / "tools" / "strata-minicpm5"
 
 
+def restage_wrapper(folder: Path, shape: str, *, say=print) -> None:
+    """Put this checkout's protocol wrapper into an installed pack and re-hash it in the manifest.
+
+    The wrapper is this fork's glue, not llama.cpp.  When ONLY it changed, recompiling is both wrong and — on a
+    PC whose CUDA toolkit is not on the loader path — impossible: klapp, 22.12.2026, died in the repackage on
+    "the pack needs libraries that are nowhere: libcublas.so.12, libcublasLt.so.12, libcudart.so.12" although the
+    installed pack of that very commit was complete and had served the family the day before.  The manifest must
+    follow the file: the start path verifies every file (full=True), so a copied wrapper without a re-hash would
+    be an integrity failure at the next start.
+    """
+    name = shape_engine.exe_name(shape)
+    source = _wrapper_source()
+    target = folder / name
+    if not source.is_file():
+        raise OSError(f"the protocol wrapper {source} is missing in this checkout")
+    shutil.copy2(source, target)
+    target.chmod(0o755)
+    manifest = folder / ec.MANIFEST
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    entry = {"path": name, "sha256": _sha256(target), "bytes": target.stat().st_size}
+    files = data.setdefault("files", [])
+    for item in files:
+        if str(item.get("path")) == name:
+            item.update(entry)
+            break
+    else:
+        files.append(entry)
+    manifest.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    say(f"  protocol wrapper re-staged into {folder.name} ({entry['bytes']} B), manifest re-hashed")
+
+
 def wrapper_is_current(folder: Path, shape: str) -> bool:
     """Whether the pack's protocol wrapper is byte-identical to this checkout's.
 
@@ -462,13 +493,18 @@ def ensure_commit(shape: str = shape_engine.MINICPM5_SHAPE, ref: str | None = No
     if pin_live and str(ref) == str(pin_ref):
         ref = _resolve_live(ref, say)
     have = installed_commit(shape, ref, cuda_major=cuda_major, chonk=chonk)
-    if have and not force and wrapper_is_current(have[2], shape):
-        say(f"llama.cpp engine for commit {ref} is installed: {have[2].name}")
+    if have and not force:
+        if wrapper_is_current(have[2], shape):
+            say(f"llama.cpp engine for commit {ref} is installed: {have[2].name}")
+        else:
+            say(f"the pack of {ref} is installed; only its protocol wrapper is older than this checkout: "
+                f"re-staging the wrapper, llama.cpp itself is not touched")
+            restage_wrapper(have[2], shape, say=say)
         _pin(shape_engine.root(shape), have[2].name)
         _verify(have[2], say)
         return have[2]
     if have:
-        say(f"the pack of {ref} is installed but carries an older protocol wrapper: re-staging it, nothing recompiles")
+        say(f"the pack of {ref} is installed, but a rebuild was asked for")
     tool = _build_tool()
     if not tool.is_file():
         raise OSError(f"the llama.cpp build tool {tool} is missing in this checkout")

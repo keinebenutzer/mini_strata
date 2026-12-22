@@ -158,31 +158,33 @@ class PinnedLane(unittest.TestCase):
             why = tool.completeness(folder, se.MINICPM5_SHAPE, SHA, ["sm_86"])
         self.assertIn("protocol wrapper", why)
 
-    def test_ensure_commit_re_stages_when_the_pack_wraps_an_older_glue(self):
-        """The gate above is in the build tool, but ensure_commit used to answer from installed_commit() alone -
-        a pack built before a wrapper fix would then be served forever and the family would run the old glue.
-        So the reuse branch checks the wrapper too and hands over to the tool (which re-stages, nothing recompiles)."""
+    def test_ensure_commit_re_stages_the_glue_without_touching_llama_cpp(self):
+        """A pack whose protocol wrapper predates the checkout must not drag llama.cpp through a recompile.
+        klapp, 22.12.2026: that repackage died on "the pack needs libraries that are nowhere: libcublas.so.12,
+        libcublasLt.so.12, libcudart.so.12" although the installed pack of that very commit was complete and had
+        served the family the day before - the toolkit is not on that PC's loader path, so ldd cannot resolve what
+        the pack already carries.  ensure_commit copies the checkout's wrapper in and re-hashes the manifest (the
+        start path verifies every file with full=True); the build tool stays shut."""
         folder = self.pack("13235-linux-x86_64-cuda12", commit=SHA)
         newer = Path(self.tmp.name) / "wrapper-of-a-later-checkout"
         newer.write_text("#!/usr/bin/env python3\n# a newer wrapper\n", encoding="utf-8")
         called = []
 
-        class P:
-            stdout = iter(["re-staged"])
-
-            def wait(self):
-                return 0
-
-        def fake(cmd, **_kw):
+        def fake_popen(cmd, **_kw):
             called.append(cmd)
-            return P()
+            raise AssertionError("the build tool must not run when only the wrapper moved")
 
         with mock.patch.object(le, "_wrapper_source", return_value=newer), \
-                mock.patch.object(le.subprocess, "Popen", side_effect=fake), \
+                mock.patch.object(le.subprocess, "Popen", side_effect=fake_popen), \
                 mock.patch.object(le, "_verify", return_value=""):
-            le.ensure_commit(se.MINICPM5_SHAPE, "6790357", say=lambda _m: None, archs=("86",))
-        self.assertEqual(1, len(called), "the build tool must be asked to re-stage the pack")
-        self.assertIn("--ref", called[0])
+            got = le.ensure_commit(se.MINICPM5_SHAPE, "6790357", say=lambda _m: None, archs=("86",))
+        self.assertEqual(folder, got)
+        self.assertEqual([], called, "no compile, no repackage")
+        exe = folder / se.exe_name(se.MINICPM5_SHAPE)
+        self.assertEqual(newer.read_bytes(), exe.read_bytes())
+        entries = {str(i.get("path")): i for i in json.loads((folder / ec.MANIFEST).read_text())["files"]}
+        self.assertEqual(entries[str(exe.name)]["sha256"], le._sha256(exe))
+        self.assertTrue(os.access(exe, os.X_OK))
 
     def test_wrapper_is_current_compares_bytes(self):
         folder = self.pack("13235-linux-x86_64-cuda12", commit=SHA)
