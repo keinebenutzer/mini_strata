@@ -146,13 +146,19 @@ class Engine:
                           ("--min-p", "0.0"), ("--repeat-penalty", "1.0")):
             if not named(flag):
                 cmd += [flag, val]
-        cmd += ["--no-context-shift", "--cache-ram", str(self.ctx),
-               # -fit off (the default here): with --cpu-moe the experts live in RAM on purpose (the
-               # proven 4 GB line); llama.cpp's fit-params would otherwise rewrite -ngl around that
-               # design.  North-Mini-Code passes --fit on: its measured 4 GB recipe was started with
-               # llama.cpp fitting on its own, and the wrapper must not silently override that.
-               "-fit", args.fit,
-               "--host", "127.0.0.1", "--port", str(self.port)]
+        cmd += ["--no-context-shift"]
+        # same named() rule as -fa above: a recipe that caps --cache-ram (North-Mini-Code's measured
+        # 4096) must not get the wrapper's context-sized value next to it and win only "by the
+        # accident of coming last"
+        if not named("--cache-ram"):
+            cmd += ["--cache-ram", str(self.ctx)]
+        # -fit off (the default here): with --cpu-moe the experts live in RAM on purpose (the
+        # proven 4 GB line); llama.cpp's fit-params would otherwise rewrite -ngl around that
+        # design.  North-Mini-Code passes --fit on and Nanbeige's 4 GB line names -fit on in its
+        # extras: a named -fit is left to the caller.
+        if not named("-fit", "--fit"):
+            cmd += ["-fit", args.fit]
+        cmd += ["--host", "127.0.0.1", "--port", str(self.port)]
         if args.spec_type.startswith("ngram"):
             # ngram-map-k4v drafts from the prompt's own n-gram map: no draft file, no -md, no draft
             # layers on the GPU - it is the drafter North-Mini-Code's measured runs use.
@@ -294,7 +300,7 @@ def request(eng: Engine, max_new: int, keys: dict, ids: list) -> None:
     print(f"DONE {produced} {prompt_n} {prompt_ms:.1f} {decode_ms:.1f} {finish} 0 0 {reused} 0 0 0 0 0.0 {read} 0 0", flush=True)
 
 
-def main() -> int:
+def build_parser():
     import argparse
     ap = argparse.ArgumentParser(prog="strata-minicpm5", description="serve protocol in front of llama.cpp (MiniCPM5)")
     ap.add_argument("--serve", action="store_true", help="the mode serve starts the engine in (this program only ever serves)")
@@ -319,7 +325,11 @@ def main() -> int:
                          "draft-dflash2; ngram-map-k4v drafts from the context and needs no draft file)")
     ap.add_argument("--llama-arg", action="append", nargs="+", default=[], help="extra llama-server argument(s); dash-leading values need their own --llama-arg")
     ap.add_argument("--version", action="store_true", help="name this engine (the shape check serve runs on a component)")
-    a, extras = ap.parse_known_args()
+    return ap
+
+
+def main() -> int:
+    a, extras = build_parser().parse_known_args()
     a.extra_llama = extras
     if a.version:
         build = ""
