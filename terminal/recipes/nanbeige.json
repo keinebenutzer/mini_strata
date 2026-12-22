@@ -1,0 +1,32 @@
+{
+  "family": "nanbeige",
+  "call": {
+    "gguf": "/model/nanbeige.gguf",
+    "ctx": 8192,
+    "draft": "/model/nanbeige-dflash2.gguf",
+    "vram_gib": 4.0
+  },
+  "args": [
+    "--model",
+    "/model/nanbeige.gguf",
+    "--max-context",
+    "8192",
+    "--draft-model",
+    "/model/nanbeige-dflash2.gguf",
+    "--spec-type",
+    "draft-dflash2",
+    "--spec-draft-n-max",
+    "5",
+    "-fit",
+    "on",
+    "-b",
+    "512",
+    "-ub",
+    "512"
+  ],
+  "cfg": {
+    "drafting": "manual",
+    "reasoning_effort": "low",
+    "reasoning_budget_tokens": null
+  }
+}

@@ -12780,6 +12780,19 @@ def build_minicpm5_native(a, gpu: dict, cuda_tk) -> tuple[Path, list[str], int]:
     return dst, lib_dirs, actual
 
 
+def minicpm5_llama_recipe_args(gguf, ctx, draft=None, vram_gb=0.0):
+    """The measured MiniCPM5 llama.cpp line as pure data — golden: terminal/recipes/minicpm5.json."""
+    args = ["--model", str(gguf), "--max-context", str(ctx)]
+    if draft is not None:
+        args += ["--draft-model", str(draft)]
+    if 0 < vram_gb <= 6.5:
+        # the measured small-card line (as Bienenelfe, 13.12.2026): no GPU expert cache - llama.cpp's
+        # --moe-cache-mib is a GPU cache and the wrapper's 2404 MiB default reserves a third of a 4 GB
+        # card - and the small batch that keeps the prompt buffer inside the card.
+        args += ["--moe-cache-mib", "0", "-b", "512", "-ub", "512"]
+    return args
+
+
 def install_minicpm5(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     """Steps 2-7: choose an engine, reuse the same pinned GGUFs, prepare and write a run config."""
     from strata_control import llama_engine, minicpm5_family as mcp, shape_engine
@@ -12901,15 +12914,8 @@ def install_minicpm5(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
             defaults["vram_headroom_mib"] = a.vram_reserve_mib
         args = mcp.make_args(gguf, draft=draft, ctx=ctx, kv="f16" if kv == "fp16" else kv, **defaults)
     else:
-        args = ["--model", str(gguf), "--max-context", str(ctx)]
-        if draft is not None:
-            args += ["--draft-model", str(draft)]
         vram_gb = (gpu or {}).get("vram_gb") or 0
-        if 0 < vram_gb <= 6.5:
-            # the measured small-card line (as Bienenelfe, 13.12.2026): no GPU expert cache - llama.cpp's
-            # --moe-cache-mib is a GPU cache and the wrapper's 2404 MiB default reserves a third of a 4 GB
-            # card - and the small batch that keeps the prompt buffer inside the card.
-            args += ["--moe-cache-mib", "0", "-b", "512", "-ub", "512"]
+        args = minicpm5_llama_recipe_args(gguf, ctx, draft, vram_gb)
     cfg = {"exe": exe, "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
            "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"], "minicpm_engine": selected,
            "backend": "cuda", "gpu": gpu["index"], "gpus_asked": True, "parallel": 1,
@@ -14213,6 +14219,20 @@ def qwen4_gguf_metal_mtp(a, prep: Path, folder: Path, own: bool, trunk, extra_di
     return rt if ready else None
 
 
+def nanbeige_recipe_args(gguf, ctx, draft=None, vram_gib=0.0):
+    """The measured Nanbeige line as pure data — golden: terminal/recipes/nanbeige.json."""
+    args = ["--model", str(gguf), "--max-context", str(ctx)]
+    if draft is not None:
+        # the measured best configuration (4 GB card, 09.12.2026): DFlash2 drafter Q4_K_M with n-max 5
+        args += ["--draft-model", str(draft), "--spec-type", "draft-dflash2", "--spec-draft-n-max", "5"]
+    if vram_gib and vram_gib < 8:
+        # 4GB cards (4 GB recipe, proven 12.12.2026): the wrapper pins -fit off and llama.cpp defaults to
+        # -b 2048 - the first generation then OOMs on the pp buffer. The wrapper passes unknown args through,
+        # last flag wins. (drafting manual + reasoning keys: serve reads them outside args, 12.12.2026 fix)
+        args += ["-fit", "on", "-b", "512", "-ub", "512"]
+    return args
+
+
 def install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     """Steps 2-7 for Nanbeige4.3-3B GGUF (`model`: Q4_K_M, IQ3_XXS, Q3_K_M, IQ3_S), run by the same engine as MiniCPM5's llama.cpp."""
     from strata_control import shape_engine, llama_engine
@@ -14305,16 +14325,8 @@ def install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     run([sys.executable, str(ROOT / "tools" / "strata_tokenizer.py"), "--gguf", str(gguf), "--out", str(pack)], env=dict(os.environ))
     ok(f"tokenizer: {pack / 'tokenizer'}")
     step(7, "writing the start script")
-    args = ["--model", str(gguf), "--max-context", str(ctx)]
-    if draft is not None:
-        # the measured best configuration (4 GB card, 09.12.2026): DFlash2 drafter Q4_K_M with n-max 5
-        args += ["--draft-model", str(draft), "--spec-type", "draft-dflash2", "--spec-draft-n-max", "5"]
+    args = nanbeige_recipe_args(gguf, ctx, draft, vram_gib)
     cfg = {"exe": exe, "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"), "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"], "backend": "cuda", "gpu": gpu["index"], "gpus_asked": True, "parallel": 1, "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port, "drafting": "manual", "reasoning_effort": "low", "reasoning_budget_tokens": 128}
-    if vram_gib and vram_gib < 8:
-        # 4GB cards (4 GB recipe, proven 12.12.2026): the wrapper pins -fit off and llama.cpp defaults to
-        # -b 2048 - the first generation then OOMs on the pp buffer. The wrapper passes unknown args through,
-        # last flag wins. (drafting manual + reasoning keys: serve reads them outside args, 12.12.2026 fix)
-        args += ["-fit", "on", "-b", "512", "-ub", "512"]
     if a.host:
         cfg["host"] = a.host
     if a.api_key:
@@ -14325,6 +14337,34 @@ def install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     ok(f"start script: {script.name}")
     say()
     say("All set.")
+
+def bienenelfe_recipe_args(gguf, ctx, layers, kv):
+    """The measured 4 GB recipe of 13.12.2026 (RTX A2000 4 GB) as pure data — the golden delivery
+    recipe (terminal/recipes/bienenelfe.json) pins it; changes need a measurement in the commit."""
+    # -ngl 99 with the expert layers llama.cpp may keep in VRAM, the rest streamed from RAM; q8_0 KV,
+    # flash attention, and the small batch that keeps the prompt buffer inside a 4 GB card. DRY is a
+    # server-side knob (not a request parameter), so it belongs here.
+    return ["--model", str(gguf), "--max-context", str(ctx),
+            # --n-cpu-moe is the WRAPPER's knob (it replaces the wrapper's blanket --cpu-moe: both push expert
+            # buffer overrides and passing both would keep every expert in RAM).  --moe-cache-mib 0 because the
+            # measured run has no GPU expert cache - the wrapper's 2404 MiB default would eat a 4 GB card.
+            # -ngl 99 comes from the wrapper itself; --load-mode none keeps llama.cpp from mmap-ing the experts.
+            "--n-cpu-moe", str(BIENENELFE_LAYERS_TOTAL - layers), "--moe-cache-mib", "0",
+            # the engine's own thinking cap has to be the config's, or llama.cpp closes the thinking earlier
+            # than serve's reasoning_budget_tokens and the config number is decoration
+            "--reasoning-budget", str(BIENENELFE_THINK_BUDGET),
+            # when the budget runs out llama.cpp would otherwise end the thinking block mid-sentence; the
+            # injected message closes it cleanly first.  Measured 18.12.2026: without it, long-form requests
+            # ("tell a story of 500 words") answered short; with it they answer as asked.
+            "--reasoning-budget-message", "\nENDE des laut Denkens",
+            # sampling per the model card (top_p 0.99, top_k 128) at the temperature the owner's measured
+            # long-answer run used.  The wrapper's neutral defaults (temp 0.0, top_k 0) are a coding-mode
+            # choice; greedy sampling on this small MoE is what made prose repetitive and short.
+            "--temp", "0.6", "--top-p", "0.99", "--top-k", "128",
+            "--load-mode", "none",
+            "-ctk", kv, "-ctv", kv, "-fa", "on", "-b", "512", "-ub", "512", "-np", "1",
+            "--dry-multiplier", "0.8", "--dry-base", "1.75", "--dry-allowed-length", "2", "--dry-penalty-last-n", "1024"]
+
 
 def install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     """Steps 2-7 for Bienenelfe-Mini GGUF (`model`: Q4_K_M, Q6_K, FREI-Q4_K_M). The architecture is not in the Strata engine,
@@ -14419,29 +14459,7 @@ def install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adop
     run([sys.executable, str(ROOT / "tools" / "strata_tokenizer.py"), "--gguf", str(gguf), "--out", str(pack)], env=dict(os.environ))
     ok(f"tokenizer: {pack / 'tokenizer'}")
     step(7, "writing the start script")
-    # the measured 4 GB recipe of 13.12.2026 (RTX A2000 4 GB): -ngl 99 with the expert layers llama.cpp may keep
-    # in VRAM, the rest streamed from RAM; q8_0 KV, flash attention, and the small batch that keeps the
-    # prompt buffer inside a 4 GB card. DRY is a server-side knob (not a request parameter), so it belongs here.
-    args = ["--model", str(gguf), "--max-context", str(ctx),
-            # --n-cpu-moe is the WRAPPER's knob (it replaces the wrapper's blanket --cpu-moe: both push expert
-            # buffer overrides and passing both would keep every expert in RAM).  --moe-cache-mib 0 because the
-            # measured run has no GPU expert cache - the wrapper's 2404 MiB default would eat a 4 GB card.
-            # -ngl 99 comes from the wrapper itself; --load-mode none keeps llama.cpp from mmap-ing the experts.
-            "--n-cpu-moe", str(BIENENELFE_LAYERS_TOTAL - layers), "--moe-cache-mib", "0",
-            # the engine's own thinking cap has to be the config's, or llama.cpp closes the thinking earlier
-            # than serve's reasoning_budget_tokens and the config number is decoration
-            "--reasoning-budget", str(BIENENELFE_THINK_BUDGET),
-            # when the budget runs out llama.cpp would otherwise end the thinking block mid-sentence; the
-            # injected message closes it cleanly first.  Measured 18.12.2026: without it, long-form requests
-            # ("tell a story of 500 words") answered short; with it they answer as asked.
-            "--reasoning-budget-message", "\nENDE des laut Denkens",
-            # sampling per the model card (top_p 0.99, top_k 128) at the temperature the owner's measured
-            # long-answer run used.  The wrapper's neutral defaults (temp 0.0, top_k 0) are a coding-mode
-            # choice; greedy sampling on this small MoE is what made prose repetitive and short.
-            "--temp", "0.6", "--top-p", "0.99", "--top-k", "128",
-            "--load-mode", "none",
-            "-ctk", kv, "-ctv", kv, "-fa", "on", "-b", "512", "-ub", "512", "-np", "1",
-            "--dry-multiplier", "0.8", "--dry-base", "1.75", "--dry-allowed-length", "2", "--dry-penalty-last-n", "1024"]
+    args = bienenelfe_recipe_args(gguf, ctx, layers, kv)
     cfg = {"exe": exe, "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
            "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"], "backend": "cuda",
            "gpu": gpu["index"], "gpus_asked": True, "parallel": 1,
@@ -14457,6 +14475,20 @@ def install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adop
     ok(f"start script: {script.name}")
     say()
     say("All set.")
+
+
+def cascade3_recipe_args(gguf, ctx, kv):
+    """The measured 4 GB plan of 20.12.2026 as pure data — golden: terminal/recipes/cascade3.json."""
+    # dense side + the last 4 MoE layers' experts on the card via --n-cpu-moe 48 (the WRAPPER's knob, it
+    # replaces the blanket --cpu-moe), no GPU expert cache (--moe-cache-mib 0), --load-mode none keeps
+    # llama.cpp from mmap-ing the streamed experts.  Sampling per NVIDIA's Cascade-3 card (temp 1.0,
+    # top_p 0.95); thinking capped by --reasoning-budget.
+    return ["--model", str(gguf), "--max-context", str(ctx),
+            "--n-cpu-moe", str(CASCADE3_LAYERS_TOTAL - CASCADE3_EXPERTS_ON_CARD), "--moe-cache-mib", "0",
+            "--reasoning-budget", str(CASCADE3_THINK_BUDGET),
+            "--temp", "1.0", "--top-p", "0.95",
+            "--load-mode", "none",
+            "-ctk", kv, "-ctv", kv, "-fa", "on", "-b", "512", "-ub", "256", "-np", "1"]
 
 
 def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
@@ -14548,16 +14580,7 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     run([sys.executable, str(ROOT / "tools" / "strata_tokenizer.py"), "--gguf", str(gguf), "--out", str(pack)], env=dict(os.environ))
     ok(f"tokenizer: {pack / 'tokenizer'}")
     step(7, "writing the start script")
-    # the 4 GB plan (measured 20.12.): dense side + the last 4 MoE layers' experts on the card via
-    # --n-cpu-moe 48 (the WRAPPER's knob, it replaces the blanket --cpu-moe), no GPU expert cache
-    # (--moe-cache-mib 0), --load-mode none keeps llama.cpp from mmap-ing the streamed experts.
-    # Sampling per NVIDIA's Cascade-3 card (temp 1.0, top_p 0.95); thinking capped by --reasoning-budget.
-    args = ["--model", str(gguf), "--max-context", str(ctx),
-            "--n-cpu-moe", str(CASCADE3_LAYERS_TOTAL - CASCADE3_EXPERTS_ON_CARD), "--moe-cache-mib", "0",
-            "--reasoning-budget", str(CASCADE3_THINK_BUDGET),
-            "--temp", "1.0", "--top-p", "0.95",
-            "--load-mode", "none",
-            "-ctk", kv, "-ctv", kv, "-fa", "on", "-b", "512", "-ub", "256", "-np", "1"]
+    args = cascade3_recipe_args(gguf, ctx, kv)
     cfg = {"exe": exe, "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
            "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"], "backend": "cuda",
            "gpu": gpu["index"], "gpus_asked": True, "parallel": 1,
@@ -14575,6 +14598,38 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     say()
     say("All set. Cascade-3 streams its 128 experts per layer from system RAM: keep ~"
         f"{fam['models'][model]['ram_gb']} GB free while it runs.")
+
+
+def northmini_recipe_args(gguf, ctx, cache_mib, kv, model):
+    """The measured 4 GB recipe of 21.12.2026 as pure data — golden: terminal/recipes/northmini.json."""
+    # --cpu-moe keeps every expert in host RAM (the WRAPPER's named knob - naming it stops the wrapper from
+    # adding its own --n-cpu-moe), --moe-cache-mib/-cpu-share put the hot experts on the card, --load-mode
+    # mlock pins the host copy against paging.  Sampling per the owner's runs (temp 0.15, top_k 20,
+    # top_p 0.9), NOT the model card's 1.0/0.95: the owner's setting won on this model.  Thinking capped by
+    # --reasoning-budget and closed cleanly by --reasoning-budget-message.
+    batch, ubatch = NORTHMINI_BATCH.get(model, NORTHMINI_BATCH["Q2_K_XL"])
+    threads, tbatch = NORTHMINI_THREADS.get(model, NORTHMINI_THREADS["Q2_K_XL"])
+    return ["--model", str(gguf), "--max-context", str(ctx),
+            "--cpu-moe", "--moe-cache-mib", str(cache_mib), "--moe-cache-cpu-share", "0.35",
+            # fit stays on, the way the owner started his measured runs: llama.cpp may pull the last
+            # layers back when the card gets tight.  The wrapper's default (-fit off) protects the
+            # calibrated --cpu-moe lines of the other families; here the measurement says otherwise.
+            "--fit", "on",
+            # the drafter of the owner's runs: ngram-map-k4v drafts from the prompt's own n-gram map,
+            # so it needs no draft file and no draft layers - the reason this family ships "without a
+            # drafter" only ever meant without a DSpark/dflash2 file.
+            "--spec-type", "ngram-map-k4v", "--spec-draft-n-max", "8", "--spec-draft-n-min", "2",
+            "--reasoning-budget", str(NORTHMINI_THINK_BUDGET),
+            "--reasoning-budget-message", "\nENDE des laut Denkens",
+            "--temp", "0.15", "--top-k", "20", "--top-p", "0.9", "--min-p", "0.0", "--repeat-penalty", "1.0",
+            "--presence-penalty", "0.0", "--frequency-penalty", "0.0", "--dry-multiplier", "0.0",
+            "--load-mode", "mlock",
+            "-ctk", kv, "-ctv", kv, "-fa", "on", "-b", batch, "-ub", ubatch,
+            "-t", threads, "-np", "1"] + (["-tb", tbatch] if tbatch else []) + [
+            # the owner's runs cap the prompt cache at 4096 MiB and leave cache_reuse off; the wrapper's
+            # own --cache-ram follows the context (64 GiB of host RAM here) and --jinja is what lets the
+            # engine apply the GGUF's own chat template
+            "--cache-ram", "4096", "--cache-reuse", "0", "--jinja"]
 
 
 def install_northmini(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
@@ -14670,34 +14725,7 @@ def install_northmini(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopt
     run([sys.executable, str(ROOT / "tools" / "strata_tokenizer.py"), "--gguf", str(gguf), "--out", str(pack)], env=dict(os.environ))
     ok(f"tokenizer: {pack / 'tokenizer'}")
     step(7, "writing the start script")
-    # the measured 4 GB recipe of 21.12.2026: --cpu-moe keeps every expert in host RAM (the WRAPPER's named
-    # knob - naming it stops the wrapper from adding its own --n-cpu-moe), --moe-cache-mib/-cpu-share put the
-    # hot experts on the card, --load-mode mlock pins the host copy against paging.  Sampling per the owner's
-    # runs (temp 0.15, top_k 20, top_p 0.9), NOT the model card's 1.0/0.95: the owner's setting won on this
-    # model.  Thinking capped by --reasoning-budget and closed cleanly by --reasoning-budget-message.
-    batch, ubatch = NORTHMINI_BATCH.get(model, NORTHMINI_BATCH["Q2_K_XL"])
-    threads, tbatch = NORTHMINI_THREADS.get(model, NORTHMINI_THREADS["Q2_K_XL"])
-    args = ["--model", str(gguf), "--max-context", str(ctx),
-            "--cpu-moe", "--moe-cache-mib", str(cache_mib), "--moe-cache-cpu-share", "0.35",
-            # fit stays on, the way the owner started his measured runs: llama.cpp may pull the last
-            # layers back when the card gets tight.  The wrapper's default (-fit off) protects the
-            # calibrated --cpu-moe lines of the other families; here the measurement says otherwise.
-            "--fit", "on",
-            # the drafter of the owner's runs: ngram-map-k4v drafts from the prompt's own n-gram map,
-            # so it needs no draft file and no draft layers - the reason this family ships "without a
-            # drafter" only ever meant without a DSpark/dflash2 file.
-            "--spec-type", "ngram-map-k4v", "--spec-draft-n-max", "8", "--spec-draft-n-min", "2",
-            "--reasoning-budget", str(NORTHMINI_THINK_BUDGET),
-            "--reasoning-budget-message", "\nENDE des laut Denkens",
-            "--temp", "0.15", "--top-k", "20", "--top-p", "0.9", "--min-p", "0.0", "--repeat-penalty", "1.0",
-            "--presence-penalty", "0.0", "--frequency-penalty", "0.0", "--dry-multiplier", "0.0",
-            "--load-mode", "mlock",
-            "-ctk", kv, "-ctv", kv, "-fa", "on", "-b", batch, "-ub", ubatch,
-            "-t", threads, "-np", "1"] + (["-tb", tbatch] if tbatch else []) + [
-            # the owner's runs cap the prompt cache at 4096 MiB and leave cache_reuse off; the wrapper's
-            # own --cache-ram follows the context (64 GiB of host RAM here) and --jinja is what lets the
-            # engine apply the GGUF's own chat template
-            "--cache-ram", "4096", "--cache-reuse", "0", "--jinja"]
+    args = northmini_recipe_args(gguf, ctx, cache_mib, kv, model)
     cfg = {"exe": exe, "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
            "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"], "backend": "cuda",
            "gpu": gpu["index"], "gpus_asked": True, "parallel": 1,

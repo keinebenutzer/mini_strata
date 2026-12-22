@@ -1,0 +1,28 @@
+{
+  "family": "minicpm5",
+  "call": {
+    "gguf": "/model/minicpm5.gguf",
+    "ctx": 65536,
+    "draft": "/model/minicpm5-dspark.gguf",
+    "vram_gb": 4.0
+  },
+  "args": [
+    "--model",
+    "/model/minicpm5.gguf",
+    "--max-context",
+    "65536",
+    "--draft-model",
+    "/model/minicpm5-dspark.gguf",
+    "--moe-cache-mib",
+    "0",
+    "-b",
+    "512",
+    "-ub",
+    "512"
+  ],
+  "cfg": {
+    "drafting": "off",
+    "reasoning_effort": null,
+    "reasoning_budget_tokens": null
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "family": "cascade3",
+  "call": {
+    "gguf": "/model/cascade3.gguf",
+    "ctx": 65536,
+    "kv": "q4_0"
+  },
+  "args": [
+    "--model",
+    "/model/cascade3.gguf",
+    "--max-context",
+    "65536",
+    "--n-cpu-moe",
+    "48",
+    "--moe-cache-mib",
+    "0",
+    "--reasoning-budget",
+    "1024",
+    "--temp",
+    "1.0",
+    "--top-p",
+    "0.95",
+    "--load-mode",
+    "none",
+    "-ctk",
+    "q4_0",
+    "-ctv",
+    "q4_0",
+    "-fa",
+    "on",
+    "-b",
+    "512",
+    "-ub",
+    "256",
+    "-np",
+    "1"
+  ],
+  "cfg": {
+    "drafting": "off",
+    "reasoning_effort": "low",
+    "reasoning_budget_tokens": 1024
+  }
+}

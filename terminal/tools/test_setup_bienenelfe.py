@@ -46,7 +46,7 @@ class BienenelfeSetup(unittest.TestCase):
         self.assertEqual(setup.bienenelfe_gpu_layers(4.0, frei, 65536), setup.bienenelfe_gpu_layers(4.0, q4, 65536))
         # the size menu offers all four and --model accepts the FREI key
         import inspect
-        self.assertIn('"FREI-Q4_K_M",', inspect.getsource(setup.install_bienenelfe))
+        self.assertIn('"FREI-Q4_K_M",', inspect.getsource(setup.install_bienenelfe) + inspect.getsource(setup.bienenelfe_recipe_args))
 
     def test_revision_pinned(self):
         self.assertIn("Aleph-Alpha/Bienenelfe-Mini-GGUF", setup.HF_REVISIONS)
@@ -64,7 +64,7 @@ class BienenelfeSetup(unittest.TestCase):
         q4 = setup.BIENENELFE_FILES["Bienenelfe-Mini-Q4_K_M.gguf"][0]
         self.assertEqual(setup.bienenelfe_gpu_layers(4.0, abl, 65536), setup.bienenelfe_gpu_layers(4.0, q4, 65536))
         import inspect
-        self.assertIn('"Abliterated-Q4_K_M"]', inspect.getsource(setup.install_bienenelfe))
+        self.assertIn('"Abliterated-Q4_K_M"]', inspect.getsource(setup.install_bienenelfe) + inspect.getsource(setup.bienenelfe_recipe_args))
 
     def test_long_answer_parameters(self):
         # measured 18.12.2026: a 512-token thinking cut without a closing message left the model mid-thought
@@ -72,7 +72,7 @@ class BienenelfeSetup(unittest.TestCase):
         # 500-word story as asked.  The config budget and the engine flag must stay one number.
         self.assertEqual(setup.BIENENELFE_THINK_BUDGET, 1024)
         import inspect
-        src = inspect.getsource(setup.install_bienenelfe)
+        src = inspect.getsource(setup.install_bienenelfe) + inspect.getsource(setup.bienenelfe_recipe_args)
         self.assertIn('"--reasoning-budget-message"', src)
         self.assertIn('"--temp", "0.6", "--top-p", "0.99", "--top-k", "128"', src)
 
@@ -82,7 +82,7 @@ class BienenelfeSetup(unittest.TestCase):
         # it must never fall back to the daily release pack.
         self.assertIsNone(setup.BIENENELFE_LLAMA_REF)
         import inspect
-        src = inspect.getsource(setup.install_bienenelfe)
+        src = inspect.getsource(setup.install_bienenelfe) + inspect.getsource(setup.bienenelfe_recipe_args)
         self.assertIn("ensure_commit", src)
         self.assertNotIn("llama_engine.ensure(", src)
 
@@ -127,13 +127,13 @@ class BienenelfeSetup(unittest.TestCase):
         self.assertGreaterEqual(setup.bienenelfe_gpu_layers(4.0, q6, 65536, kv="q4_0"), 14)
         # the installer keeps the user's measured pick on a small card instead of the bare fit
         import inspect
-        self.assertIn("BIENENELFE_LAYERS_4GB[model]", inspect.getsource(setup.install_bienenelfe))
+        self.assertIn("BIENENELFE_LAYERS_4GB[model]", inspect.getsource(setup.install_bienenelfe) + inspect.getsource(setup.bienenelfe_recipe_args))
 
     def test_config_shape(self):
         # serve warns about --reasoning-effort inside args and strips draft flags when drafting is "off"
         # (the nanbeige lesson of 12.12.2026): reasoning goes in as config keys, drafting stays manual.
         import inspect
-        src = inspect.getsource(setup.install_bienenelfe)
+        src = inspect.getsource(setup.install_bienenelfe) + inspect.getsource(setup.bienenelfe_recipe_args)
         self.assertNotIn("--reasoning-effort", src)
         self.assertIn('"drafting": "manual"', src)
         self.assertIn('"reasoning_effort": "low"', src)

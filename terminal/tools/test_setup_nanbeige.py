@@ -80,7 +80,7 @@ class NanbeigeSetup(unittest.TestCase):
         # serve warns about --reasoning-effort inside args and strips --draft-model when drafting is "off" -
         # the 4 GB crash of 12.12.2026. The installer must write reasoning as config keys and drafting manual.
         import inspect
-        src = inspect.getsource(setup.install_nanbeige)
+        src = inspect.getsource(setup.install_nanbeige) + inspect.getsource(setup.nanbeige_recipe_args)
         self.assertNotIn("--reasoning-effort", src)
         self.assertNotIn("--reasoning-budget", src)
         self.assertIn('"drafting": "manual"', src)
