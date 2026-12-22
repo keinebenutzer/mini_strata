@@ -1,0 +1,11 @@
+{
+  "_comment": "Delivery floors for the 4 GB card cycle (delivery_cycle.sh). Each floor sits ~10% under the measured 0.2.37 number; raising a floor needs a new measurement, lowering one needs a reason in the commit. Families without a decode floor (null) are gated on health + reasoning proof only.",
+  "bienenelfe":       {"min_decode_tps": 90, "min_reasoning_tokens": 16, "health_budget_s": 240, "measured_0237": "97.3 t/s Q4_K_M"},
+  "minicpm5":         {"min_decode_tps": 30, "min_reasoning_tokens": 16, "health_budget_s": 240, "measured_0237": "34.3 t/s Q4_K_M, DSpark acceptance 0.675"},
+  "nanbeige":         {"min_decode_tps": 65, "min_reasoning_tokens": 16, "health_budget_s": 240, "measured_0237": "73.5 t/s Q4_K_M, DFlash2 acceptance 0.41"},
+  "qwen36":           {"min_decode_tps": 30, "min_reasoning_tokens": 16, "health_budget_s": 300, "measured_0237": "34.0 t/s UD-IQ2_XXS"},
+  "qwen4-35b-a3b":    {"min_decode_tps": 55, "min_reasoning_tokens": 16, "health_budget_s": 300, "measured_0237": "63.1 t/s MINI-IQ2_XXS, suffix 65/112"},
+  "inkling-2-mini":   {"min_decode_tps": 14, "min_reasoning_tokens": 16, "health_budget_s": 180, "measured_0237": "health 48 s; decode host-bound ~16 t/s"},
+  "cascade3":         {"min_decode_tps": 32, "min_reasoning_tokens": 16, "health_budget_s": 240, "measured_0237": "36.0 t/s Q2_0_M"},
+  "northmini":        {"min_decode_tps": 35, "min_reasoning_tokens": 16, "health_budget_s": 240, "measured_0237": "~40 t/s Q2_K_XL, ngram-map-k4v"}
+}
