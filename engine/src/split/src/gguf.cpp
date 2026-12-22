@@ -347,6 +347,9 @@ void Gguf::load_shard(const std::string& path, bool meta) {
         t.data = (const uint8_t*) mp.base + data0 + offs[i];
         t.shard = (int) maps_.size() - 1;
         t.offset = data0 + offs[i];
+        if (for_export_ && tensors_.count(t.name))
+            throw std::runtime_error("gguf: duplicate tensor " + t.name + " in " + path);
+        if (!tensors_.count(t.name)) order_.push_back(t.name);
         tensors_[t.name] = t;
     }
 }
@@ -628,6 +631,342 @@ void Stager::abort(const std::string& why) {
         if (error_.empty()) error_ = why;
     }
     cv_.notify_all();
+}
+
+void Gguf::set_str(const std::string& key, const std::string& value) {
+    if (!for_export_ || key == "general.alignment" || key.compare(0, 6, "split.") == 0)
+        throw std::runtime_error("set_str: invalid export metadata override: " + key);
+    strs_[key] = value;
+    ints_.erase(key);
+    floats_.erase(key);
+    int_arrays_.erase(key);
+    keys_.insert(key);
+    export_strings_[key] = value;
+}
+
+namespace {
+// An exclusive temporary file in the destination directory. Publish only after all writes, flush, sync
+// and close have succeeded. Neither an existing target nor a racing writer can be overwritten.
+class ExportFile {
+public:
+    explicit ExportFile(const std::string& path) : path_(path) {
+        if (std::filesystem::symlink_status(path_).type() != std::filesystem::file_type::not_found)
+            throw std::runtime_error("write_gguf: output already exists: " + path_);
+#ifdef _WIN32
+        for (int i = 0; i < 100; ++i) {
+            tmp_ = path_ + ".tmp." + std::to_string(GetCurrentProcessId()) + "." +
+                   std::to_string(GetTickCount64()) + "." + std::to_string(i);
+            HANDLE h = CreateFileA(tmp_.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h == INVALID_HANDLE_VALUE) {
+                const DWORD err = GetLastError();
+                if (err == ERROR_FILE_EXISTS || err == ERROR_ALREADY_EXISTS) continue;
+                break;
+            }
+            const int fd = _open_osfhandle((intptr_t) h, _O_BINARY | _O_WRONLY);
+            if (fd < 0) CloseHandle(h);
+            else {
+                fp = _fdopen(fd, "wb");
+                if (!fp) _close(fd);
+            }
+            if (!fp) std::remove(tmp_.c_str());
+            break;
+        }
+        if (!fp) throw std::runtime_error("write_gguf: cannot create temporary output: " + tmp_);
+#else
+        dir_ = std::filesystem::path(path_).parent_path().string();
+        if (dir_.empty()) dir_ = ".";
+        tmp_ = path_ + ".tmp.XXXXXX";
+        const int fd = mkstemp(tmp_.data());
+        if (fd < 0) throw std::runtime_error("write_gguf: cannot create temporary output: " + path_);
+        fp = fdopen(fd, "wb");
+        if (!fp) {
+            close(fd);
+            std::remove(tmp_.c_str());
+            throw std::runtime_error("write_gguf: fdopen failed");
+        }
+#endif
+    }
+    ExportFile(const ExportFile&) = delete;
+    ExportFile& operator=(const ExportFile&) = delete;
+    ~ExportFile() {
+        if (fp) std::fclose(fp);
+        if (!tmp_.empty()) std::remove(tmp_.c_str());
+    }
+    void publish() {
+        if (std::fflush(fp) != 0) throw std::runtime_error("write_gguf: flush failed");
+#ifdef _WIN32
+        if (_commit(_fileno(fp)) != 0) throw std::runtime_error("write_gguf: sync failed");
+#else
+        if (fsync(fileno(fp)) != 0) throw std::runtime_error("write_gguf: sync failed");
+#endif
+        FILE* f = fp;
+        fp = nullptr;
+        if (std::fclose(f) != 0) throw std::runtime_error("write_gguf: close failed");
+#ifdef _WIN32
+        if (!MoveFileExA(tmp_.c_str(), path_.c_str(), MOVEFILE_WRITE_THROUGH))
+            throw std::runtime_error("write_gguf: cannot publish output (existing file or filesystem error)");
+#else
+        // link is atomic and refuses an existing path, unlike POSIX rename. Same directory => same filesystem.
+        if (link(tmp_.c_str(), path_.c_str()) != 0)
+            throw std::runtime_error("write_gguf: cannot publish output: " + std::string(std::strerror(errno)));
+        if (std::remove(tmp_.c_str()) != 0)
+            std::fprintf(stderr, "write_gguf: output complete; could not remove temporary link %s\n", tmp_.c_str());
+        else tmp_.clear();
+        // After publication, a directory-sync failure is a durability warning, not a failed export.
+        const int dir_fd = open(dir_.c_str(), O_RDONLY | O_DIRECTORY);
+        if (dir_fd < 0 || fsync(dir_fd) != 0)
+            std::fprintf(stderr, "write_gguf: output complete; could not sync destination directory\n");
+        if (dir_fd >= 0) close(dir_fd);
+        return;
+#endif
+        tmp_.clear();
+    }
+    FILE* fp = nullptr;
+private:
+    std::string path_, tmp_;
+#ifndef _WIN32
+    std::string dir_;
+#endif
+};
+}  // namespace
+
+// Export the original tensors plus the explicitly folded replacements. Do not copy load-time
+// conversions into the file: ordinary inference will perform the same conversions as before.
+int Gguf::write_gguf(const std::string& path) const {
+    if (!for_export_) throw std::runtime_error("write_gguf: open the model in export mode");
+    static const std::regex split_name(R"(.*-\d{5}-of-\d{5}\.gguf$)");
+    if (std::regex_match(path, split_name))
+        throw std::runtime_error("write_gguf: use a single-file output name, not a shard name");
+    bool still_mixed = false;
+    for (const auto& kv : tensors_) still_mixed |= is_mixed_type(kv.second.type);
+    if (iq_experts_ && !still_mixed)
+        throw std::runtime_error("write_gguf: folding removed the mixed-quantization marker needed by the inference loader");
+    ExportFile out(path);
+    uint64_t pos = 0;
+    auto put = [&](const void* p, size_t n) {
+        if (n && std::fwrite(p, 1, n, out.fp) != n) throw std::runtime_error("write_gguf: write failed");
+        if (__builtin_add_overflow(pos, (uint64_t) n, &pos)) throw std::runtime_error("write_gguf: output size overflow");
+    };
+    auto put_str = [&](const std::string& s) { const uint64_t l = s.size(); put(&l, 8); put(s.data(), l); };
+    const uint64_t align = export_align_;
+    auto padding = [&](uint64_t n) { return (align - n % align) % align; };
+    const std::vector<uint8_t> zeros((size_t) align, 0);
+    uint64_t nkv = raw_kvs_.size();
+    for (const auto& kv : export_strings_) nkv += !raw_kvs_.count(kv.first);
+    const uint32_t ver = 3;
+    const uint64_t nt = tensors_.size();
+    put("GGUF", 4); put(&ver, 4); put(&nt, 8); put(&nkv, 8);
+    for (const auto& kv : raw_kvs_) {
+        if (export_strings_.count(kv.first)) continue;
+        put_str(kv.first);
+        put(kv.second.data, kv.second.size);
+    }
+    for (const auto& kv : export_strings_) {
+        put_str(kv.first);
+        const uint32_t t = 8; put(&t, 4); put_str(kv.second);
+    }
+    uint64_t off = 0;
+    // write in original file order; a pack's native_experts.txt references absolute byte offsets
+    std::vector<const Tensor*> seq;
+    seq.reserve(tensors_.size());
+    for (const auto& n : order_) { auto it = tensors_.find(n); if (it != tensors_.end()) seq.push_back(&it->second); }
+    if (seq.size() != tensors_.size()) { seq.clear(); for (const auto& kv : tensors_) seq.push_back(&kv.second); }
+    for (const Tensor* tp : seq) {
+        const Tensor& t = *tp;
+        put_str(t.name);
+        const uint32_t nd = (uint32_t) t.n_dims;
+        if (nd < 1 || nd > 4) throw std::runtime_error("write_gguf: invalid tensor rank: " + t.name);
+        put(&nd, 4);
+        for (uint32_t d = 0; d < nd; ++d) { const uint64_t v = (uint64_t) t.ne[d]; put(&v, 8); }
+        put(&t.type, 4); put(&off, 8);
+        if (__builtin_add_overflow(off, (uint64_t) t.nbytes, &off) ||
+            __builtin_add_overflow(off, padding(off), &off))
+            throw std::runtime_error("write_gguf: tensor offsets overflow");
+    }
+    put(zeros.data(), (size_t) padding(pos));
+    int written = 0;
+    for (const Tensor* tp : seq) {
+        const Tensor& t = *tp;
+        put(t.data, t.nbytes);
+        put(zeros.data(), (size_t) padding(t.nbytes));
+        if (++written % 200 == 0) std::fprintf(stderr, "write_gguf: %d/%llu tensors\n", written, (unsigned long long) nt);
+    }
+    out.publish();
+    return written;
+}
+
+// LoRA at load (declared in gguf.hpp). The adapter is itself a GGUF read by this class: its F32 tensors are
+// "<model tensor>.lora_a" (ne = {n_in, r}) and "<model tensor>.lora_b" (ne = {r, n_out}), the bytes row-major
+// along ne[0], so A reads as r rows of n_in and B as n_out rows of r. llama.cpp scales the delta by alpha / r.
+int Gguf::apply_lora(const Gguf& adapter, bool normal_engine) {
+    if (normal_engine && (!for_export_ || !has_key("general.architecture") ||
+        !adapter.has_key("general.architecture") ||
+        (this->s("general.architecture") != "qwen35moe" && this->s("general.architecture") != "qwen4exp")))
+        throw std::runtime_error("normal LoRA: expected qwen35moe or qwen4exp export with explicit adapter architecture");
+    if (!adapter.has_key("general.type") || adapter.s("general.type") != "adapter" ||
+        !adapter.has_key("adapter.type") || adapter.s("adapter.type") != "lora")
+        throw std::runtime_error("apply_lora: the adapter file is not a llama.cpp lora adapter");
+    if (!adapter.has("adapter.lora.alpha"))
+        throw std::runtime_error("apply_lora: missing numeric adapter.lora.alpha");
+    const auto alpha_kv = adapter.raw_kvs_.find("adapter.lora.alpha");
+    if (alpha_kv != adapter.raw_kvs_.end()) {
+        uint32_t type;
+        std::memcpy(&type, alpha_kv->second.data, sizeof(type));
+        if (!(type <= 6 || (type >= 10 && type <= 12)))
+            throw std::runtime_error("apply_lora: alpha must be a numeric scalar, not a bool or array");
+    }
+    const double alpha_raw = adapter.num("adapter.lora.alpha");
+    if (!std::isfinite(alpha_raw) || alpha_raw <= 0 || alpha_raw > std::numeric_limits<float>::max())
+        throw std::runtime_error("apply_lora: adapter.lora.alpha must be finite and positive");
+    const float alpha = (float) alpha_raw;
+    if (alpha == 0.f) throw std::runtime_error("apply_lora: alpha underflows F32");
+    if (has_key("general.architecture") && adapter.has_key("general.architecture") &&
+        s("general.architecture") != adapter.s("general.architecture"))
+        throw std::runtime_error("apply_lora: model/adapter architecture mismatch");
+    auto suffix = [](const std::string& name, const char* tail) {
+        return name.size() > 7 && name.compare(name.size() - 7, 7, tail) == 0;
+    };
+    for (const auto& kv : adapter.tensors_) {
+        const std::string& name = kv.first;
+        if (!suffix(name, ".lora_a") && !suffix(name, ".lora_b"))
+            throw std::runtime_error("apply_lora: unsupported adapter tensor " + name);
+        if (suffix(name, ".lora_b") && !adapter.find(name.substr(0, name.size() - 7) + ".lora_a"))
+            throw std::runtime_error("apply_lora: '" + name + "' has no lora_a");
+    }
+    struct Fold { Tensor* target; const Tensor* a; const Tensor* b; uint32_t type; };
+    std::vector<Fold> folds;
+    for (const auto& kv : adapter.tensors_) {
+        const std::string& an = kv.first;
+        if (!suffix(an, ".lora_a")) continue;
+        const std::string base = an.substr(0, an.size() - 7);
+        const Tensor* a = &kv.second;
+        const Tensor* b = adapter.find(base + ".lora_b");
+        if (!b) throw std::runtime_error("apply_lora: '" + base + "' has a lora_a but no lora_b");
+        if (a->type != T_F32 || b->type != T_F32)
+            throw std::runtime_error("apply_lora: adapter tensor '" + an + "' is not F32");
+        auto it = tensors_.find(base);
+        if (it == tensors_.end())
+            throw std::runtime_error("apply_lora: adapter names '" + base + "', the model has no such tensor");
+        Tensor& t = it->second;
+        if (base == "token_embd.weight" || base == "per_layer_token_embd.weight" || base == "output.weight" ||
+            (base.size() >= 12 && base.compare(base.size() - 12, 12, "_exps.weight") == 0))
+            throw std::runtime_error("apply_lora: '" + base + "' is frozen (embeddings are stored transposed, experts stay as they are)");
+        uint32_t type = t.type;
+        if (normal_engine) {
+            // Only projections served by both native loaders, plus Qwen3.6 float-side matrices.
+            static const char* projections[] = {".attn_q.weight", ".attn_k.weight", ".attn_v.weight",
+                ".attn_output.weight", ".attn_qkv.weight", ".attn_gate.weight", ".ssm_out.weight",
+                ".ffn_gate_shexp.weight", ".ffn_up_shexp.weight", ".ffn_down_shexp.weight"};
+            bool supported = false;
+            if (base.rfind("blk.", 0) == 0) for (const char* tail : projections) {
+                const size_t len = std::strlen(tail);
+                supported |= base.size() >= len && base.compare(base.size() - len, len, tail) == 0;
+            }
+            const bool float_side = base.rfind("blk.", 0) == 0 && s("general.architecture") == "qwen35moe" &&
+                conv::wanted_type(base) == T_F32 && (base.find(".ssm_alpha.weight") != std::string::npos ||
+                base.find(".ssm_beta.weight") != std::string::npos || base.find(".ffn_gate_inp") != std::string::npos);
+            if (!supported && !float_side) throw std::runtime_error("normal LoRA: unsupported native projection " + base);
+            type = float_side ? T_F32 : T_Q8_0;
+        } else if (for_export_ && iq_experts_) {
+            const uint32_t want = conv::wanted_type(t.name);
+            if (t.type == T_Q2_0) type = T_Q4_0;
+            else if (want != 0xFFFFFFFFu) type = want;
+        }
+        if (type != T_Q8_0 && type != T_F32)
+            throw std::runtime_error("apply_lora: '" + base + "' is ggml type " + std::to_string(type) + " at load, only Q8_0 and F32 fold");
+        // the fold below is a 2D operation (n_in x n_out); a genuinely 4D tensor (ne[2] or ne[3] > 1) would be
+        // half-covered by n = n_in * n_out and written back corrupted — refuse instead (review finding W2)
+        if (t.ne[2] > 1 || t.ne[3] > 1 || a->ne[2] > 1 || a->ne[3] > 1 || b->ne[2] > 1 || b->ne[3] > 1)
+            throw std::runtime_error("apply_lora: '" + base + "' or its adapter is more than 2D, folding supports rows x columns only");
+        const int64_t n_in = t.ne[0], n_out = t.ne[1], r = a->ne[1];
+        if (a->ne[0] != n_in || b->ne[0] != r || b->ne[1] != n_out)
+            throw std::runtime_error("apply_lora: shape mismatch on '" + base + "' (model " + std::to_string(n_in) + "x" +
+                                     std::to_string(n_out) + ", adapter " + std::to_string(a->ne[0]) + "x" + std::to_string(a->ne[1]) +
+                                     " / " + std::to_string(b->ne[0]) + "x" + std::to_string(b->ne[1]) + ")");
+        if (type == T_Q8_0 && n_in % 32)
+            throw std::runtime_error("apply_lora: Q8_0 row is not a whole block: " + base);
+        if (alpha / (float) r == 0.f)
+            throw std::runtime_error("apply_lora: scale underflows F32: " + base);
+        for (const Tensor* v : {a, b}) {
+            if (reinterpret_cast<uintptr_t>(v->data) % alignof(float))
+                throw std::runtime_error("apply_lora: unaligned F32 adapter tensor " + v->name);
+            const float* values = (const float*) v->data;
+            for (size_t i = 0; i < v->nbytes / sizeof(float); ++i)
+                if (!std::isfinite(values[i])) throw std::runtime_error("apply_lora: non-finite adapter value in " + v->name);
+        }
+        folds.push_back({&t, a, b, type});
+    }
+    if (folds.empty()) throw std::runtime_error("apply_lora: no LoRA tensor pairs");
+    // Validate all tensor pairs before changing any weights. Stage replacements until the fold succeeds.
+    std::vector<Tensor> replacements;
+    replacements.reserve(folds.size());
+    for (const Fold& fold : folds) {
+        Tensor t = *fold.target;
+        const Tensor* a = fold.a;
+        const Tensor* b = fold.b;
+        const int64_t n_in = t.ne[0], n_out = t.ne[1], r = a->ne[1];
+        size_t n;
+        if (__builtin_mul_overflow((size_t) n_in, (size_t) n_out, &n) || n > SIZE_MAX / sizeof(float))
+            throw std::runtime_error("apply_lora: tensor size overflow: " + t.name);
+        auto check_values = [&](const std::vector<float>& values, bool q8) {
+            for (float v : values) {
+                if (!std::isfinite(v) || (q8 && std::fabs(v) > 65504.f * 127.f))
+                    throw std::runtime_error("apply_lora: non-finite or out-of-range weight: " + t.name);
+            }
+            // Avoid an overflowing reciprocal inside the reference Q8_0 quantizer on extreme subnormal blocks.
+            if (q8) for (size_t j = 0; j < values.size(); j += 32) {
+                float amax = 0.f;
+                for (size_t k = 0; k < 32; ++k) amax = std::max(amax, std::fabs(values[j + k]));
+                const float d = amax / 127.f;
+                if (d != 0.f && !std::isfinite(1.f / d))
+                    throw std::runtime_error("apply_lora: Q8_0 scale underflow: " + t.name);
+            }
+        };
+        // Mirror convert_small_tensors for this named target only, including its initial Q8_0 rounding.
+        // Validate the dequantized input before any quantization can hide a non-finite source weight.
+        std::vector<float> f(n);
+        conv::dequantize(t.type, t.data, n, f.data());
+        check_values(f, fold.type == T_Q8_0);
+        if (t.type != fold.type) {
+            if (fold.type == T_Q8_0 && !normal_engine) {
+                std::vector<uint8_t> converted(n / 32 * 34);
+                conv::quantize_q8_0(f.data(), n, converted.data());
+                conv::dequantize(T_Q8_0, converted.data(), n, f.data());
+            }
+            t.type = fold.type;
+            ++converted_;
+        }
+        const float scale = alpha / (float) r;
+        const float* fa = (const float*) a->data;
+        const float* fb = (const float*) b->data;
+        for (int64_t o = 0; o < n_out; ++o) {
+            float* wr = f.data() + (size_t) o * (size_t) n_in;
+            for (int64_t k = 0; k < r; ++k) {
+                const float bv = fb[o * r + k] * scale;
+                if (bv == 0.f) continue;
+                const float* ar = fa + (size_t) k * (size_t) n_in;
+                for (int64_t i = 0; i < n_in; ++i) wr[i] += bv * ar[i];
+            }
+        }
+        check_values(f, t.type == T_Q8_0);
+        owned_.emplace_back();
+        std::vector<uint8_t>& out = owned_.back();
+        if (t.type == T_F32) {
+            out.resize(n * 4);
+            std::memcpy(out.data(), f.data(), n * 4);
+        } else {
+            out.resize(n / 32 * 34);
+            conv::quantize_q8_0(f.data(), n, out.data());
+        }
+        t.type = t.type == T_F32 ? T_F32 : T_Q8_0;
+        t.data = out.data();
+        t.nbytes = out.size();
+        t.shard = -1;
+        t.offset = 0;
+        replacements.push_back(std::move(t));
+    }
+    for (size_t i = 0; i < folds.size(); ++i) *folds[i].target = std::move(replacements[i]);
+    return (int) folds.size();
 }
 
 }  // namespace fnx

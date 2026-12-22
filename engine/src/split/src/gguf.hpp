@@ -66,6 +66,18 @@ public:
 #endif
     const std::map<std::string, Tensor>& tensors() const { return tensors_; }
     int shards() const { return (int) maps_.size(); }
+    // LoRA at load: fold a llama.cpp GGUF adapter (its tensors are "<model tensor>.lora_a/.lora_b", F32, with the
+    // rank in ne[1] of A and positive finite alpha in adapter.lora.alpha) into dense tensors after the normal
+    // load-time conversion (in export mode only the named targets are converted): a Q8_0 tensor is dequantized, gets (alpha / r) * B @ A added, and is requantized to Q8_0; an
+    // F32 tensor gets the delta added directly. The routed experts are frozen: an adapter naming one is refused,
+    // as are the embeddings (their LoRA is stored transposed in llama.cpp's format). Returns the tensor count folded.
+    int apply_lora(const Gguf& adapter, bool normal_engine = false);
+    // Export-mode only: write one GGUF without replacing an existing path. Preserve original metadata
+    // (except split bookkeeping and explicit overrides), tensor rank, and untouched tensor bytes.
+    int write_gguf(const std::string& path) const;
+    // overwrite (or add) one string KV before write_gguf: a folded model gets its own general.name so the
+    // engine's name check (0.1.66) can tell a dream version apart from the base it was folded from
+    void set_str(const std::string& key, const std::string& value);
     bool iq_experts() const { return iq_experts_; }   // routed experts in the IQ types or Strata's 2-bit type (the ISTA IQ3_S set)
     int converted() const { return converted_; }   // tensors re-quantized at load (0 for every file the engine reads as it is)
     const std::string& shard_path(int s) const { return maps_[(size_t) s].path; }
@@ -85,6 +97,8 @@ private:
     };
     std::vector<Map> maps_;
     std::map<std::string, Tensor> tensors_;
+    // file order of tensors as read (map iteration would alphabetize and shift pack offsets)
+    std::vector<std::string> order_;
     std::map<std::string, int64_t> ints_;
     std::map<std::string, double> floats_;
     std::map<std::string, std::vector<int64_t>> int_arrays_;
