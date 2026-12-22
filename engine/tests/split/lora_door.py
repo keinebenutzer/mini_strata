@@ -98,6 +98,9 @@ def build_fixtures(d: Path):
     # A foreign-architecture file carrying the same tensors: the structural guard's fixture.
     (d / "base_hy4.gguf").write_bytes(
         gguf_bytes([("general.architecture", GG_STRING, "hy4"), ("general.alignment", 4, 32)], tensors))
+    # A file WITHOUT general.architecture: the guard's inheritance case (a split model's later
+    # shards declare split.count only) - the adapter's architecture carries the fold.
+    (d / "base_noarch.gguf").write_bytes(gguf_bytes([], tensors))
 
     def adapter_kvs(arch="qwen35moe"):
         return [("general.architecture", GG_STRING, arch), ("general.type", GG_STRING, "adapter"),
@@ -176,6 +179,13 @@ with tempfile.TemporaryDirectory() as td:
     check("counter: matching file folds", rc == 0 and fold_count(err) == 2, f"fold count {fold_count(err)}")
     rc, out, err = run("--lora", adapter, base2, str(d / "dump_c2"))
     check("counter: no-overlap file counts zero", rc == 0 and fold_count(err) == 0,
+          f"fold count {fold_count(err)}")
+
+    # 9. the guard's inheritance: an arch-less file folds under the adapter's architecture -
+    #    the dump equals the matching file's, not the unfolded one.
+    rc, out, err = run("--lora", adapter, str(d / "base_noarch.gguf"), str(d / "dump_na"))
+    check("guard: arch-less file inherits adapter arch",
+          rc == 0 and fold_count(err) == 2 and (d / "dump_na").read_bytes() == (d / "dump_door").read_bytes(),
           f"fold count {fold_count(err)}")
 
 print()

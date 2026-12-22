@@ -24,3 +24,19 @@ uv run --with numpy python engine/tests/split/lora_normal.py engine/build-tools/
 # native_dense's span checks over the re-laid-out directory, the double-apply guard, the door's
 # refusals and the skip rule for files carrying none of the adapter's tensors.
 uv run --with numpy python engine/tests/split/lora_door.py engine/build-tools/lora_reader_test
+# The flag-off byte-identity gate (docs/LORA-TWO-DOOR.md): the fixed file's reader dump, hashed
+# against the pinned task-3 value, plus the native reader's OK line - a reader change that moves
+# flag-off bytes fails here.  The fixture is deterministic (seed 1234) and the dump carries no
+# paths, so the hash reproduces everywhere the suite runs.
+gate_dir=$(mktemp -d)
+trap 'rm -rf "$gate_dir"' EXIT
+uv run --with numpy python engine/tests/split/task3_fixed.py "$gate_dir/fixed.gguf" > /dev/null
+engine/build-tools/lora_reader_test --dump "$gate_dir/fixed.gguf" "$gate_dir/dump.bin"
+gate_sha=$(sha256sum "$gate_dir/dump.bin" | cut -d' ' -f1)
+if [ "$gate_sha" != "4c19fb6c75ddb3ec4174c35073253e11e1863f7fc10ec258ab95481e5925b4f4" ]; then
+  echo "flag-off gate: dump sha256 $gate_sha != pinned 4c19fb6c75ddb3ec..." >&2
+  exit 1
+fi
+engine/build-tools/lora_native_check "$gate_dir/fixed.gguf" > "$gate_dir/native.txt" 2>&1
+grep -q 'native reader: OK' "$gate_dir/native.txt" || { echo "flag-off gate: native reader failed" >&2; exit 1; }
+echo "flag-off gate: OK (dump $gate_sha, native reader OK)"
