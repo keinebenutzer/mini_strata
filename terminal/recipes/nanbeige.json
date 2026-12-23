@@ -27,6 +27,6 @@
   "cfg": {
     "drafting": "manual",
     "reasoning_effort": "low",
-    "reasoning_budget_tokens": null
+    "reasoning_budget_tokens": 128
   }
 }
