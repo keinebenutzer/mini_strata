@@ -3,7 +3,7 @@
   "call": {
     "gguf": "/model/northmini.gguf",
     "ctx": 65536,
-    "cache_mib": 1950,
+    "cache_mib": 1750,
     "kv": "q4_0",
     "model": "Q2_K_XL"
   },
@@ -14,7 +14,7 @@
     "65536",
     "--cpu-moe",
     "--moe-cache-mib",
-    "1950",
+    "1750",
     "--moe-cache-cpu-share",
     "0.35",
     "--fit",

@@ -244,9 +244,11 @@ class ChonkApplyGate(unittest.TestCase):
 
 
 class ChonkRealPinGate(unittest.TestCase):
-    """The proof against llama.cpp itself: the vendored series applies clean onto the lane's pin.
+    """The proof against llama.cpp itself: the vendored series matches the manifest's verdict for the lane's pin.
 
-    Needs the network; runs only with STRATA_CHONK_NET_TEST=1 (the battery stays offline-safe)."""
+    The manifest carries applies_to_current_pin (true = the series must apply clean; false = upstream chonk
+    has not caught up with our pin and the first check MUST fail loudly). Needs the network; runs only with
+    STRATA_CHONK_NET_TEST=1 (the battery stays offline-safe)."""
 
     def test_the_series_applies_clean_onto_the_lane_pin(self):
         if os.environ.get("STRATA_CHONK_NET_TEST") != "1":
@@ -262,10 +264,17 @@ class ChonkRealPinGate(unittest.TestCase):
             run("remote", "add", "origin", "https://github.com/ggml-org/llama.cpp.git")
             run("fetch", "-q", "--depth", "1", "origin", pin)
             run("checkout", "-q", "FETCH_HEAD")
+            manifest = json.loads((tool.CHONK_DIR / "chonk_patches.json").read_text(encoding="utf-8"))
+            expect_clean = bool(manifest.get("applies_to_current_pin", True))
             for entry in tool.chonk_series():
                 # the series is incremental: each patch is checked against the tree its predecessors produced
                 check = subprocess.run(["git", "-C", str(repo), "apply", "--check", str(entry["path"])],
                                        capture_output=True, text=True)
+                if not expect_clean:
+                    self.assertNotEqual(check.returncode, 0,
+                                        f"manifest says the series is incompatible with pin {pin[:9]}, yet "
+                                        f"{entry['name']} applies — upstream rebased? re-vendor and flip the flag")
+                    return
                 self.assertEqual(check.returncode, 0,
                                  f"{entry['name']} does not apply to pin {pin[:9]}: {check.stderr[:400]}")
                 subprocess.run(["git", "-C", str(repo), "apply", str(entry["path"])], check=True,

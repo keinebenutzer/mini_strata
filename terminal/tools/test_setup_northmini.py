@@ -1,9 +1,9 @@
 """North-Mini-Code-1.0 setup contract: family table, the pinned unsloth UD files, the HF revision pin,
 the folder helpers, the KV math of the 13 full-attention levels (the 36 sliding-window levels cost a flat
 window), the context ladder, the GPU expert cache per size and the dense-side VRAM gate.
-The 4 GB numbers are the owner's measured runs of 21.12.2026 (northmini4.sh Q2_K_XL at 1950 MiB cache,
-northmini5.sh IQ4_XS at 1450 MiB, both 65536 tokens on an RTX A2000 4 GB) - the pair (size, cache) is the
-calibration, so the test pins both halves together."""
+The 4 GB numbers are the owner's measured runs (northmini4.sh Q2_K_XL at 1750 MiB cache as of 23.12.2026 -
+at 1950 the long-context runs OOM'd at cuMemCreate; northmini5.sh IQ4_XS at 1450 MiB, both 65536 tokens on an
+RTX A2000 4 GB) - the pair (size, cache) is the calibration, so the test pins both halves together."""
 from __future__ import annotations
 
 import sys
@@ -51,12 +51,12 @@ class NorthminiSetup(unittest.TestCase):
         self.assertIsNone(setup.northmini_ctx_cap(0.0))
 
     def test_moe_cache_is_pinned_per_size(self):
-        # the owner's measured pair on the 4 GB card: Q2_K_XL 1950 MiB, IQ4_XS 1450 MiB
-        self.assertEqual(setup.northmini_moe_cache_mib(4.0, "Q2_K_XL"), 1950)
+        # the owner's measured pair on the 4 GB card: Q2_K_XL 1750 MiB, IQ4_XS 1450 MiB
+        self.assertEqual(setup.northmini_moe_cache_mib(4.0, "Q2_K_XL"), 1750)
         self.assertEqual(setup.northmini_moe_cache_mib(4.0, "IQ4_XS"), 1450)
         self.assertEqual(setup.northmini_moe_cache_mib(0.0, "IQ4_XS"), 1450)   # unknown card: the measured value
         # above the small card the cache grows with the card, but never past the cap
-        self.assertGreater(setup.northmini_moe_cache_mib(12.0, "Q2_K_XL"), 1950)
+        self.assertGreater(setup.northmini_moe_cache_mib(12.0, "Q2_K_XL"), 1750)
         self.assertLessEqual(setup.northmini_moe_cache_mib(48.0, "Q2_K_XL"), setup.NORTHMINI_MOE_CACHE_MAX_MIB)
 
     def test_dense_gate_the_measured_4gb_runs_pass(self):
@@ -181,7 +181,7 @@ class RecipeMatchesTheOwnersScripts(unittest.TestCase):
 
     def _args(self, model):
         return setup.northmini_recipe_args("/m.gguf", setup.NORTHMINI_DEFAULT_CONTEXT,
-                                           1950 if model == "Q2_K_XL" else 1450, "q4_0", model)
+                                           1750 if model == "Q2_K_XL" else 1450, "q4_0", model)
 
     def test_fit_is_off_for_both_sizes(self):
         for model in ("Q2_K_XL", "IQ4_XS"):
@@ -194,7 +194,7 @@ class RecipeMatchesTheOwnersScripts(unittest.TestCase):
             self.assertEqual(a[a.index("--cache-reuse") + 1], want, model)
 
     def test_the_expert_cache_pair_is_the_calibration(self):
-        for model, want in (("Q2_K_XL", "1950"), ("IQ4_XS", "1450")):
+        for model, want in (("Q2_K_XL", "1750"), ("IQ4_XS", "1450")):
             a = self._args(model)
             self.assertEqual(a[a.index("--moe-cache-mib") + 1], want, model)
 

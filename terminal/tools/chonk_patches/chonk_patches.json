@@ -1,5 +1,7 @@
 {
-  "origin": "https://github.com/V3sr/chonk.cpp (MIT); chonk base 80ca635e, proven clean on llama.cpp 2af3213395dbb57d926a39caea6b22fbde484e5c (the 0.2.34 lane pin) on 2026-12-20",
+  "origin": "https://github.com/V3sr/chonk.cpp (MIT); chonk base 80ca635e, proven clean on llama.cpp 2af3213395dbb57d926a39caea6b22fbde484e5c (the 0.2.34-0.2.39 lane pin) on 2026-12-20",
+  "applies_to_current_pin": false,
+  "pin_compatibility": "as of 2026-12-23 the lane pin is 50283ac0e2d0 (northmini MoE-cache warmup #35301, in-graph lookup #34577, TINY_AYA pre-tokenization #35303). Upstream chonk consolidated its stack into one chonk-v2.1.patch (22.12.) but still pins its own base 80ca635e: neither the vendored v1.1 series nor v2.1 applies onto the new pin (mmvq.cu, llama-moe-cache.cpp, models.h moved). --chonk therefore refuses loudly at build time (check -> rollback) until upstream rebases; the stock lane is unaffected. Flip applies_to_current_pin back to true after re-vendoring.",
   "what": "three llama.cpp patches: VRAM-hot expert cache, async PCIe prefetch, MTP-2 rollback. The rollback is nemochonk-specific; the cache and the prefetch are what our MoE families use. The nemochonk model file inside v1.1 is carried by the patch but never offered as a family.",
   "series": [
     {"name": "chonk-v1.1", "file": "chonk-v1.1.patch", "sha256": "df74719a70ef1d2e8987af7cdba0a7bc1a9aab2a3f20da606bbd1c9446cbd1ba"},
