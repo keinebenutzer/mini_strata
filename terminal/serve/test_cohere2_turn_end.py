@@ -1,14 +1,14 @@
-"""The family's own turn-end marker must stop the ENGINE (the 4 GB card run of 24.12.2026).
+"""The family's OWN turn endings must stop the engine (both card runs of 24.12.2026).
 
-North-Mini-Code answered correctly and wrote `<|END_OF_TURN_TOKEN|>` after ~1474 tokens; serve's token cut
-exists (end_token_ids falls back to the tokenizer's named eos, 255001) and marked the reply done - but the
-wrapper speaks raw /completion and llama.cpp's GGUF warns "special_eos_id is not in special_eog_ids", so the
-engine kept generating: 2731 more tokens, and serve can only DRAIN them (the wrapper names no STOP flag) -
-111 s of GPU work for a finished reply, done line "1474 tokens in 111 s (13.3 tok/s), finish=length".
-Two layers must name the marker: serve registers it as a stop id AND `_model_eos_ids` (the cut the batch
-paths read), and the recipe names `--stop` so the wrapper puts it into every /completion request and llama.cpp
-ends there (stop_type `match`).  Every other family registers its turn end (muse_kind/inkling_kind/...);
-cohere2 must do the same, at the token level, ONE token only (#4576).
+North-Mini-Code ends a TEXT turn with `<|END_OF_TURN_TOKEN|>` and an ACTION turn with
+`<|END_ACTION|><|END_STEP|>` - the action turn never writes the first one. Neither token is in the pack's
+eog list (the GGUF warns "special_eos_id is not in special_eog_ids"), so on the raw /completion path the
+engine stopped at neither: a finished answer ran 2731 junk tokens past its end (111 s, finish=length), and
+after the turn-end stop shipped, the next request - an action turn - ran past n_gen 8000. serve registers
+BOTH ends as stop ids AND `_model_eos_ids`, the recipe names both as `--stop` (the wrapper sends them as
+`stop` + `preserved_tokens` - a stop string only matches the engine's detokenized text, and special tokens
+are invisible there unless preserved), and llama.cpp ends at either (stop_type `word`). Every other family
+registers its turn end (muse_kind/inkling_kind/...); cohere2 must do the same, ONE token each (#4576).
 
     python -m pytest serve/test_cohere2_turn_end.py
 """
@@ -99,6 +99,41 @@ class TheTurnEndStopsTheEngine(unittest.TestCase):
         turn_end = self.tok.encode(cohere2_dialect.TURN_END, parse_special=True)
         self.assertEqual(len(turn_end), 1)
         self.assertIn(int(turn_end[0]), self.svc.stop_ids)
+
+    def test_the_step_end_token_is_a_stop_id_too(self):
+        # an ACTION turn closes with `<|END_ACTION|><|END_STEP|>` and NEVER writes the turn-end token
+        # (the pack's own template spelling, cohere2_dialect docstring) - a stop list that only knows
+        # TURN_END can never stop one: the card's second request of 24.12. ran to n_gen 8000+ this way
+        self.start()
+        step_end = self.tok.encode(cohere2_dialect.STEP_END, parse_special=True)
+        self.assertEqual(len(step_end), 1)
+        self.assertIn(int(step_end[0]), self.svc.stop_ids)
+
+    def test_an_action_turn_stops_at_the_step_end(self):
+        self.tok = NorthTokenizer()
+        thought = self.tok.encode("Planning. " * 8)
+        script = (thought
+                  + self.tok.encode(cohere2_dialect.THINK_CLOSE, parse_special=True)
+                  + self.tok.encode(cohere2_dialect.ACTION_OPEN, parse_special=True)
+                  + self.tok.encode('[{"search": {"q": "x"}}]')
+                  + self.tok.encode(cohere2_dialect.ACTION_CLOSE, parse_special=True)
+                  + self.tok.encode(cohere2_dialect.STEP_END, parse_special=True)
+                  + self.tok.encode("x" * 500))
+
+        class ActionEngine(RamblingEngine):
+            def _script(self_inner):
+                return script
+
+        engine = ActionEngine(self.tok)
+        svc = Service(engine, self.tok, ChatTemplate(TEMPLATE))
+        ids = self.tok.encode(cohere2_dialect.THINK_OPEN, parse_special=True)
+        done = None
+        for kind, payload in svc.run(ids, True, [{"name": "search"}], 4000, {}, threading.Event()):
+            if kind == "done":
+                done = payload
+        self.assertEqual(done["finish"], "stop")
+        step_end = self.tok.encode(cohere2_dialect.STEP_END, parse_special=True)[0]
+        self.assertEqual(engine.yielded, script.index(step_end) + 1)
 
     def test_the_engine_stops_at_the_turn_end(self):
         self.start()

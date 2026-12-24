@@ -12571,6 +12571,13 @@ NORTHMINI_DEFAULT_CONTEXT = 65536               # the owner's measured 4 GB line
 NORTHMINI_KV = "q4_0"                           # -ctk/-ctv in both measured runs
 NORTHMINI_THINK_BUDGET = 256                    # the owner's measured 4 GB runs of 21.12.2026;
                                                 # the wider family pattern is 1024, but his number won on this model
+NORTHMINI_OUTPUT_CAP = 4096                     # the run config's "max_tokens": what a request that names NONE gets.
+                                                # Without it the cap is the whole context (measured 24.12: "answering:
+                                                # 955 of max 65388") and a model that forgets its closing markers
+                                                # runs ~27 minutes while the client watches hot fans. 4096 = four
+                                                # times the largest answer measured on the card (973 tokens) and
+                                                # bounds any runaway to ~100 s at 40 t/s. A client naming its own
+                                                # max_tokens is untouched (serve/server.py default_output_cap).
 NORTHMINI_LAYERS_TOTAL = 49                     # cohere2moe.block_count
 NORTHMINI_DENSE_LAYERS = 1                      # cohere2moe.leading_dense_block_count
 NORTHMINI_EXPERT_LAYERS = 48                    # the MoE levels: 128 experts each, 8 routed (+ shared), expert_ff 768
@@ -14737,8 +14744,11 @@ def northmini_recipe_args(gguf, ctx, cache_mib, kv, model):
             # there llama.cpp never learns the marker, and this GGUF warns "special_eos_id is not in
             # special_eog_ids", so without the named stop the engine writes thousands of junk tokens past a
             # finished answer (4 GB card, 24.12.2026: 1474 answer + 2731 junk = 111 s, finish=length).
+            # TWO stops, because the family has two turn endings: text turns close with
+            # `<|END_OF_TURN_TOKEN|>`, ACTION turns close with `<|END_ACTION|><|END_STEP|>` and never write
+            # the turn-end token - an action request of 24.12. ran past n_gen 8000 for exactly this reason.
             "--cache-ram", "4096", "--cache-reuse", NORTHMINI_CACHE_REUSE.get(model, "0"), "--jinja",
-            "--stop", "<|END_OF_TURN_TOKEN|>"]
+            "--stop", "<|END_OF_TURN_TOKEN|>", "--stop", "<|END_STEP|>"]
 
 
 def install_northmini(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
@@ -14840,6 +14850,7 @@ def install_northmini(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopt
            "gpu": gpu["index"], "gpus_asked": True, "parallel": 1,
            "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port,
            "drafting": "off", "reasoning_effort": "low", "reasoning_budget_tokens": NORTHMINI_THINK_BUDGET,
+           "max_tokens": NORTHMINI_OUTPUT_CAP,
            "family": family, "model_size": model, "ram_required_gb": fam["models"][model]["ram_gb"]}
     if a.host:
         cfg["host"] = a.host

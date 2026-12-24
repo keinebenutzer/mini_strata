@@ -203,9 +203,21 @@ class RecipeMatchesTheOwnersScripts(unittest.TestCase):
         # Our serve renders the prompt itself and speaks raw /completion: llama.cpp never sees the template,
         # and the pack's GGUF warns "special_eos_id is not in special_eog_ids" - so the recipe must name the
         # stop or the engine writes past the answer (4 GB card, 24.12.2026: 1474 answer + 2731 junk = 111 s).
+        # TWO stops: text turns end with END_OF_TURN, ACTION turns end with END_STEP and never write the other.
         for model in ("Q2_K_XL", "IQ4_XS"):
             a = self._args(model)
-            self.assertEqual(a[a.index("--stop") + 1], "<|END_OF_TURN_TOKEN|>", model)
+            stops = [a[i + 1] for i, x in enumerate(a) if x == "--stop"]
+            self.assertEqual(stops, ["<|END_OF_TURN_TOKEN|>", "<|END_STEP|>"], model)
+
+    def test_the_output_cap_is_pinned_in_the_golden_recipe(self):
+        # a client that names no max_tokens used to get the whole context ("answering: 955 of max 65388",
+        # 24.12.2026): with no closing marker from the model that is ~27 min of hot fans. The run config's
+        # "max_tokens" caps such requests at 4096 - four times the largest answer measured on the card.
+        import json
+        golden = json.loads((Path(setup.__file__).resolve().parent / "recipes" / "northmini.json")
+                            .read_text(encoding="utf-8"))
+        self.assertEqual(setup.NORTHMINI_OUTPUT_CAP, 4096)
+        self.assertEqual(golden["cfg"].get("max_tokens"), setup.NORTHMINI_OUTPUT_CAP)
 
 
 if __name__ == "__main__":

@@ -62,6 +62,7 @@ class WrapperPassthrough(unittest.TestCase):
         golden = json.loads((RECIPES / f"{name}.json").read_text(encoding="utf-8"))
         recipe = golden["args"]
         cmd, wargs = wrapper_command(load_wrapper(), recipe)
+        want_stops = []
         i = 0
         while i < len(recipe):
             flag = recipe[i]
@@ -79,11 +80,10 @@ class WrapperPassthrough(unittest.TestCase):
                 i += 2
                 continue
             if flag == "--stop":
-                # wrapper-owned: it goes into the /completion REQUEST's "stop" list, not the llama.cpp command
-                # line (serve renders the prompt itself, so the engine never learns the turn end from the
-                # template) - check the wrapper actually parsed it
-                self.assertEqual(list(wargs.stop), [value],
-                                 f"{name}: --stop parsed as {list(wargs.stop)}, the recipe said {value!r}")
+                # wrapper-owned: it goes into the /completion REQUEST's "stop" list (and "preserved_tokens"),
+                # not the llama.cpp command line (serve renders the prompt itself, so the engine never learns
+                # the family's turn endings from the template) - collect and check once below
+                want_stops.append(value)
                 i += 2
                 continue
             want = RENAMED.get(flag, flag)
@@ -93,6 +93,8 @@ class WrapperPassthrough(unittest.TestCase):
                 self.assertEqual(cmd[hits[0] + 1], value,
                                  f"{name}: {want} reaches llama.cpp as {cmd[hits[0] + 1]!r}, the recipe said {value!r}")
             i += 2 if value is not None else 1
+        self.assertEqual(list(wargs.stop), want_stops,
+                         f"{name}: wrapper parsed --stop as {list(wargs.stop)}, the recipe named {want_stops}")
 
     def test_bienenelfe_reaches_the_engine_unchanged(self):
         self.check_family("bienenelfe")

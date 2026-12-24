@@ -69,11 +69,14 @@
     "0",
     "--jinja",
     "--stop",
-    "<|END_OF_TURN_TOKEN|>"
+    "<|END_OF_TURN_TOKEN|>",
+    "--stop",
+    "<|END_STEP|>"
   ],
   "cfg": {
     "drafting": "off",
     "reasoning_effort": "low",
-    "reasoning_budget_tokens": 256
+    "reasoning_budget_tokens": 256,
+    "max_tokens": 4096
   }
 }
