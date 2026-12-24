@@ -337,8 +337,18 @@ def parse_cohere_prompt(text):
             # on the card 24.12.: "Invalid control character at: line 5 column 149".
             for r in json.loads(body, strict=False):
                 c = r.get("content")
+                # pass the result through in the shape the template was trained on: an object
+                # stays an object; a JSON string is parsed open (the template wraps a string
+                # into {"content": "<escaped json>"} and the model then reads "no data" -
+                # measured on the card 24.12.). Plain prose stays a string (the template's
+                # own text_wrapper handles that shape).
+                if isinstance(c, str):
+                    try:
+                        c = json.loads(c, strict=False)
+                    except ValueError:
+                        pass
                 msgs.append({"role": "tool", "tool_call_id": str(r.get("tool_call_id", "")),
-                             "content": c if isinstance(c, str) else json.dumps(c)})
+                             "content": c if c is not None else ""})
             continue
         if turn.startswith("<|SYSTEM_TOKEN|>"):
             body = turn[len("<|SYSTEM_TOKEN|>"):]
