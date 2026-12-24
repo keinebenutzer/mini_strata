@@ -141,15 +141,22 @@ class TestRequestChat(unittest.TestCase):
             {"choices": [{"delta": {"reasoning_content": "ing"}}]},
             {"choices": [{"delta": {"content": "answer"}}]},
             {"choices": [{"delta": {}, "finish_reason": "stop"}],
-             "usage": {"prompt_tokens": 3, "completion_tokens": 3}},
+             "usage": {"prompt_n": 3, "prompt_ms": 50.0, "predicted_n": 3,
+             "predicted_ms": 40.0, "cache_n": 0}},
         ]
         eng, lines = self._run(chunks)
         toks = [int(l.split()[1]) for l in lines if l.startswith("T ")]
         names = [w.CHAT_MARKERS[t] for t in toks if t < len(w.CHAT_MARKERS)]
         self.assertEqual(names, ["<|START_THINKING|>", "<|END_THINKING|>",
                                  "<|START_TEXT|>", "<|END_TEXT|>", "<|END_OF_TURN_TOKEN|>"])
-        done = [l for l in lines if l.startswith("DONE ")][0]
-        self.assertEqual(done.split()[-1], "stop")
+        done = [l for l in lines if l.startswith("DONE ")][0].split()
+        # serve parses DONE positionally (server.py _parse_done): f5 finish, f2 prompt_n,
+        # f3/f4 ms floats - a float where an int belongs crashes it (int('0.0'), card 24.12.)
+        self.assertEqual(done[5], "stop")
+        self.assertEqual(done[2], "3")
+        self.assertEqual(done[3], "50.0")
+        self.assertEqual(done[4], "40.0")
+        self.assertGreaterEqual(len(done), 16)
 
     def test_tool_calls_come_back_as_an_action_block(self):
         chunks = [
@@ -157,25 +164,52 @@ class TestRequestChat(unittest.TestCase):
             {"choices": [{"delta": {"tool_calls": [
                 {"index": 0, "id": "7", "function": {"name": "calc", "arguments": "{\"x\": 2}"}}]}}]},
             {"choices": [{"delta": {}, "finish_reason": "tool_calls"}],
-             "usage": {"prompt_tokens": 3, "completion_tokens": 2}},
+             "usage": {"prompt_n": 3, "prompt_ms": 50.0, "predicted_n": 2,
+             "predicted_ms": 40.0, "cache_n": 0}},
         ]
         eng, lines = self._run(chunks)
         joined = "".join(eng.tokenized)
         self.assertIn("<|START_ACTION|>", joined)
         self.assertIn("tool_name", joined)          # the pack's spelling, not OpenAI's
         self.assertIn('"parameters"', joined)
-        done = [l for l in lines if l.startswith("DONE ")][0]
-        self.assertEqual(done.split()[-1], "stop")  # tool_calls finish = a finished turn
+        done = [l for l in lines if l.startswith("DONE ")][0].split()
+        # serve parses DONE positionally (server.py _parse_done): f5 finish, f2 prompt_n,
+        # f3/f4 ms floats - a float where an int belongs crashes it (int('0.0'), card 24.12.)
+        self.assertEqual(done[5], "stop")
+        self.assertEqual(done[2], "3")
+        self.assertEqual(done[3], "50.0")
+        self.assertEqual(done[4], "40.0")
+        self.assertGreaterEqual(len(done), 16)  # tool_calls finish = a finished turn
 
     def test_a_length_finish_does_not_re_emit_the_turn_end(self):
         chunks = [{"choices": [{"delta": {"content": "runaway"}, "finish_reason": "length"}],
-                   "usage": {"prompt_tokens": 3, "completion_tokens": 4096}}]
+                   "usage": {"prompt_n": 3, "prompt_ms": 50.0, "predicted_n": 4096,
+                   "predicted_ms": 40.0, "cache_n": 0}}]
         eng, lines = self._run(chunks)
         toks = [int(l.split()[1]) for l in lines if l.startswith("T ")]
         names = [w.CHAT_MARKERS[t] for t in toks if t < len(w.CHAT_MARKERS)]
         self.assertNotIn("<|END_OF_TURN_TOKEN|>", names)
-        done = [l for l in lines if l.startswith("DONE ")][0]
-        self.assertEqual(done.split()[-1], "length")
+        done = [l for l in lines if l.startswith("DONE ")][0].split()
+        self.assertEqual(done[5], "length")
+
+
+class TestThePromptParserSurvivesDetokenizeCorruption(unittest.TestCase):
+    """The tokenizer merges the two-character escape backslash+n into ONE newline token;
+    /detokenize hands it back as a raw newline inside JSON strings. The fence, the tool
+    results and the action blocks must parse anyway (measured on the card 24.12.:
+    'Invalid control character at: line 5 column 149')."""
+
+    def test_raw_newline_inside_json_strings(self):
+        prompt = (
+            "<|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|># Available Tools\n"
+            "```json\n[{\n  \"name\": \"search\",\n  \"description\": \"line one\nline two\",\n"
+            "  \"parameters\": {\"type\": \"object\", \"properties\": {}}\n}]\n```\n"
+            "<|END_OF_TURN_TOKEN|>"
+            "<|START_OF_TURN_TOKEN|><|USER_TOKEN|>hi\nthere<|END_OF_TURN_TOKEN|>")
+        msgs, tools = w.parse_cohere_prompt(prompt)
+        self.assertEqual(tools[0]["function"]["name"], "search")
+        self.assertIn("line one", tools[0]["function"]["description"])
+        self.assertEqual(msgs[-1]["content"], "hi\nthere")
 
 
 class TestRealEngineAgainstAStubServer(unittest.TestCase):
@@ -210,8 +244,9 @@ class TestRealEngineAgainstAStubServer(unittest.TestCase):
                            "data: " + json.dumps(
                                {"choices": [{"delta": {"content": "hi"}}]}) + "\n\n"
                            "data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": "stop"}],
-                                                  "usage": {"prompt_tokens": 5,
-                                                            "completion_tokens": 2}}) + "\n\n"
+                                                  "usage": {"prompt_n": 5, "prompt_ms": 50.0,
+                                                            "predicted_n": 2, "predicted_ms": 40.0,
+                                                            "cache_n": 0}}) + "\n\n"
                            "data: [DONE]\n\n").encode()
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
@@ -255,8 +290,14 @@ class TestRealEngineAgainstAStubServer(unittest.TestCase):
         names = [w.CHAT_MARKERS[t] for t in toks if t < len(w.CHAT_MARKERS)]
         self.assertEqual(names, ["<|START_THINKING|>", "<|END_THINKING|>",
                                  "<|START_TEXT|>", "<|END_TEXT|>", "<|END_OF_TURN_TOKEN|>"])
-        done = [l for l in lines if l.startswith("DONE ")][0]
-        self.assertEqual(done.split()[-1], "stop")
+        done = [l for l in lines if l.startswith("DONE ")][0].split()
+        # serve parses DONE positionally (server.py _parse_done): f5 finish, f2 prompt_n,
+        # f3/f4 ms floats - a float where an int belongs crashes it (int('0.0'), card 24.12.)
+        self.assertEqual(done[5], "stop")
+        self.assertEqual(done[2], "5")
+        self.assertEqual(done[3], "50.0")
+        self.assertEqual(done[4], "40.0")
+        self.assertGreaterEqual(len(done), 16)
 
 
 class TestTheProtocolLinesAreFlushed(unittest.TestCase):

@@ -332,7 +332,10 @@ def parse_cohere_prompt(text):
             continue                                   # generation prompt
         if turn.startswith("<|SYSTEM_TOKEN|><|START_TOOL_RESULT|>"):
             body = turn.split("<|START_TOOL_RESULT|>", 1)[1].split("<|END_TOOL_RESULT|>")[0]
-            for r in json.loads(body):
+            # strict=False: the detokenize round-trip turns the two-character escape
+            # backslash+n inside JSON strings into a raw newline (one token) - measured
+            # on the card 24.12.: "Invalid control character at: line 5 column 149".
+            for r in json.loads(body, strict=False):
                 c = r.get("content")
                 msgs.append({"role": "tool", "tool_call_id": str(r.get("tool_call_id", "")),
                              "content": c if isinstance(c, str) else json.dumps(c)})
@@ -341,7 +344,7 @@ def parse_cohere_prompt(text):
             body = turn[len("<|SYSTEM_TOKEN|>"):]
             if "# Available Tools" in body:
                 fence = body.split("```json", 1)[1].split("```", 1)[0]
-                for t in json.loads(fence):
+                for t in json.loads(fence, strict=False):
                     tools.append({"type": "function", "function": {
                         "name": t["name"], "description": t.get("description", ""),
                         "parameters": t.get("parameters", {})}})
@@ -362,7 +365,7 @@ def parse_cohere_prompt(text):
             act = _between(body, "<|START_ACTION|>", "<|END_ACTION|>")
             if act is not None:
                 calls = []
-                for c in json.loads(act):
+                for c in json.loads(act, strict=False):
                     calls.append({"id": str(c.get("tool_call_id", len(calls))), "type": "function",
                                   "function": {"name": c.get("tool_name", ""),
                                                "arguments": json.dumps(c.get("parameters", {}))}})
@@ -493,8 +496,12 @@ def request_chat(eng, max_new, keys, ids):
     if fin == "stop":
         print("T", marker("<|END_OF_TURN_TOKEN|>"), flush=True)
         produced += 1
-    print("DONE", produced, usage.get("prompt_tokens", 0), 0,
-          usage.get("completion_tokens", 0), 0.0, 0.0, 0.0, fin, flush=True)
+    # serve parses DONE positionally (serve/server.py _parse_done): generated prompt_n
+    # prompt_ms decode_ms finish drafts_accepted drafts_offered reused ... prompt_read ...
+    # The pin's usage object carries prompt_n/prompt_ms/predicted_ms/cache_n - map them.
+    print("DONE", produced, usage.get("prompt_n", 0), usage.get("prompt_ms", 0.0),
+          usage.get("predicted_ms", 0.0), fin, 0, 0, usage.get("cache_n", 0),
+          0, 0, 0, 0, 0.0, usage.get("prompt_n", 0), 0, 0, flush=True)
 
 
 def request(eng: Engine, max_new: int, keys: dict, ids: list) -> None:
