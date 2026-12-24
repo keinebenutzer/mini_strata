@@ -10,7 +10,8 @@ carries the sampled token id (`tokens: [id]`), so the ids back to serve are llam
 
 One request at a time (serve's FIFO serializes them anyway).  No STOP: llama.cpp's HTTP API has no way to
 cancel one running completion, so READY names no flags and serve waits for DONE like it does for every engine
-without `stop`.
+without `stop`.  What a family CAN name is `--stop`: its turn-end marker goes into every /completion request, so
+llama.cpp ends the completion there (stop_type `match`) instead of writing past the answer until n_predict.
 """
 
 from __future__ import annotations
@@ -99,6 +100,7 @@ class Engine:
     def __init__(self, args) -> None:
         self.ctx = args.max_context
         self.port = free_port()
+        self.stops = list(getattr(args, "stop", []) or [])   # per-request stop strings for /completion (see build_parser --stop)
         moe = gguf_is_moe(args.model)
         # What the caller already named for llama.cpp.  The wrapper's own defaults used to be appended
         # unconditionally, and llama.cpp answers a repeated scalar flag with
@@ -276,6 +278,12 @@ def request(eng: Engine, max_new: int, keys: dict, ids: list) -> None:
     prompt = json.loads(body).get("content", "")
     payload = {"prompt": prompt, "n_predict": max_new, "stream": True, "parse_special": True, "cache_prompt": True}
     payload.update(keys)
+    if eng.stops:
+        # llama.cpp's raw completion path learns no turn end from the chat template (serve renders the prompt
+        # itself), and this GGUF warns "special_eos_id is not in special_eog_ids" - so without a named stop the
+        # engine writes past the finished answer until n_predict and serve can only drain the junk: measured on
+        # the 4 GB card 24.12.2026, a 1474-token answer cost 111 s because 2731 junk tokens followed it.
+        payload["stop"] = list(eng.stops)
     produced, first_ms, finish = 0, None, "length"
     prompt_n, reused = len(ids), 0
     for chunk in eng.post_stream(payload):
@@ -287,7 +295,7 @@ def request(eng: Engine, max_new: int, keys: dict, ids: list) -> None:
             first_ms = (time.monotonic() - t0) * 1000.0
         stop_type = chunk.get("stop_type")
         if stop_type:
-            finish = {"eos": "stop", "limit": "length", "timeout": "length"}.get(stop_type, stop_type)
+            finish = {"eos": "stop", "limit": "length", "timeout": "length", "match": "stop"}.get(stop_type, stop_type)
         if chunk.get("timing"):
             prompt_n = int(chunk.get("n_prompt_tokens") or prompt_n)
             reused = int(chunk.get("n_prompt_tokens_cached") or 0)
@@ -324,6 +332,9 @@ def build_parser():
                     help="llama.cpp speculative type (MiniCPM5's DSpark is the default; Nanbeige runs "
                          "draft-dflash2; ngram-map-k4v drafts from the context and needs no draft file)")
     ap.add_argument("--llama-arg", action="append", nargs="+", default=[], help="extra llama-server argument(s); dash-leading values need their own --llama-arg")
+    ap.add_argument("--stop", action="append", default=[], help="stop string for the raw /completion request: a family whose "
+                    "turn end llama.cpp does not know on this path (serve renders the prompt itself, so the chat template "
+                    "never teaches the engine the marker; northmini's GGUF even warns 'special_eos_id is not in special_eog_ids')")
     ap.add_argument("--version", action="store_true", help="name this engine (the shape check serve runs on a component)")
     return ap
 

@@ -198,6 +198,15 @@ class RecipeMatchesTheOwnersScripts(unittest.TestCase):
             a = self._args(model)
             self.assertEqual(a[a.index("--moe-cache-mib") + 1], want, model)
 
+    def test_the_turn_end_stop_is_named_for_both_sizes(self):
+        # The owner's scripts learn the turn end from llama.cpp's chat parser (--jinja on the request path).
+        # Our serve renders the prompt itself and speaks raw /completion: llama.cpp never sees the template,
+        # and the pack's GGUF warns "special_eos_id is not in special_eog_ids" - so the recipe must name the
+        # stop or the engine writes past the answer (4 GB card, 24.12.2026: 1474 answer + 2731 junk = 111 s).
+        for model in ("Q2_K_XL", "IQ4_XS"):
+            a = self._args(model)
+            self.assertEqual(a[a.index("--stop") + 1], "<|END_OF_TURN_TOKEN|>", model)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

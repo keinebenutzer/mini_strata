@@ -363,7 +363,7 @@ from serve.server_parts.openai_api import (  # noqa: F401  (moved unchanged, fil
     logprob_span,
     openai_collect,
 )
-from serve.frontend import (CALL_END, CALL_START, FUNC_END, FUNC_START, THINK_END, ChatTemplate, Event,  # noqa: E402
+from serve.frontend import (CALL_END, CALL_START, FUNC_END, FUNC_START, THINK_END, ChatTemplate, Cohere2OutputParser, Event,  # noqa: E402
                             Hy4OutputParser, InklingOutputParser, JsonOutputParser, OutputParser,
                             parser_for_template, anthropic_to_messages, anthropic_tools,
                             forced_call, images_of, literal_tags, mark_json_literals, mark_think_literals, openai_to_messages, require_messages,
@@ -5702,6 +5702,18 @@ class Service:
         self.think_end = THINK_END
         if getattr(self.parser_cls, "family_think_end", None):   # a family whose thinking block does not close with `</think>`:
             self.think_end = self.parser_cls.family_think_end    # northmini writes `<|END_THINKING|>` — the budget wrap-up and a forced close must append the same
+        if self.parser_cls is Cohere2OutputParser:
+            # North-Mini-Code (cohere2moe) closes its turn with `<|END_OF_TURN_TOKEN|>`.  The pack's GGUF warns
+            # "special_eos_id is not in special_eog_ids", so llama.cpp's raw /completion path never stops there, and
+            # serve's own cut (batch_eos_ids) did not know the token either: the engine wrote thousands of junk
+            # tokens past a finished answer (4 GB card, 24.12.2026: 1474 answer + 2731 junk = 111 s, finish=length).
+            # Register the turn end at the token level - ONE token only, the #4576 rule.
+            from serve import cohere2_dialect
+            turn_end = tokenizer.encode(cohere2_dialect.TURN_END, parse_special=True)
+            if len(turn_end) != 1:
+                raise ValueError(f"cohere2 turn-end marker {cohere2_dialect.TURN_END!r} is not one token here: {turn_end}")
+            self.stop_ids = set(self.stop_ids) | {int(turn_end[0])}
+            self._model_eos_ids = self.stop_ids.copy()
         # #567: a prompt re-encodes only what follows the last special token it shares with a recent prompt (the
         # same ids as a full encode: tools/strata_tokenizer.py PromptEncoder).  Tokenizers without resume points
         # encode in full.

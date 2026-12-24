@@ -14731,8 +14731,14 @@ def northmini_recipe_args(gguf, ctx, cache_mib, kv, model):
             "-t", threads, "-np", "1"] + (["-tb", tbatch] if tbatch else []) + [
             # the owner's runs cap the prompt cache at 4096 MiB and set cache_reuse per size (see
             # NORTHMINI_CACHE_REUSE); the wrapper's own --cache-ram follows the context (64 GiB of host RAM
-            # here) and --jinja is what lets the engine apply the GGUF's own chat template
-            "--cache-ram", "4096", "--cache-reuse", NORTHMINI_CACHE_REUSE.get(model, "0"), "--jinja"]
+            # here) and --jinja is what lets the engine apply the GGUF's own chat template.
+            # --stop names the turn end FOR THE ENGINE: the owner's runs get it from llama.cpp's chat parser
+            # (--jinja on the request path), but serve renders the prompt itself and speaks raw /completion -
+            # there llama.cpp never learns the marker, and this GGUF warns "special_eos_id is not in
+            # special_eog_ids", so without the named stop the engine writes thousands of junk tokens past a
+            # finished answer (4 GB card, 24.12.2026: 1474 answer + 2731 junk = 111 s, finish=length).
+            "--cache-ram", "4096", "--cache-reuse", NORTHMINI_CACHE_REUSE.get(model, "0"), "--jinja",
+            "--stop", "<|END_OF_TURN_TOKEN|>"]
 
 
 def install_northmini(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):

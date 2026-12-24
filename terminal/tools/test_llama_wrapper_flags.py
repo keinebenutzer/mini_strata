@@ -127,5 +127,43 @@ class WrapperFlagTest(unittest.TestCase):
         self.assertNotIn("--n-gpu-layers-draft", cmd)
 
 
+class TheStopReachesTheRequest(unittest.TestCase):
+    """The raw /completion path learns no turn end from the chat template (serve renders the prompt itself),
+    and a GGUF whose eos is not in its eog list stops nowhere on its own: the family's --stop markers must
+    go INTO the request.  Without them llama.cpp writes past the finished answer until n_predict and serve
+    can only drain the junk (4 GB card, 24.12.2026: 1474 answer + 2731 junk tokens = 111 s wall)."""
+
+    def payload_for(self, stops):
+        mod = load_wrapper()
+        captured = {}
+
+        class FakeEng:
+            def __init__(self, stops):
+                self.stops = list(stops)
+
+            def _call(self, method, path, body):
+                return 200, '{"content": "p"}'
+
+            def post_stream(self, payload):
+                captured.update(payload)
+                return iter([])
+
+        mod.request(FakeEng(stops), 10, {}, [1, 2, 3])
+        return captured
+
+    def test_named_stops_reach_the_completion_request(self):
+        p = self.payload_for(["<|END_OF_TURN_TOKEN|>"])
+        self.assertEqual(p.get("stop"), ["<|END_OF_TURN_TOKEN|>"])
+
+    def test_a_family_without_stops_names_no_stop_field(self):
+        p = self.payload_for([])
+        self.assertNotIn("stop", p)
+
+    def test_the_parser_accepts_repeatable_stop(self):
+        a = load_wrapper().build_parser().parse_args(["--serve", "--stop", "<|END_OF_TURN_TOKEN|>",
+                                                      "--stop", "<|END_STEP|>"])
+        self.assertEqual(a.stop, ["<|END_OF_TURN_TOKEN|>", "<|END_STEP|>"])
+
+
 if __name__ == "__main__":
     unittest.main()

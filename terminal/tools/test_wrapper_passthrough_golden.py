@@ -33,8 +33,9 @@ def load_wrapper():
     return mod
 
 
-def wrapper_command(mod, argv: list[str]) -> list[str]:
-    """The llama.cpp command line the wrapper would start for these serve args, without starting it."""
+def wrapper_command(mod, argv: list[str]) -> tuple[list[str], object]:
+    """The llama.cpp command line the wrapper would start for these serve args (and its own parsed args),
+    without starting it."""
     a, extras = mod.build_parser().parse_known_args(["--serve"] + argv)
     a.extra_llama = extras
     seen = {}
@@ -53,14 +54,14 @@ def wrapper_command(mod, argv: list[str]) -> list[str]:
         mod.Engine(a)
     finally:
         mod.subprocess.Popen, mod.gguf_is_moe = real_popen, real_moe
-    return seen["cmd"]
+    return seen["cmd"], a
 
 
 class WrapperPassthrough(unittest.TestCase):
     def check_family(self, name: str) -> None:
         golden = json.loads((RECIPES / f"{name}.json").read_text(encoding="utf-8"))
         recipe = golden["args"]
-        cmd = wrapper_command(load_wrapper(), recipe)
+        cmd, wargs = wrapper_command(load_wrapper(), recipe)
         i = 0
         while i < len(recipe):
             flag = recipe[i]
@@ -75,6 +76,14 @@ class WrapperPassthrough(unittest.TestCase):
                 # check the path itself reaches the engine exactly once
                 self.assertEqual(cmd.count(value), 1,
                                  f"{name}: the draft file reaches llama.cpp {cmd.count(value)} times: {cmd}")
+                i += 2
+                continue
+            if flag == "--stop":
+                # wrapper-owned: it goes into the /completion REQUEST's "stop" list, not the llama.cpp command
+                # line (serve renders the prompt itself, so the engine never learns the turn end from the
+                # template) - check the wrapper actually parsed it
+                self.assertEqual(list(wargs.stop), [value],
+                                 f"{name}: --stop parsed as {list(wargs.stop)}, the recipe said {value!r}")
                 i += 2
                 continue
             want = RENAMED.get(flag, flag)

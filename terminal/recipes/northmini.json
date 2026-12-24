@@ -67,7 +67,9 @@
     "4096",
     "--cache-reuse",
     "0",
-    "--jinja"
+    "--jinja",
+    "--stop",
+    "<|END_OF_TURN_TOKEN|>"
   ],
   "cfg": {
     "drafting": "off",
