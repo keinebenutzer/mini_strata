@@ -5698,6 +5698,7 @@ class Service:
             self.literals = literal_tags(list(getattr(tokenizer, "control_tokens", ())) + inkling_kind.literal_tags(tokenizer))
         self.family = None                            # the model family: set_family() below (None: the Qwen form)
         self.parser_cls = parser_for_template(getattr(template, "source", None))   # reads the model's output (reasoning, content, tool calls): by the template's tool-call form
+        self.nested_template_tools = bool(getattr(self.parser_cls, "nested_template_tools", False))   # the pack's template reads tool['function'] (northmini): re-wrap at every render
         self.think_end = THINK_END
         if getattr(self.parser_cls, "family_think_end", None):   # a family whose thinking block does not close with `</think>`:
             self.think_end = self.parser_cls.family_think_end    # northmini writes `<|END_THINKING|>` — the budget wrap-up and a forced close must append the same
@@ -7019,11 +7020,18 @@ class Service:
                 "ram": {"used_gib": scaled(hw.get("ram_used"), 2 ** 30, 1),
                         "total_gib": scaled(hw.get("ram_total"), 2 ** 30, 1)} if hw.get("ram_total") else None}}
 
+    def template_tools(self, tools: list[dict] | None) -> list[dict] | None:
+        """The tool list as the pack's own template wants it: North-Mini-Code's chat_template.jinja reads the nested
+        OpenAI form (`tool['function']['name']`) while serve keeps tools flat internally (openai_to_messages).
+        Without the re-wrap every tool request raised UndefinedError -> 500 before the engine saw it (klapp, 24.12.2026)."""
+        return [{"type": "function", "function": t} for t in tools] if (self.nested_template_tools and tools) else tools
+
     def render_prompt(self, messages, tools, kwargs) -> str:
         """The template rendered.  #458: with `effort_end`, a request with a non-default effort (low, medium or no
         thinking) is rendered as a default one up to the answer - the same prompt start, so the conversation cache
         keeps it - and its effort follows in a short system turn right before the answer (thinking off: the template's
         empty thinking block).  The engine (--tail-role-token) checkpoints in front of that turn."""
+        tools = self.template_tools(tools)
         if getattr(self.tok, "pre", None) == "minicpm5":
             kw = dict(kwargs)
             kw.setdefault("enable_thinking", thinking_enabled(kwargs))
@@ -7550,7 +7558,7 @@ class Service:
                 kw = inkling_dialect.template_kwargs(kw)
             elif self.family == "qwen4":                      # (the template itself raises on medium / max and on a conflicting pair: render_prompt's rule)
                 kw = qwen4_dialect.template_kwargs(kw)
-            text = self.template.render(marked, tools=marked_tools, **kw)
+            text = self.template.render(marked, tools=self.template_tools(marked_tools), **kw)
             cut = text.find(self.PREFIX_END)
             if cut >= 0:
                 text = text[:cut]

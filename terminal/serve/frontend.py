@@ -4515,6 +4515,11 @@ class Cohere2OutputParser(OutputParser):
     #: close) has to be the marker this family actually writes — see serve/server.py where `family_think_end` is applied.
     family_think_end = "<|END_THINKING|>"
 
+    #: the pack's own template reads the NESTED OpenAI tool form (`tool['function']['name']` in its chat_template.jinja),
+    #: while serve keeps tools FLAT internally (openai_to_messages): every render re-wraps the list —
+    #: see `template_tools` in serve/server.py (klapp 24.12.2026: a tool request died with UndefinedError -> 500).
+    nested_template_tools = True
+
     def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = False,
                  recover: bool = False, declared_only: bool = False, deferred: bool = False):
         super().__init__(thinking=False, tools=tools, stream_tools=stream_tools, recover=recover,
