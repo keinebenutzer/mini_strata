@@ -6,6 +6,8 @@
 #endif
 #include <windows.h>
 #include <malloc.h>
+#include <io.h>
+#include <fcntl.h>
 #else
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -37,6 +39,9 @@ inline bool __builtin_add_overflow(uint64_t a, uint64_t b, uint64_t* r) {
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cmath>
+#include <filesystem>
+#include <limits>
 #include <regex>
 #include <stdexcept>
 
@@ -84,15 +89,20 @@ struct Cur {
     const uint8_t* p;
     const uint8_t* end;
     template <typename T> T get() {
-        if (p + sizeof(T) > end) throw std::runtime_error("gguf: truncated header");
+        if (sizeof(T) > (size_t) (end - p)) throw std::runtime_error("gguf: truncated header");
         T v;
         std::memcpy(&v, p, sizeof(T));
         p += sizeof(T);
         return v;
     }
+    void skip(uint64_t n) {
+        if (n > (uint64_t) (end - p)) throw std::runtime_error("gguf: truncated value");
+        p += n;
+    }
+    void skip_str() { skip(get<uint64_t>()); }
     std::string str() {
         const uint64_t n = get<uint64_t>();
-        if (p + n > end) throw std::runtime_error("gguf: truncated string");
+        if (n > (uint64_t) (end - p)) throw std::runtime_error("gguf: truncated string");
         std::string s((const char*) p, n);
         p += n;
         return s;
@@ -134,20 +144,38 @@ static int convert_threads(int jobs) {
     return std::max(1, std::min(n, jobs));
 }
 
-Gguf::Gguf(const std::string& first) {
-    std::smatch m;
-    static const std::regex split(R"((.*-)(\d{5})(-of-)(\d{5})(\.gguf)$)");
-    if (std::regex_match(first, m, split)) {
-        const int n = std::stoi(m[4]);
-        for (int i = 1; i <= n; ++i) {
-            char num[8];
-            std::snprintf(num, sizeof num, "%05d", i);
-            load_shard(m[1].str() + num + m[3].str() + m[4].str() + m[5].str(), i == 1);
+static bool is_mixed_type(uint32_t type) {
+    return type == T_IQ2_S || type == T_IQ3_XXS || type == T_IQ3_S || type == T_Q2_0;
+}
+
+Gguf::Gguf(const std::string& first, bool for_export) : for_export_(for_export) {
+    try {
+        std::smatch m;
+        static const std::regex split(R"((.*-)(\d{5})(-of-)(\d{5})(\.gguf)$)");
+        if (std::regex_match(first, m, split)) {
+            const int n = std::stoi(m[4]);
+            if (n < 1 || std::stoi(m[2]) < 1 || std::stoi(m[2]) > n)
+                throw std::runtime_error("gguf: invalid shard filename " + first);
+            expected_shards_ = n;
+            for (int i = 1; i <= n; ++i) {
+                char num[12];
+                std::snprintf(num, sizeof num, "%05d", i);
+                load_shard(m[1].str() + num + m[3].str() + m[4].str() + m[5].str(), i == 1);
+            }
+        } else {
+            load_shard(first, true);
         }
-    } else {
-        load_shard(first, true);
+        if (for_export_) {
+            if (expected_tensors_set_ && expected_tensors_ != tensors_.size())
+                throw std::runtime_error("gguf: split.tensors.count does not match loaded tensors");
+            for (const auto& kv : tensors_) iq_experts_ |= is_mixed_type(kv.second.type);
+        } else {
+            convert_small_tensors();
+        }
+    } catch (...) {
+        close_maps();
+        throw;
     }
-    convert_small_tensors();
 }
 
 // A file with routed experts in the IQ types or Strata's 2-bit type (the ISTA IQ3_S set) also keeps its dense matrices, routers,
@@ -157,7 +185,7 @@ Gguf::Gguf(const std::string& first) {
 void Gguf::convert_small_tensors() {
     bool mixed = false;
     for (const auto& kv : tensors_)
-        mixed |= kv.second.type == T_IQ2_S || kv.second.type == T_IQ3_XXS || kv.second.type == T_IQ3_S || kv.second.type == T_Q2_0;
+        mixed |= is_mixed_type(kv.second.type);
     iq_experts_ = mixed;
     if (!mixed) return;
     // #5800: every tensor is converted on its own (its own input, its own output vector), so the conversions run on several threads: one thread took 62 s of
@@ -214,7 +242,9 @@ void Gguf::convert_small_tensors() {
     std::fprintf(stderr, "gguf: %d dense/small tensors converted to Q8_0/F32 at load (the file's routed experts keep their types)\n", converted_);
 }
 
-Gguf::~Gguf() {
+Gguf::~Gguf() { close_maps(); }
+
+void Gguf::close_maps() noexcept {
     for (Map& mp : maps_) {
 #ifdef _WIN32
         if (mp.base) UnmapViewOfFile(mp.base);
@@ -225,6 +255,7 @@ Gguf::~Gguf() {
         if (mp.fd >= 0) close(mp.fd);
 #endif
     }
+    maps_.clear();
 }
 
 void Gguf::load_shard(const std::string& path, bool meta) {
@@ -257,62 +288,106 @@ void Gguf::load_shard(const std::string& path, bool meta) {
     mp.fd = open(path.c_str(), O_RDONLY);
     if (mp.fd < 0) throw std::runtime_error("gguf: cannot open " + path);
     struct stat st;
-    fstat(mp.fd, &st);
+    if (fstat(mp.fd, &st) != 0 || st.st_size <= 0 || (uint64_t) st.st_size > SIZE_MAX) {
+        close(mp.fd);
+        throw std::runtime_error("gguf: cannot stat " + path);
+    }
     mp.size = (size_t) st.st_size;
     mp.base = mmap(nullptr, mp.size, PROT_READ, MAP_SHARED, mp.fd, 0);
-    if (mp.base == MAP_FAILED) throw std::runtime_error("gguf: mmap failed for " + path);
+    if (mp.base == MAP_FAILED) {
+        close(mp.fd);
+        throw std::runtime_error("gguf: mmap failed for " + path);
+    }
 #endif
     maps_.push_back(mp);
     Cur c{(const uint8_t*) mp.base, (const uint8_t*) mp.base + mp.size};
     if (c.get<uint32_t>() != 0x46554747u) throw std::runtime_error("gguf: bad magic in " + path);
-    c.get<uint32_t>();
+    const uint32_t version = c.get<uint32_t>();
+    if (for_export_ && version != 3)
+        throw std::runtime_error("gguf: export supports little-endian GGUF v3 only: " + path);
     const uint64_t n_t = c.get<uint64_t>(), n_kv = c.get<uint64_t>();
     uint64_t align = 32;
+    std::set<std::string> shard_keys;
     for (uint64_t i = 0; i < n_kv; ++i) {
         const std::string key = c.str();
-        if (meta) keys_.insert(key);
+        const bool split_key = key.compare(0, 6, "split.") == 0;
+        if (for_export_ && !shard_keys.insert(key).second)
+            throw std::runtime_error("gguf: duplicate metadata key " + key + " in " + path);
+        const bool keep = meta || (for_export_ && !split_key && !keys_.count(key) && key != "general.alignment");
+        if (keep) keys_.insert(key);
+        const uint8_t* raw_begin = c.p;
         const uint32_t vt = c.get<uint32_t>();
+        if (for_export_ && (key == "general.alignment" || key == "split.no" || key == "split.count" || key == "split.tensors.count") &&
+            !(vt <= 5 || vt == 10 || vt == 11))
+            throw std::runtime_error("gguf: expected integer metadata for " + key);
         if (vt == 8) {
             std::string v = c.str();
-            if (meta) strs_[key] = std::move(v);
+            if (keep) strs_[key] = std::move(v);
         } else if (vt == 9) {
             const uint32_t et = c.get<uint32_t>();
             const uint64_t n = c.get<uint64_t>();
             if (et == 8) {
-#if FNX_27B   // the tokenizer's tokens: the 27B finds its image-pad token there (Flash-Next's GGUF names it)
+                if (n > (uint64_t) (c.end - c.p) / 8)
+                    throw std::runtime_error("gguf: truncated string array " + key);
+#if FNX_27B
                 if (meta && key == "tokenizer.ggml.tokens") {
                     std::vector<std::string> v(n);
                     for (uint64_t k = 0; k < n; ++k) v[k] = c.str();
                     str_arrays_[key] = std::move(v);
                 } else
 #endif
-                for (uint64_t k = 0; k < n; ++k) c.str();
+                for (uint64_t k = 0; k < n; ++k) c.skip_str();
             } else {
                 const int sz = scalar_size(et);
-                if (sz < 0) throw std::runtime_error("gguf: nested array in " + key);
-                if (meta && et != 6 && et != 12) {
+                if (sz < 0) throw std::runtime_error("gguf: nested or unknown array in " + key);
+                if (n > (uint64_t) (c.end - c.p) / (uint64_t) sz)
+                    throw std::runtime_error("gguf: truncated array " + key);
+                if (keep && et != 6 && et != 12) {
                     std::vector<int64_t> v(n);
                     for (uint64_t k = 0; k < n; ++k) v[k] = read_int(c, et);
                     int_arrays_[key] = std::move(v);
                 } else {
-                    c.p += n * (uint64_t) sz;
+                    c.skip(n * (uint64_t) sz);
                 }
             }
         } else if (vt == 6) {
             const float v = c.get<float>();
-            if (meta) floats_[key] = v;
+            if (keep) floats_[key] = v;
         } else if (vt == 12) {
             const double v = c.get<double>();
-            if (meta) floats_[key] = v;
+            if (keep) floats_[key] = v;
         } else {
             const int64_t v = read_int(c, vt);
-            if (meta) ints_[key] = v;
+            if (keep) ints_[key] = v;
             if (key == "general.alignment") {
-                if (v < 1) throw std::runtime_error("gguf: general.alignment " + std::to_string(v) + " in " + path);
+                if (v < 1 || (for_export_ && (v > 1048576 || v % 8)))
+                    throw std::runtime_error("gguf: invalid general.alignment " + std::to_string(v) + " in " + path);
                 align = (uint64_t) v;
             }
+            if (for_export_) {
+                if (key == "split.no" && v != (int64_t) maps_.size() - 1)
+                    throw std::runtime_error("gguf: split.no does not match shard filename: " + path);
+                if (key == "split.count" && v != expected_shards_)
+                    throw std::runtime_error("gguf: split.count does not match shard filename: " + path);
+                if (key == "split.tensors.count") {
+                    if (v < 0 || (expected_tensors_set_ && expected_tensors_ != (uint64_t) v))
+                        throw std::runtime_error("gguf: inconsistent split.tensors.count: " + path);
+                    expected_tensors_ = (uint64_t) v;
+                    expected_tensors_set_ = true;
+                }
+            }
+        }
+        // Preserve the exact type and bytes, including float arrays, uint64 and bool. The output uses
+        // the first shard's alignment. Unique metadata on subsequent shards is retained as well.
+        if (for_export_ && !split_key && (meta || key != "general.alignment")) {
+            const RawKv raw{raw_begin, (size_t) (c.p - raw_begin)};
+            auto ins = raw_kvs_.emplace(key, raw);
+            if (!ins.second && (ins.first->second.size != raw.size ||
+                                std::memcmp(ins.first->second.data, raw.data, raw.size) != 0))
+                throw std::runtime_error("gguf: conflicting metadata across shards: " + key);
         }
     }
+    if (meta && for_export_) export_align_ = align;
     std::vector<Tensor> ts;
     std::vector<uint64_t> offs;
     for (uint64_t i = 0; i < n_t; ++i) {
@@ -335,6 +410,8 @@ void Gguf::load_shard(const std::string& path, bool meta) {
         ts.push_back(t);
     }
     const uint64_t data0 = ((uint64_t) (c.p - (const uint8_t*) mp.base) + align - 1) / align * align;
+    std::vector<std::pair<uint64_t, uint64_t>> ranges;
+    if (for_export_) ranges.reserve(ts.size());
     for (size_t i = 0; i < ts.size(); ++i) {
         Tensor& t = ts[i];
         const TypeInfo ti = type_info(t.type);
@@ -343,10 +420,13 @@ void Gguf::load_shard(const std::string& path, bool meta) {
         for (int d = 0; d < 4; ++d)
             if (__builtin_mul_overflow(n_el, (uint64_t) t.ne[d], &n_el))
                 throw std::runtime_error("gguf: tensor " + t.name + "'s element count overflows in " + path);
+        if (for_export_ && ((uint64_t) t.ne[0] % ti.block || offs[i] % align))
+            throw std::runtime_error("gguf: invalid tensor block size or alignment: " + t.name);
         if (__builtin_mul_overflow(n_el / ti.block, (uint64_t) ti.bytes, &nbytes) ||
             __builtin_add_overflow(data0, offs[i], &end) || __builtin_add_overflow(end, nbytes, &end) ||
             end > mp.size)
             throw std::runtime_error("gguf: tensor " + t.name + " runs past the end of " + path);
+        if (for_export_) ranges.emplace_back(data0 + offs[i], end);
         t.nbytes = (size_t) nbytes;
         t.data = (const uint8_t*) mp.base + data0 + offs[i];
         t.shard = (int) maps_.size() - 1;
@@ -355,6 +435,12 @@ void Gguf::load_shard(const std::string& path, bool meta) {
             throw std::runtime_error("gguf: duplicate tensor " + t.name + " in " + path);
         if (!tensors_.count(t.name)) order_.push_back(t.name);
         tensors_[t.name] = t;
+    }
+    if (for_export_) {
+        std::sort(ranges.begin(), ranges.end());
+        for (size_t i = 1; i < ranges.size(); ++i)
+            if (ranges[i].first < ranges[i - 1].second)
+                throw std::runtime_error("gguf: overlapping tensor payloads in " + path);
     }
 }
 

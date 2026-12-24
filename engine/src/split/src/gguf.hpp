@@ -47,7 +47,8 @@ struct Tensor {
 
 class Gguf {
 public:
-    explicit Gguf(const std::string& first_shard);   // finds the other "-0000N-of-0000M" shards beside it
+    // Export mode preserves original tensors and typed metadata; inference keeps its normal conversion policy.
+    explicit Gguf(const std::string& first_shard, bool for_export = false);
     ~Gguf();
     const Tensor& t(const std::string& name) const;          // throws when missing
     const Tensor* find(const std::string& name) const;
@@ -106,11 +107,20 @@ private:
 #if FNX_27B
     std::map<std::string, std::vector<std::string>> str_arrays_;
 #endif
+    struct RawKv { const uint8_t* data; size_t size; };  // raw type + value in a read-only mapping
+    bool for_export_ = false;
+    std::map<std::string, RawKv> raw_kvs_;
+    std::map<std::string, std::string> export_strings_;
+    uint64_t export_align_ = 32;
+    int expected_shards_ = 1;
+    uint64_t expected_tensors_ = 0;
+    bool expected_tensors_set_ = false;
     std::set<std::string> keys_;
     std::deque<std::vector<uint8_t>> owned_;   // tensors converted at load (tensor_convert.hpp): their bytes live here, not in a file
     int converted_ = 0;
     bool iq_experts_ = false;
     void load_shard(const std::string& path, bool meta);
+    void close_maps() noexcept;
     void convert_small_tensors();
 };
 
