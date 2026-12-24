@@ -209,7 +209,7 @@ class TestRequestChat(unittest.TestCase):
         # one line per chat request: which turns the wrapper rebuilt from the rendered
         # prompt - the only way to see a lost tool result without stopping the card
         eng, lines = self._run([{"choices": [{"delta": {"content": "ok"}}]}])
-        info = [l for l in lines if l.startswith("INFO chat roles:")]
+        info = [l for l in lines if l.startswith("chat roles:")]
         self.assertEqual(len(info), 1)
         self.assertIn("system,user,assistant,tool,user", info[0])
         self.assertIn("calls: 1", info[0])
