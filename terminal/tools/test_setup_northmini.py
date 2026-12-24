@@ -207,7 +207,7 @@ class RecipeMatchesTheOwnersScripts(unittest.TestCase):
         for model in ("Q2_K_XL", "IQ4_XS"):
             a = self._args(model)
             stops = [a[i + 1] for i, x in enumerate(a) if x == "--stop"]
-            self.assertEqual(stops, ["<|END_OF_TURN_TOKEN|>", "<|END_STEP|>"], model)
+            self.assertEqual(stops, ["<|END_OF_TURN_TOKEN|>"], model)
 
     def test_the_output_cap_is_pinned_in_the_golden_recipe(self):
         # a client that names no max_tokens used to get the whole context ("answering: 955 of max 65388",

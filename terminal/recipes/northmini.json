@@ -69,9 +69,7 @@
     "0",
     "--jinja",
     "--stop",
-    "<|END_OF_TURN_TOKEN|>",
-    "--stop",
-    "<|END_STEP|>"
+    "<|END_OF_TURN_TOKEN|>"
   ],
   "cfg": {
     "drafting": "off",

@@ -5703,19 +5703,20 @@ class Service:
         if getattr(self.parser_cls, "family_think_end", None):   # a family whose thinking block does not close with `</think>`:
             self.think_end = self.parser_cls.family_think_end    # northmini writes `<|END_THINKING|>` — the budget wrap-up and a forced close must append the same
         if self.parser_cls is Cohere2OutputParser:
-            # North-Mini-Code ends a TEXT turn with `<|END_OF_TURN_TOKEN|>` and an ACTION turn with
-            # `<|END_ACTION|><|END_STEP|>` - the action turn NEVER writes the turn-end token (the pack's own
-            # template spelling).  The pack's GGUF warns "special_eos_id is not in special_eog_ids", so
-            # llama.cpp's raw /completion path stops at neither, and serve's own cut (batch_eos_ids) knew
-            # neither: a finished answer ran 2731 junk tokens past its end (24.12. morning), and after the
-            # turn-end stop shipped, an ACTION request ran past n_gen 8000 the same afternoon.  Register BOTH
-            # ends at the token level - ONE token only, the #4576 rule.
+            # North-Mini-Code closes BOTH its turn kinds with `<|END_OF_TURN_TOKEN|>` - text turns with
+            # `<|END_TEXT|>` + turn end, action turns with `<|END_ACTION|>` + turn end (the pack's own chat
+            # template, line 241; an `<|END_STEP|>` exists in Cohere's North DOCS but NOT in this pack's vocab -
+            # probing it 24.12. gave "not one token", and serving on that assumption bricks startup).
+            # The pack's GGUF warns "special_eos_id is not in special_eog_ids", so llama.cpp's raw /completion
+            # path does not stop there on its own, and serve's own cut (batch_eos_ids) did not know the token
+            # either: a finished answer ran 2731 junk tokens past its end (4 GB card, 24.12.2026: 1474 answer +
+            # 2731 junk = 111 s, finish=length).  Register the turn end at the token level - ONE token only,
+            # the #4576 rule.
             from serve import cohere2_dialect
-            for marker in (cohere2_dialect.TURN_END, cohere2_dialect.STEP_END):
-                end = tokenizer.encode(marker, parse_special=True)
-                if len(end) != 1:
-                    raise ValueError(f"cohere2 turn-end marker {marker!r} is not one token here: {end}")
-                self.stop_ids = set(self.stop_ids) | {int(end[0])}
+            turn_end = tokenizer.encode(cohere2_dialect.TURN_END, parse_special=True)
+            if len(turn_end) != 1:
+                raise ValueError(f"cohere2 turn-end marker {cohere2_dialect.TURN_END!r} is not one token here: {turn_end}")
+            self.stop_ids = set(self.stop_ids) | {int(turn_end[0])}
             self._model_eos_ids = self.stop_ids.copy()
         # #567: a prompt re-encodes only what follows the last special token it shares with a recent prompt (the
         # same ids as a full encode: tools/strata_tokenizer.py PromptEncoder).  Tokenizers without resume points

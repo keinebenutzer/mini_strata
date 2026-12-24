@@ -8,7 +8,11 @@ The pack's template ends the generation prompt INSIDE the thinking block
 so the reply starts as reasoning, and the model itself switches the channels:
 
     reasoning...<|END_THINKING|><|START_TEXT|>answer<|END_TEXT|><|END_OF_TURN_TOKEN|>
-    reasoning...<|END_THINKING|><|START_ACTION|>[{"tool_name": "F", "tool_input": {...}}]<|END_ACTION|><|END_STEP|>
+    reasoning...<|END_THINKING|><|START_ACTION|>[{"tool_name": "F", "tool_input": {...}}]<|END_ACTION|><|END_OF_TURN_TOKEN|>
+
+(The action line ends with the TURN end, template line 241.  Cohere's North DOCS spell it `<|END_STEP|>`, but that token is
+NOT in this pack's vocab - `STEP_END` below stays watched as a courtesy in case a model writes it as literal text, and it
+must NEVER be named as an engine stop: encoding it yields five text tokens and serve refuses to start (measured 24.12.2026).)
 
 serve's default parser closes thinking on `</think>` (frontend.THINK_END), which this family never writes: without this
 dialect the whole reply — the answer included — lands in `reasoning_content` and `content` stays empty (measured on the

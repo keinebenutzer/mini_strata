@@ -14744,11 +14744,11 @@ def northmini_recipe_args(gguf, ctx, cache_mib, kv, model):
             # there llama.cpp never learns the marker, and this GGUF warns "special_eos_id is not in
             # special_eog_ids", so without the named stop the engine writes thousands of junk tokens past a
             # finished answer (4 GB card, 24.12.2026: 1474 answer + 2731 junk = 111 s, finish=length).
-            # TWO stops, because the family has two turn endings: text turns close with
-            # `<|END_OF_TURN_TOKEN|>`, ACTION turns close with `<|END_ACTION|><|END_STEP|>` and never write
-            # the turn-end token - an action request of 24.12. ran past n_gen 8000 for exactly this reason.
+            # ONE stop for both turn kinds: the pack's own template closes text turns AND action turns with
+            # `<|END_OF_TURN_TOKEN|>` (template line 241; `<|END_STEP|>` is Cohere's DOC spelling, absent from
+            # this pack's vocab - naming it bricks serve startup, measured 24.12.).
             "--cache-ram", "4096", "--cache-reuse", NORTHMINI_CACHE_REUSE.get(model, "0"), "--jinja",
-            "--stop", "<|END_OF_TURN_TOKEN|>", "--stop", "<|END_STEP|>"]
+            "--stop", "<|END_OF_TURN_TOKEN|>"]
 
 
 def install_northmini(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
