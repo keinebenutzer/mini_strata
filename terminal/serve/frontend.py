@@ -4531,8 +4531,12 @@ class Cohere2OutputParser(OutputParser):
 
     @property
     def clean(self) -> bool:
-        """A safe place to close the reasoning: nothing held, and between channels or inside the answer channel."""
-        return super().clean and not self._dialect.buf and self._dialect.state in ("between", "text")
+        """A safe place to close the reasoning: nothing held in the base parser, the dialect holds no half marker,
+        and the model is not collecting a call.  The THINK channel itself is clean (the same rule Inkling learned
+        in #6734): the budget's wrap-up closes the thinking exactly there — demanding `between`/`text` meant the
+        wrap-up could never fire while the model thought, and the thinking ran past any budget
+        (a 4 GB card run, 24.12.2026: "thinking: 20049 of budget 256")."""
+        return super().clean and not self._dialect.buf and self._dialect.state != "action"
 
     def _dispatch(self, chunks: list[tuple[str, str]]) -> list[Event]:
         out: list[Event] = []

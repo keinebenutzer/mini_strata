@@ -1,0 +1,7 @@
+{%- for message in messages -%}
+<|START_OF_TURN_TOKEN|>{{ message['role'] }}: {{ message['content'] }}<|END_OF_TURN_TOKEN|>
+{%- endfor -%}
+{%- if add_generation_prompt -%}
+<|START_OF_TURN_TOKEN|>assistant: <|START_THINKING|>
+{%- endif -%}
+{#- tool form documented (serve/toolformat.py -> cohere2): [{"tool_name": F, "tool_input": {...}}] after <|START_ACTION|> -#}
