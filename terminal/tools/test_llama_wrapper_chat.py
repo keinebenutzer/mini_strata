@@ -259,5 +259,27 @@ class TestRealEngineAgainstAStubServer(unittest.TestCase):
         self.assertEqual(done.split()[-1], "stop")
 
 
+class TestTheProtocolLinesAreFlushed(unittest.TestCase):
+    """serve reads the wrapper through a PIPE: python block-buffers stdout there, and an
+    unflushed T-line looks like a frozen engine (measured 24.12.: engine generated 2067
+    tokens at 40 t/s while serve saw 90 s of silence and killed it, exit -9)."""
+
+    def test_every_protocol_print_flushes(self):
+        import ast
+        src = open(os.path.join(os.path.dirname(__file__), "strata-minicpm5")).read()
+        bad = []
+        for node in ast.walk(ast.parse(src)):
+            if (isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+                    and getattr(node.value.func, "id", "") == "print"
+                    and node.value.args
+                    and isinstance(node.value.args[0], ast.Constant)
+                    and str(node.value.args[0].value).split()[0]
+                        in ("T", "DONE", "ERR", "INFO", "READY")):
+                kw = {k.arg for k in node.value.keywords}
+                if "flush" not in kw:
+                    bad.append(node.lineno)
+        self.assertEqual(bad, [], f"protocol prints without flush at lines {bad}")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

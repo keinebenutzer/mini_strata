@@ -425,7 +425,7 @@ def request_chat(eng, max_new, keys, ids):
             raise RuntimeError(f"/tokenize failed: HTTP {st}")
         n = 0
         for t in json.loads(body)["tokens"]:
-            print("T", t)
+            print("T", t, flush=True)
             n += 1
         return n
 
@@ -434,10 +434,10 @@ def request_chat(eng, max_new, keys, ids):
     def close_phase():
         nonlocal produced, phase
         if phase == "think":
-            print("T", marker("<|END_THINKING|>"))
+            print("T", marker("<|END_THINKING|>"), flush=True)
             produced += 1
         elif phase == "text":
-            print("T", marker("<|END_TEXT|>"))
+            print("T", marker("<|END_TEXT|>"), flush=True)
             produced += 1
         phase = None
 
@@ -449,7 +449,7 @@ def request_chat(eng, max_new, keys, ids):
             if rc:
                 if phase != "think":
                     close_phase()
-                    print("T", marker("<|START_THINKING|>"))
+                    print("T", marker("<|START_THINKING|>"), flush=True)
                     produced += 1
                     phase = "think"
                 produced += emit_text(rc)
@@ -457,7 +457,7 @@ def request_chat(eng, max_new, keys, ids):
             if c:
                 if phase != "text":
                     close_phase()
-                    print("T", marker("<|START_TEXT|>"))
+                    print("T", marker("<|START_TEXT|>"), flush=True)
                     produced += 1
                     phase = "text"
                 produced += emit_text(c)
@@ -484,17 +484,17 @@ def request_chat(eng, max_new, keys, ids):
                 args = {}
             pack.append({"tool_call_id": c.get("id") or str(i), "tool_name": c.get("name", ""),
                          "parameters": args})
-        print("T", marker("<|START_ACTION|>"))
+        print("T", marker("<|START_ACTION|>"), flush=True)
         produced += 1
         produced += emit_text(json.dumps(pack))
-        print("T", marker("<|END_ACTION|>"))
+        print("T", marker("<|END_ACTION|>"), flush=True)
         produced += 1
     fin = {"stop": "stop", "length": "length", "tool_calls": "stop"}.get(finish, "eos")
     if fin == "stop":
-        print("T", marker("<|END_OF_TURN_TOKEN|>"))
+        print("T", marker("<|END_OF_TURN_TOKEN|>"), flush=True)
         produced += 1
     print("DONE", produced, usage.get("prompt_tokens", 0), 0,
-          usage.get("completion_tokens", 0), 0.0, 0.0, 0.0, fin)
+          usage.get("completion_tokens", 0), 0.0, 0.0, 0.0, fin, flush=True)
 
 
 def request(eng: Engine, max_new: int, keys: dict, ids: list) -> None:
