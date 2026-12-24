@@ -93,7 +93,7 @@ class Cohere2Dialect:
             return False
         if self.state == "action":
             return self._action(out, final)
-        tags = {"think": (THINK_CLOSE, TEXT_OPEN, ACTION_OPEN, TURN_END),
+        tags = {"think": (THINK_CLOSE, TEXT_OPEN, ACTION_OPEN, TURN_END, THINK_OPEN),
                 "between": (TEXT_OPEN, THINK_OPEN, ACTION_OPEN, TURN_END),
                 "text": (TEXT_CLOSE, ACTION_OPEN, THINK_OPEN, TURN_END)}[self.state]
         i, tag = _earliest(self.buf, tags)

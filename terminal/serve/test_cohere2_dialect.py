@@ -97,6 +97,30 @@ class ToolCalls(unittest.TestCase):
         self.assertIn("kein json", "".join(t for k, t in out if k == "literal"))
 
 
+class TheRedundantOpener(unittest.TestCase):
+    """The rendered prompt already opened the thinking, and the wrapper re-states the channel
+    with its own START_THINKING marker token (24.12 chat path). In the think state that opener
+    is an echo: consume it as a boundary - as text it landed in reasoning_content, the client
+    read '<|START_THINKING|>The user asks...' as the thinking, and restoring such a thinking
+    into the next prompt doubled the marker and made the model drift."""
+
+    def test_an_opener_at_the_start_of_the_thinking_is_consumed(self):
+        r, c, d = run([D.THINK_OPEN + "The user asks a simple multiplication",
+                       D.THINK_CLOSE + D.TEXT_OPEN + "17 x 23 = 391." + D.TEXT_CLOSE])
+        self.assertEqual(r, "The user asks a simple multiplication")
+        self.assertEqual(c, "17 x 23 = 391.")
+
+    def test_an_opener_echoed_mid_thought_is_consumed_and_a_partial_one_is_held(self):
+        r, c, d = run(["first thought", D.THINK_OPEN, "second thought",
+                       D.THINK_CLOSE + D.TEXT_OPEN + "answer"])
+        self.assertEqual(r, "first thoughtsecond thought")
+        self.assertEqual(c, "answer")
+        r2, c2, d2 = run(["thought <|START_THI"], final=False)   # split across deltas: held, not text
+        self.assertEqual(r2, "thought ")
+        r3, c3, _ = run(["thought <|START_THI", "NKING|>more"])
+        self.assertEqual(r3, "thought more")
+
+
 class BudgetClose(unittest.TestCase):
     def test_the_family_closes_thinking_with_its_own_marker(self):
         self.assertEqual(D.WRAP_UP_CLOSE, "<|END_THINKING|>")
