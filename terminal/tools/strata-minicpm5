@@ -390,8 +390,14 @@ def request_chat(eng, max_new, keys, ids):
     # reasoning_format != NONE switches the parser's thinking split on. The pin knows only
     # none/auto/deepseek/deepseek-legacy (common/chat.cpp common_reasoning_format_from_name);
     # anything else answers HTTP 500 "Unknown reasoning format" - measured on the card 24.12.
+    # The North template gates the thinking channel on a bare `reasoning` variable
+    # (chat_template line: {% if reasoning %}<|START_THINKING|>{% else %}...END_THINKING).
+    # It is NOT fed by enable_thinking; it arrives through chat_template_kwargs, which the
+    # server merges into the jinja context (common/chat.cpp:1778, server-common.cpp:1690).
+    # Without it the generation prompt CLOSES thinking and the model answers without thinking.
     payload = {"messages": msgs, "stream": True, "max_tokens": max_new,
-               "reasoning_format": "auto"}
+               "reasoning_format": "auto",
+               "chat_template_kwargs": {"reasoning": True}}
     if tools:
         payload["tools"] = tools
     if eng.stops:

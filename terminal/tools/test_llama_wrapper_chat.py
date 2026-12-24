@@ -130,6 +130,8 @@ class TestRequestChat(unittest.TestCase):
         self.assertEqual(p["messages"][0]["role"], "system")
         self.assertEqual([t["function"]["name"] for t in p["tools"]], ["search", "calc"])
         self.assertEqual(p["reasoning_format"], "auto")   # the pin has no "split" (chat.cpp)
+        # thinking stays open: the template's bare `reasoning` var comes via chat_template_kwargs
+        self.assertTrue(p["chat_template_kwargs"]["reasoning"])
         self.assertEqual(p["max_tokens"], 4096)
         self.assertTrue(p["stream"])
 
