@@ -213,24 +213,31 @@ class Engine:
             conn.close()
 
     def post_chat_stream(self, payload):
-        """SSE chunks from /chat/completions (chat mode)."""
-        conn = self._conn()
-        conn.request("POST", "/chat/completions", json.dumps(payload), self._hdr())
+        """POST /chat/completions with stream=true; yield each SSE data object until the stream ends."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3600.0)
+        conn.request("POST", "/chat/completions", body=json.dumps(payload),
+                     headers={"Content-Type": "application/json", "Accept": "text/event-stream"})
         resp = conn.getresponse()
         if resp.status != 200:
-            raise RuntimeError(f"/chat/completions failed: HTTP {resp.status}: "
+            raise RuntimeError(f"llama-server /chat/completions answered {resp.status}: "
                                f"{resp.read().decode('utf-8', 'replace')[:300]}")
-        for raw in resp:
-            line = raw.decode("utf-8", "replace").strip()
-            if not line.startswith("data: "):
-                continue
-            data = line[6:]
-            if data == "[DONE]":
-                return
-            try:
-                yield json.loads(data)
-            except ValueError:
-                continue
+        try:
+            while True:
+                line = resp.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", "replace").strip()
+                if not text.startswith("data:"):
+                    continue
+                data = text[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    yield json.loads(data)
+                except ValueError:
+                    continue
+        finally:
+            conn.close()
 
     def post_completion_stream(self, payload):
         """POST /completion with stream=true; yield each SSE data object until the connection ends."""

@@ -176,5 +176,86 @@ class TestRequestChat(unittest.TestCase):
         self.assertEqual(done.split()[-1], "length")
 
 
+class TestRealEngineAgainstAStubServer(unittest.TestCase):
+    """The earlier chat tests mocked post_chat_stream itself - so the REAL Engine method was
+    never exercised and shipped an invented helper (self._conn). This test runs the real
+    class against a stub llama-server over a real socket."""
+
+    def test_the_real_engine_talks_the_chat_protocol(self):
+        import builtins
+        import http.server
+        import threading
+
+        seen = {}
+
+        class Stub(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(n)) if n else {}
+                if self.path == "/detokenize":
+                    out = json.dumps({"content": FULL}).encode()
+                elif self.path == "/tokenize":
+                    s = body["content"]
+                    if body.get("parse_special"):
+                        ids = [w.CHAT_MARKERS.index(s)]
+                    else:
+                        ids = [7000 + i for i in range(max(1, len(s) // 4))]
+                    out = json.dumps({"tokens": ids}).encode()
+                elif self.path == "/chat/completions":
+                    seen["payload"] = body
+                    sse = ("data: " + json.dumps(
+                               {"choices": [{"delta": {"reasoning_content": "think"}}]}) + "\n\n"
+                           "data: " + json.dumps(
+                               {"choices": [{"delta": {"content": "hi"}}]}) + "\n\n"
+                           "data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": "stop"}],
+                                                  "usage": {"prompt_tokens": 5,
+                                                            "completion_tokens": 2}}) + "\n\n"
+                           "data: [DONE]\n\n").encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Content-Length", str(len(sse)))
+                    self.end_headers()
+                    self.wfile.write(sse)
+                    return
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Stub)
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        lines = []
+        real_print = builtins.print
+        try:
+            eng = w.Engine.__new__(w.Engine)   # skip llama-server startup, keep the real methods
+            eng.port = port
+            eng.stops = ["<|END_OF_TURN_TOKEN|>"]
+            try:
+                builtins.print = lambda *a, **k: lines.append(" ".join(str(x) for x in a))
+                w.request_chat(eng, 4096, {}, [1, 2, 3])
+            finally:
+                builtins.print = real_print
+        finally:
+            srv.shutdown()
+        p = seen["payload"]
+        self.assertEqual(p["messages"][0]["role"], "system")
+        self.assertEqual([t["function"]["name"] for t in p["tools"]], ["search", "calc"])
+        toks = [int(l.split()[1]) for l in lines if l.startswith("T ")]
+        names = [w.CHAT_MARKERS[t] for t in toks if t < len(w.CHAT_MARKERS)]
+        self.assertEqual(names, ["<|START_THINKING|>", "<|END_THINKING|>",
+                                 "<|START_TEXT|>", "<|END_TEXT|>", "<|END_OF_TURN_TOKEN|>"])
+        done = [l for l in lines if l.startswith("DONE ")][0]
+        self.assertEqual(done.split()[-1], "stop")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
