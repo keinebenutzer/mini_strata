@@ -154,6 +154,35 @@ class TheStopReachesTheRequest(unittest.TestCase):
     def test_named_stops_reach_the_completion_request(self):
         p = self.payload_for(["<|END_OF_TURN_TOKEN|>"])
         self.assertEqual(p.get("stop"), ["<|END_OF_TURN_TOKEN|>"])
+        # the stop string is matched against the engine's DETOKENIZED text, and a special token contributes
+        # an EMPTY piece unless the request preserves it (server-schema.cpp "preserved_tokens" ->
+        # common_sampling_add_preserved_tokens; accept_special_token in server-context.cpp). without this
+        # field the stop above can never match - the 24.12. first fix failed exactly here, live on the card
+        self.assertEqual(p.get("preserved_tokens"), ["<|END_OF_TURN_TOKEN|>"])
+
+    def test_a_word_stop_finishes_as_stop(self):
+        # the pinned llama.cpp reports a matched stop string as stop_type "word" (stop_type_to_str in
+        # server-task.cpp) - the wrapper must translate it to serve's "stop", not pass "word" through
+        import io
+        from contextlib import redirect_stdout
+        mod = load_wrapper()
+
+        class FakeEng:
+            stops = ["<|END_OF_TURN_TOKEN|>"]
+
+            def _call(self, method, path, body):
+                return 200, '{"content": "p"}'
+
+            def post_stream(self, payload):
+                yield {"tokens": [5], "content": "x"}
+                yield {"stop_type": "word", "timing": True}
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            mod.request(FakeEng(), 10, {}, [1, 2, 3])
+        done = [ln for ln in buf.getvalue().splitlines() if ln.startswith("DONE")]
+        self.assertEqual(len(done), 1, buf.getvalue())
+        self.assertEqual(done[0].split()[5], "stop", done[0])
 
     def test_a_family_without_stops_names_no_stop_field(self):
         p = self.payload_for([])
