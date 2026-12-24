@@ -71,15 +71,15 @@ class TestParseCoherePrompt(unittest.TestCase):
         self.assertEqual(tools[0]["type"], "function")
         self.assertEqual(tools[0]["function"]["parameters"]["properties"]["q"]["type"], "string")
 
-    def test_a_tool_result_keeps_the_shape_the_template_was_trained_on(self):
-        # object stays object; a JSON string is parsed open (the template would wrap it
-        # into {"content": "<escaped json>"} and the model reads "no data"); prose stays
+    def test_a_tool_result_stays_a_string_the_engine_accepts(self):
+        # llama's /chat/completions answers 400 'Expected content to be a string or an array'
+        # for an object result; the engine reads a JSON-string result fine (measured 24.12.)
         base = ("<|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|><|START_TOOL_RESULT|>[%s]"
                 "<|END_TOOL_RESULT|><|END_OF_TURN_TOKEN|>")
         obj, _ = w.parse_cohere_prompt(base % '{"tool_call_id": "0", "content": {"temp_c": 7}}')
-        self.assertEqual(obj[0]["content"], {"temp_c": 7})
+        self.assertEqual(obj[0]["content"], '{"temp_c": 7}')
         s, _ = w.parse_cohere_prompt(base % '{"tool_call_id": "0", "content": "{\\"temp_c\\": 7}"}')
-        self.assertEqual(s[0]["content"], {"temp_c": 7})
+        self.assertEqual(s[0]["content"], '{"temp_c": 7}')
         p, _ = w.parse_cohere_prompt(base % '{"tool_call_id": "0", "content": "it is 7 C"}')
         self.assertEqual(p[0]["content"], "it is 7 C")
 
