@@ -25,7 +25,8 @@ Das ist alles. Die Routine führt direkt zu unserem Modell
 
 Ohne `--yes` führt der interaktive Assistent durch dieselben Schritte
 (Größe, Kontext, Bilder werden gefragt, Empfehlungen vorselektiert).
-Das Menü trägt acht Familien: **Qwen3.6-35B-A3B** (`qwen36`, vorausgewählt),
+Das Menü trägt acht Familien: **Qwen3.6-35B-A3B** (`qwen36`, vorausgewählt; LoRA: opt-in mit
+`--lora`, siehe `docs/LORA-MINI.md`),
 **MiniCPM5-15B-A2.5B** (`minicpm5`), **Nanbeige4.3-3B** (`nanbeige`),
 **Bienenelfe-Mini** (`bienenelfe`, mit `FREI-Q4_K_M` als eigener und `Abliterated-Q4_K_M` als
 freigeschalteter Community-Größe (Apache 2.0); die llama.cpp-Lane steht auf
