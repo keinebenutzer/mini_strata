@@ -155,7 +155,13 @@ class Cohere2Dialect:
         return True
 
     def _translate(self, body: str) -> str | None:
-        """`[{"tool_name": F, "tool_input": {...}}]` -> the XML form OutputParser reads. None: not that shape."""
+        """`[{"tool_name": F, "parameters": {...}}]` -> the XML form OutputParser reads. None: not that shape.
+
+        The key is `parameters` - the pack's own chat template writes it that way
+        (`{"tool_call_id": ..., "tool_name": ..., "parameters": {...}}`). An earlier version
+        of this file invented `tool_input` and never matched, so every tool call reached the
+        client with empty arguments (measured on the card 24.12.: raw args correct in the
+        wrapper, `args: '{}'` in the response). All three spellings are accepted."""
         try:
             calls = json.loads(body)
         except (ValueError, TypeError):
@@ -171,7 +177,9 @@ class Cohere2Dialect:
             name = call.get("tool_name") or call.get("name")
             if not isinstance(name, str) or not name:
                 return None
-            args = call.get("tool_input")
+            args = call.get("parameters")
+            if args is None:
+                args = call.get("tool_input")
             if args is None:
                 args = call.get("arguments") or {}
             parts.append(f"<tool_call>\n<function={name}>\n<arguments>{json.dumps(args)}</arguments>\n</function>\n</tool_call>")
