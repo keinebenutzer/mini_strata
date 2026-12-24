@@ -205,6 +205,16 @@ class TestRequestChat(unittest.TestCase):
         done = [l for l in lines if l.startswith("DONE ")][0].split()
         self.assertEqual(done[5], "length")
 
+    def test_the_reconstruction_is_reported_on_the_log(self):
+        # one line per chat request: which turns the wrapper rebuilt from the rendered
+        # prompt - the only way to see a lost tool result without stopping the card
+        eng, lines = self._run([{"choices": [{"delta": {"content": "ok"}}]}])
+        info = [l for l in lines if l.startswith("INFO chat roles:")]
+        self.assertEqual(len(info), 1)
+        self.assertIn("system,user,assistant,tool,user", info[0])
+        self.assertIn("calls: 1", info[0])
+        self.assertIn("results: 1", info[0])
+
     def test_a_marker_the_model_re_writes_never_reaches_serve(self):
         """The model imitates the template and re-writes the opening marker inside its thought
         (24.12 live: the user read '<|START_THINKING|>The user asks...' as the answer). The
