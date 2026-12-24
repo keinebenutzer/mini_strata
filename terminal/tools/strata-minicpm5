@@ -390,10 +390,12 @@ def request_chat(eng, max_new, keys, ids):
     if st != 200:
         raise RuntimeError(f"/detokenize failed: HTTP {st}")
     msgs, tools = parse_cohere_prompt(json.loads(body)["content"])
-    print("INFO chat roles:", ",".join(m["role"] for m in msgs),
+    # stderr, not stdout: serve's protocol reader consumes stdout and skips INFO heads,
+    # while stderr flows into the engine's log file next to llama.cpp's own lines
+    print("chat roles:", ",".join(m["role"] for m in msgs),
           "| calls:", sum(len(m.get("tool_calls") or []) for m in msgs),
           "| results:", sum(1 for m in msgs if m["role"] == "tool"),
-          "| tools:", len(tools), flush=True)
+          "| tools:", len(tools), file=sys.stderr, flush=True)
     # reasoning_format != NONE switches the parser's thinking split on. The pin knows only
     # none/auto/deepseek/deepseek-legacy (common/chat.cpp common_reasoning_format_from_name);
     # anything else answers HTTP 500 "Unknown reasoning format" - measured on the card 24.12.
