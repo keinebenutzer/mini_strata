@@ -35,6 +35,7 @@
 #include <algorithm>
 
 #include "strata/artifact/gguf_split.hpp"
+#include "strata/artifact/lora_fold.hpp"
 #include "strata/core/geometry.hpp"
 #include "strata/artifact/model_family.hpp"
 
@@ -298,6 +299,224 @@ struct TensorInfo {
     const char* type_name() const { return gguf_type_name(type); }
 };
 
+inline uint64_t tensor_payload_bytes(const TensorInfo& t);   // defined below the reader class
+
+// ---- the load-time LoRA fold's source side (GgufFile::apply_lora, below) ------------------------
+// The dequantizers the fold needs and the wanted-type table, mirrored from the offline door's
+// conv::dequantize / conv::wanted_type (engine/src/split/src/tensor_convert.hpp) line for line: the
+// reader cannot include the split-local header, and both doors must dequantize bit-identically or
+// the folded bytes drift. F16 and Q8_0 go through lora_fold.hpp's own codecs, which are the same
+// formulas (byte-identical to conv's by construction); the rest are conv's cases verbatim. The
+// battery's lora_normal.py exercises Q4_K/F16/Q8_0/F32 sources against the offline fold.
+
+inline const int8_t* lora_kvalues_iq4nl() {
+    static const int8_t k[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+    return k;
+}
+// the K-quants' 6-bit scale and min of sub-block j (ggml get_scale_min_k4)
+inline void lora_scale_min_k4(int j, const uint8_t* q, uint8_t& d, uint8_t& m) {
+    if (j < 4) {
+        d = q[j] & 63;
+        m = q[j + 4] & 63;
+    } else {
+        d = (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4);
+        m = (q[j + 4] >> 4) | ((q[j] >> 6) << 4);
+    }
+}
+inline float lora_bf2f(uint16_t b) {
+    const uint32_t u = (uint32_t) b << 16;
+    float f;
+    std::memcpy(&f, &u, 4);
+    return f;
+}
+
+// n values (a whole number of blocks) of ggml `type` at `src`, as floats; throws on a type it has no
+// reader for. conv::dequantize's cases, verbatim (h2f is lora::f16_to_f32, line for line).
+inline void lora_dequantize_source(uint32_t type, const uint8_t* src, size_t n, float* y) {
+    switch (type) {
+    case 0:   // F32
+        std::memcpy(y, src, n * 4);
+        return;
+    case 1:   // F16
+        for (size_t i = 0; i < n; ++i) {
+            uint16_t h;
+            std::memcpy(&h, src + 2 * i, 2);
+            y[i] = lora::f16_to_f32(h);
+        }
+        return;
+    case 30:  // BF16
+        for (size_t i = 0; i < n; ++i) {
+            uint16_t h;
+            std::memcpy(&h, src + 2 * i, 2);
+            y[i] = lora_bf2f(h);
+        }
+        return;
+    case 8:   // Q8_0: lora_fold.hpp's codec, the same d * (int8_t) q per value
+        lora::q8_dequantize(src, n, y);
+        return;
+    case 2:   // Q4_0
+        for (size_t b = 0; b < n / 32; ++b) {
+            const uint8_t* p = src + b * 18;
+            uint16_t dh;
+            std::memcpy(&dh, p, 2);
+            const float d = lora::f16_to_f32(dh);
+            for (int j = 0; j < 16; ++j) {
+                y[b * 32 + j] = d * (float) ((int) (p[2 + j] & 0xF) - 8);
+                y[b * 32 + j + 16] = d * (float) ((int) (p[2 + j] >> 4) - 8);
+            }
+        }
+        return;
+    case 42:  // Q2_0
+        for (size_t b = 0; b < n / 64; ++b) {
+            const uint8_t* p = src + b * 18;
+            uint16_t dh;
+            std::memcpy(&dh, p, 2);
+            const float d = lora::f16_to_f32(dh);
+            for (int j = 0; j < 64; ++j)
+                y[b * 64 + j] = d * (float) ((int) ((p[2 + j / 4] >> (2 * (j % 4))) & 3) - 1);
+        }
+        return;
+    case 20:  // IQ4_NL
+        for (size_t b = 0; b < n / 32; ++b) {
+            const uint8_t* p = src + b * 18;
+            uint16_t dh;
+            std::memcpy(&dh, p, 2);
+            const float d = lora::f16_to_f32(dh);
+            for (int j = 0; j < 16; ++j) {
+                y[b * 32 + j] = d * (float) lora_kvalues_iq4nl()[p[2 + j] & 0xF];
+                y[b * 32 + j + 16] = d * (float) lora_kvalues_iq4nl()[p[2 + j] >> 4];
+            }
+        }
+        return;
+    case 23:  // IQ4_XS
+        for (size_t b = 0; b < n / 256; ++b) {
+            const uint8_t* p = src + b * 136;
+            uint16_t dh, sh;
+            std::memcpy(&dh, p, 2);
+            std::memcpy(&sh, p + 2, 2);
+            const uint8_t* sl = p + 4;
+            const uint8_t* qs = p + 8;
+            const float d = lora::f16_to_f32(dh);
+            float* o = y + b * 256;
+            for (int ib = 0; ib < 8; ++ib) {
+                const int ls = ((sl[ib / 2] >> (4 * (ib % 2))) & 0xF) | (((sh >> (2 * ib)) & 3) << 4);
+                const float dl = d * (float) (ls - 32);
+                for (int j = 0; j < 16; ++j) {
+                    o[j] = dl * (float) lora_kvalues_iq4nl()[qs[j] & 0xF];
+                    o[j + 16] = dl * (float) lora_kvalues_iq4nl()[qs[j] >> 4];
+                }
+                o += 32;
+                qs += 16;
+            }
+        }
+        return;
+    case 12:  // Q4_K
+        for (size_t b = 0; b < n / 256; ++b) {
+            const uint8_t* p = src + b * 144;
+            uint16_t dh, mh;
+            std::memcpy(&dh, p, 2);
+            std::memcpy(&mh, p + 2, 2);
+            const float d = lora::f16_to_f32(dh), mn = lora::f16_to_f32(mh);
+            const uint8_t* sc = p + 4;
+            const uint8_t* q = p + 16;
+            float* o = y + b * 256;
+            int is = 0;
+            for (int j = 0; j < 256; j += 64) {
+                uint8_t s1, m1, s2, m2;
+                lora_scale_min_k4(is, sc, s1, m1);
+                lora_scale_min_k4(is + 1, sc, s2, m2);
+                const float d1 = d * s1, mm1 = mn * m1, d2 = d * s2, mm2 = mn * m2;
+                for (int l = 0; l < 32; ++l) *o++ = d1 * (float) (q[l] & 0xF) - mm1;
+                for (int l = 0; l < 32; ++l) *o++ = d2 * (float) (q[l] >> 4) - mm2;
+                q += 32;
+                is += 2;
+            }
+        }
+        return;
+    case 13:  // Q5_K
+        for (size_t b = 0; b < n / 256; ++b) {
+            const uint8_t* p = src + b * 176;
+            uint16_t dh, mh;
+            std::memcpy(&dh, p, 2);
+            std::memcpy(&mh, p + 2, 2);
+            const float d = lora::f16_to_f32(dh), mn = lora::f16_to_f32(mh);
+            const uint8_t* sc = p + 4;
+            const uint8_t* qh = p + 16;
+            const uint8_t* ql = p + 48;
+            float* o = y + b * 256;
+            int is = 0;
+            uint8_t u1 = 1, u2 = 2;
+            for (int j = 0; j < 256; j += 64) {
+                uint8_t s1, m1, s2, m2;
+                lora_scale_min_k4(is, sc, s1, m1);
+                lora_scale_min_k4(is + 1, sc, s2, m2);
+                const float d1 = d * s1, mm1 = mn * m1, d2 = d * s2, mm2 = mn * m2;
+                for (int l = 0; l < 32; ++l) *o++ = d1 * (float) ((ql[l] & 0xF) + (qh[l] & u1 ? 16 : 0)) - mm1;
+                for (int l = 0; l < 32; ++l) *o++ = d2 * (float) ((ql[l] >> 4) + (qh[l] & u2 ? 16 : 0)) - mm2;
+                ql += 32;
+                is += 2;
+                u1 = (uint8_t) (u1 << 2);
+                u2 = (uint8_t) (u2 << 2);
+            }
+        }
+        return;
+    case 14:  // Q6_K
+        for (size_t b = 0; b < n / 256; ++b) {
+            const uint8_t* p = src + b * 210;
+            const uint8_t* ql = p;
+            const uint8_t* qh = p + 128;
+            const int8_t* sc = (const int8_t*) (p + 192);
+            uint16_t dh;
+            std::memcpy(&dh, p + 208, 2);
+            const float d = lora::f16_to_f32(dh);
+            float* o = y + b * 256;
+            for (int h = 0; h < 256; h += 128) {
+                for (int l = 0; l < 32; ++l) {
+                    const int is = l / 16;
+                    const int q1 = (int) ((ql[l] & 0xF) | (((qh[l] >> 0) & 3) << 4)) - 32;
+                    const int q2 = (int) ((ql[l + 32] & 0xF) | (((qh[l] >> 2) & 3) << 4)) - 32;
+                    const int q3 = (int) ((ql[l] >> 4) | (((qh[l] >> 4) & 3) << 4)) - 32;
+                    const int q4 = (int) ((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) - 32;
+                    o[l] = d * (float) sc[is] * (float) q1;
+                    o[l + 32] = d * (float) sc[is + 2] * (float) q2;
+                    o[l + 64] = d * (float) sc[is + 4] * (float) q3;
+                    o[l + 96] = d * (float) sc[is + 6] * (float) q4;
+                }
+                o += 128;
+                ql += 64;
+                qh += 32;
+                sc += 8;
+            }
+        }
+        return;
+    }
+    throw std::runtime_error("apply_lora: no dequantizer for ggml type " + std::to_string(type));
+}
+
+// The type the engine reads a tensor of this name as at load, or 0xFFFFFFFF for "left alone" -
+// conv::wanted_type's tables, the reader's own copy. validate_adapter consults it only for the
+// float-side decision; the normal door's target type is chosen there (Q8_0, or F32 float-side).
+inline uint32_t lora_wanted_type(const std::string& name) {
+    auto ends = [&](const char* tail) {
+        const size_t len = std::strlen(tail);
+        return name.size() >= len && name.compare(name.size() - len, len, tail) == 0;
+    };
+    static const char* q8[] = {".attn_gate.weight", ".attn_k.weight", ".attn_output.weight", ".attn_q.weight",
+                               ".attn_qkv.weight", ".attn_v.weight", ".ffn_gate_shexp.weight", ".ffn_up_shexp.weight",
+                               ".ffn_down_shexp.weight", ".hc_attn_down.weight", ".hc_attn_up.weight", ".hc_ffn_down.weight",
+                               ".hc_ffn_up.weight", ".ple_key.weight", ".ple_value.weight", ".ssm_out.weight"};
+    static const char* f32[] = {".ffn_gate_inp.weight", ".ffn_gate_inp_shexp.weight", ".hc_attn_inject.weight",
+                                ".hc_ffn_inject.weight", ".ssm_alpha.weight", ".ssm_beta.weight", ".ple_conv1d.weight"};
+    for (const char* tail : q8)
+        if (ends(tail)) return lora::kFoldQ8_0;
+    for (const char* tail : f32)
+        if (ends(tail)) return lora::kFoldF32;
+    if (name == "output.weight" || name == "output_hc_down.weight" || name == "output_hc_up.weight" ||
+        name == "token_embd.weight")
+        return lora::kFoldQ8_0;
+    return 0xFFFFFFFFu;
+}
+
 // A bounds-checked cursor over the mmapped header region. Every read is checked, so a truncated or
 // corrupt file produces a precise error rather than a segfault.
 class Cursor {
@@ -405,11 +624,21 @@ inline MetaValue read_value(Cursor& c, MetaType t, int depth = 0, std::vector<ui
     return v;
 }
 
+class GgufFile;
+/// The process-wide LoRA adapter slot (GgufFile::set_lora_adapter), defined below the class.
+inline std::unique_ptr<GgufFile>& lora_adapter_slot();
+/// The registered adapter's fold counter, defined below the class.
+inline uint64_t& lora_fold_count();
+
 class GgufFile {
 public:
     explicit GgufFile(const std::string& path) : path_(path) {
-        try { open(); }
-        catch (...) { close(); throw; }
+        try {
+            open();
+            // The mapping's real byte count.  A re-layout records it before growing size_, so this
+            // only fills it when no fold ran; size_ may have grown past the mapping by then.
+            if (mapped_size_ == 0) mapped_size_ = size_;
+        } catch (...) { close(); throw; }
     }
     ~GgufFile() { close(); }
     GgufFile(const GgufFile&) = delete;
@@ -450,7 +679,22 @@ public:
         auto it = meta_.find(key);
         return it == meta_.end() ? nullptr : &it->second;
     }
-    const uint8_t* tensor_data(const TensorInfo& t) const { return base_ + data_start_ + t.offset; }
+    const uint8_t* tensor_data(const TensorInfo& t) const {
+        const auto owned = lora_folded_.find(t.name);
+        if (owned != lora_folded_.end()) return owned->second.data();   // a load-time LoRA fold
+        const auto real = lora_real_offsets_.find(t.name);
+        if (real != lora_real_offsets_.end()) return base_ + data_start_ + real->second;
+        return base_ + data_start_ + t.offset;
+    }
+    /// A tensor's offset in the file's own bytes.  The directory's offset is the file's until a
+    /// registered adapter re-lays the directory out (every span grows to the folded geometry, so
+    /// native_dense's span checks see the new type's bytes inside their gaps); the raw readers -
+    /// the PLE table's byte offset, the expert layout's gguf_off comparison - take their offsets
+    /// through this, tensor_data() through the same map.
+    uint64_t real_offset(const TensorInfo& t) const {
+        const auto real = lora_real_offsets_.find(t.name);
+        return real != lora_real_offsets_.end() ? real->second : t.offset;
+    }
 
     // On POSIX read into the owning pool without faulting the model mapping into RSS.
     bool pread_at(uint64_t offset, void* dst, std::size_t bytes) const {
@@ -474,11 +718,223 @@ public:
     /// Release mapped/cached file pages back to the OS (useful on unified-memory devices before large GPU allocations).
     void drop_pages() const {
 #ifndef _WIN32
-        if (base_ && size_ > 0) ::madvise(const_cast<uint8_t*>(base_), size_, MADV_DONTNEED);
+        // mapped_size_ is the mapping's real length - the re-layout records it before growing size_,
+        // and the constructor fills it otherwise - so the length always fits the mapping and the
+        // return value needs no check; an EINVAL here would be a wiring bug, pinned by that comment.
+        if (base_ && mapped_size_ > 0) ::madvise(const_cast<uint8_t*>(base_), mapped_size_, MADV_DONTNEED);
 #if defined(POSIX_FADV_DONTNEED)
         if (fd_ >= 0) ::posix_fadvise(fd_, 0, 0, POSIX_FADV_DONTNEED);
 #endif
 #endif
+    }
+
+    // ---- the load-time LoRA fold (the normal engine's door) ---------------------------------------
+    // Fold every .lora_a/.lora_b pair the adapter names into the tensor of that name, before upload.
+    // The adapter file's own paragraph is read here (general.type, adapter.type, the alpha KV); what
+    // an adapter may name, what a target may be and the fold arithmetic come from strata::lora
+    // (validate_adapter / fold_tensor), shared with the split's Gguf::apply_lora. The folded bytes
+    // live in lora_folded_ - tensor_data() prefers them by name, and the TensorInfo's type is updated
+    // so the engine reads the folded tensor as Q8_0 or F32. No conversion mirror runs: the normal
+    // door folds the tensor as stored (that is what normal_engine means to the shared helper). Every
+    // pair is staged until all have folded, so a throw partway leaves the reader untouched. Without
+    // a call to apply_lora the map stays empty and tensor_data() answers from the mapping exactly as
+    // before. Returns the number of folded tensors.
+    //
+    // The registered adapter's door (set_lora_adapter, the --lora flag) runs the same fold at every
+    // open() and then re-lays the directory out: the folded geometry is denser than the file's, and
+    // native_dense validates every span with the NEW type's block geometry, so the offsets are
+    // rewritten cumulatively (every tensor's span becomes max(old, new)) and the file's real
+    // offsets go to lora_real_offsets_. size_ grows with the directory - file_size() - data_start()
+    // is the payload the span checks bound - while mapped_size_ keeps the mapping's real length.
+    static void set_lora_adapter(const std::string& path);
+
+    int apply_lora(const GgufFile& adapter) {
+        if (!lora_folded_.empty())
+            throw std::runtime_error("apply_lora: this file already carries a load-time LoRA fold");
+        // The adapter file's own paragraph.
+        const MetaValue* gt = adapter.get("general.type");
+        if (!gt || gt->type != MetaType::STRING || gt->s != "adapter")
+            throw std::runtime_error("apply_lora: the adapter file is not a llama.cpp lora adapter");
+        const MetaValue* at = adapter.get("adapter.type");
+        if (!at || at->type != MetaType::STRING || at->s != "lora")
+            throw std::runtime_error("apply_lora: the adapter file is not a llama.cpp lora adapter");
+        const MetaValue* akv = adapter.get("adapter.lora.alpha");
+        if (!akv) throw std::runtime_error("apply_lora: missing numeric adapter.lora.alpha");
+        // MetaValue::is_num() lets a BOOL through; the split refuses the raw types 7/8/9 the same way.
+        if (akv->type == MetaType::BOOL || akv->type == MetaType::STRING || akv->type == MetaType::ARRAY)
+            throw std::runtime_error("apply_lora: alpha must be a numeric scalar, not a bool or array");
+
+        lora::FoldContext ctx;
+        ctx.normal_engine = true;
+        ctx.for_export = true;   // the gate reads the normal door as an export-shaped fold
+        ctx.iq_experts = false;
+        const MetaValue* arch = get("general.architecture");
+        ctx.model_arch = (arch && arch->type == MetaType::STRING) ? arch->s : std::string();
+        const MetaValue* aarch = adapter.get("general.architecture");
+        ctx.adapter_arch = (aarch && aarch->type == MetaType::STRING) ? aarch->s : std::string();
+        ctx.alpha = akv->num();
+        ctx.wanted_type = lora_wanted_type;
+        const std::vector<lora::FoldPlan> plans = lora::validate_adapter(lora_views(adapter), lora_views(*this), ctx);
+
+        std::vector<LoraStaged> staged = lora_stage(adapter, plans);
+        for (LoraStaged& s : staged) {
+            for (TensorInfo& x : tensors_)
+                if (x.name == s.name) {
+                    // The type changes, the offset stays: native_dense's overlap check collects the
+                    // tensor offsets and would see two zeros as a duplicate. tensor_data() prefers
+                    // the fold map by name, so the stale offset is never dereferenced.
+                    x.type = s.type;
+                    break;
+                }
+            lora_folded_.emplace(s.name, std::move(s.bytes));
+        }
+        return (int) staged.size();
+    }
+
+    // ---- the fold's shared machinery (apply_lora and the registered adapter's open-time door) -----
+    struct LoraStaged {
+        std::string name;
+        uint32_t type;
+        std::vector<uint8_t> bytes;
+    };
+
+    static lora::TensorView lora_view_of(const GgufFile& g, const TensorInfo& t) {
+        lora::TensorView v;   // field-wise: ne is an array member
+        v.data = g.tensor_data(t);
+        v.type = t.type;
+        for (int d = 0; d < 4; ++d) v.ne[d] = d < t.shape.size() ? (int64_t) t.shape[d] : 1;
+        v.nbytes = tensor_payload_bytes(t);
+        return v;
+    }
+
+    /// Name -> view maps for the shared helper.
+    static lora::TensorMap lora_views(const GgufFile& g) {
+        lora::TensorMap m;
+        for (const TensorInfo& t : g.tensors()) m.emplace(t.name, lora_view_of(g, t));
+        return m;
+    }
+
+    /// Stage every fold; commit only once all of them have succeeded (the caller commits).
+    std::vector<LoraStaged> lora_stage(const GgufFile& adapter, const std::vector<lora::FoldPlan>& plans) const {
+        std::vector<LoraStaged> staged;
+        staged.reserve(plans.size());
+        for (const lora::FoldPlan& plan : plans) {
+            const TensorInfo* t = nullptr;
+            for (const TensorInfo& x : tensors_)
+                if (x.name == plan.base) {
+                    t = &x;
+                    break;
+                }
+            const TensorInfo* a = adapter.find(plan.base + ".lora_a");
+            const TensorInfo* b = adapter.find(plan.base + ".lora_b");
+            if (!t || !a || !b)   // validate_adapter admitted the pair; a miss here would be a reader bug
+                throw std::runtime_error("apply_lora: tensor bookkeeping lost '" + plan.base + "'");
+            if (t->shape.size() < 2 || a->shape.size() < 2)
+                throw std::runtime_error("apply_lora: '" + plan.base + "' is not 2D at load");
+            const int64_t n_in = (int64_t) t->shape[0], n_out = (int64_t) t->shape[1], r = (int64_t) a->shape[1];
+            size_t n;
+            if (__builtin_mul_overflow((size_t) n_in, (size_t) n_out, &n) ||
+                n > (std::numeric_limits<size_t>::max)() / sizeof(float) ||
+                n_in > (int64_t) std::numeric_limits<int>::max() ||
+                n_out > (int64_t) std::numeric_limits<int>::max() || r > (int64_t) std::numeric_limits<int>::max())
+                throw std::runtime_error("apply_lora: tensor size overflow: " + plan.base);
+            int be = 0, bb = 0;
+            if (block_geometry(t->type, be, bb) && n % (size_t) be)
+                throw std::runtime_error("apply_lora: '" + plan.base + "' is not a whole number of blocks at load");
+            std::vector<float> f(n);
+            lora_dequantize_source(t->type, tensor_data(*t), n, f.data());
+            lora::check_fold_values(f.data(), n, plan.target_type == lora::kFoldQ8_0, plan.base);
+            std::vector<uint8_t> out(plan.target_type == lora::kFoldF32 ? n * 4 : n / 32 * 34);
+            lora::fold_tensor(f.data(), out.data(), plan.target_type, (const float*) adapter.tensor_data(*a),
+                              (const float*) adapter.tensor_data(*b), (int) n_in, (int) r, (int) n_out, plan.alpha,
+                              plan.base);
+            staged.push_back(LoraStaged{plan.base, plan.target_type, std::move(out)});
+        }
+        return staged;
+    }
+
+    /// The registered adapter's door, run at the end of every open(): fold the adapter into this
+    /// file's directory. A file that carries none of the adapter's tensors is left alone (a split
+    /// model's later shards hold their share, the PLE table and the control vectors hold none);
+    /// the adapter file itself is never folded into. What folds gets the same staging apply_lora
+    /// runs, then the directory is re-laid out so every span fits the folded geometry.
+    void lora_apply_registered() {
+        const GgufFile& adapter = *lora_adapter_slot();
+        if (const MetaValue* gt = get("general.type");
+            gt && gt->type == MetaType::STRING && gt->s == "adapter")
+            return;
+        const MetaValue* at = adapter.get("adapter.type");
+        if (!at || at->type != MetaType::STRING || at->s != "lora")
+            throw std::runtime_error("apply_lora: the adapter file is not a llama.cpp lora adapter");
+        const MetaValue* akv = adapter.get("adapter.lora.alpha");
+        if (!akv) throw std::runtime_error("apply_lora: missing numeric adapter.lora.alpha");
+        // MetaValue::is_num() lets a BOOL through; the split refuses the raw types 7/8/9 the same way.
+        if (akv->type == MetaType::BOOL || akv->type == MetaType::STRING || akv->type == MetaType::ARRAY)
+            throw std::runtime_error("apply_lora: alpha must be a numeric scalar, not a bool or array");
+        // Structural guard: the file's own architecture - or the adapter's when the file carries
+        // none, a split model's later shards declare split.count only - must be one of the fold's
+        // two architectures.  A foreign-architecture file (hy4flash's model files read raw bytes at
+        // directory offsets) is skipped by construction: no fold, no re-layout - not by the fold
+        // whitelist's tensor names happening not to match.
+        const MetaValue* aarch = adapter.get("general.architecture");
+        const std::string adapter_arch = (aarch && aarch->type == MetaType::STRING) ? aarch->s : std::string();
+        const MetaValue* arch = get("general.architecture");
+        const std::string model_arch = (arch && arch->type == MetaType::STRING) ? arch->s : adapter_arch;
+        if (model_arch != "qwen35moe" && model_arch != "qwen4exp") return;
+        // The adapter's pairs, restricted to the tensors this file carries.
+        lora::TensorMap am;
+        for (const TensorInfo& t : adapter.tensors()) {
+            const bool a = t.name.size() > 7 && t.name.compare(t.name.size() - 7, 7, ".lora_a") == 0;
+            const bool b = t.name.size() > 7 && t.name.compare(t.name.size() - 7, 7, ".lora_b") == 0;
+            if (!a && !b) continue;
+            if (find(t.name.substr(0, t.name.size() - 7)) != nullptr) am.emplace(t.name, lora_view_of(adapter, t));
+        }
+        if (am.empty()) return;
+        lora::FoldContext ctx;
+        ctx.normal_engine = true;
+        ctx.for_export = true;   // the gate reads the normal door as an export-shaped fold
+        ctx.iq_experts = false;
+        ctx.model_arch = model_arch;
+        ctx.adapter_arch = adapter_arch;
+        ctx.alpha = akv->num();
+        ctx.wanted_type = lora_wanted_type;
+        const std::vector<lora::FoldPlan> plans = lora::validate_adapter(am, lora_views(*this), ctx);
+        std::vector<LoraStaged> staged = lora_stage(adapter, plans);
+        for (LoraStaged& s : staged) {
+            for (TensorInfo& x : tensors_)
+                if (x.name == s.name) {
+                    x.type = s.type;
+                    break;
+                }
+            lora_folded_.emplace(s.name, s.bytes);
+        }
+        lora_relayout();
+        lora_fold_count() += staged.size();
+    }
+
+    /// The directory re-layout: every tensor's span becomes max(the file's, the folded geometry's),
+    /// so the offsets are rewritten cumulatively in offset order and the file's real offsets go to
+    /// lora_real_offsets_ (tensor_data() reads unfolded tensors through it; the folded ones never
+    /// leave lora_folded_). size_ grows with the directory - file_size() - data_start() is the
+    /// payload the span checks bound - while the file's own bytes did not move.
+    void lora_relayout() {
+        mapped_size_ = size_;   // the mapping's real length, before the directory grows size_
+        std::vector<size_t> order(tensors_.size());
+        for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::sort(order.begin(), order.end(),
+                  [&](size_t a, size_t b) { return tensors_[a].offset < tensors_[b].offset; });
+        uint64_t cursor = tensors_[order.front()].offset;
+        for (size_t i : order) {
+            TensorInfo& t = tensors_[i];
+            lora_real_offsets_.emplace(t.name, t.offset);
+            const uint64_t sz = tensor_payload_bytes(t);   // the folded type's geometry now
+            if (sz == 0) throw std::runtime_error("apply_lora: re-layout lost the geometry of " + t.name);
+            if (sz > (std::numeric_limits<uint64_t>::max)() - cursor)
+                throw std::runtime_error("apply_lora: re-layout size overflow");
+            t.offset = cursor;
+            cursor += sz;
+        }
+        size_ = data_start_ + cursor;
     }
 
 private:
@@ -575,6 +1031,8 @@ private:
         }
         listed_ = n_tensors;
         split_qwen4_merged();
+        // The registered adapter's door: every file opened after set_lora_adapter folds it here.
+        if (lora_adapter_slot()) lora_apply_registered();
     }
 
     // A Qwen4 GGUF as llama.cpp publishes it merges some projections along the output rows (attn_qkv_gate, ssm_beta_alpha,
@@ -659,7 +1117,31 @@ private:
     std::vector<TensorInfo> tensors_;
     std::vector<uint64_t> vocab_end_ids_;
     std::map<std::string, MetaValue> meta_;
+    // Load-time LoRA folds (apply_lora): tensor name -> folded bytes; tensor_data() prefers these by name.
+    std::map<std::string, std::vector<uint8_t>> lora_folded_;
+    // A re-laid-out directory's real (file) offsets by tensor name; empty until a registered adapter
+    // folds. size_ grows with the re-layout, mapped_size_ keeps the mapping's real length.
+    std::map<std::string, uint64_t> lora_real_offsets_;
+    uint64_t mapped_size_ = 0;
 };
+
+// The process-wide LoRA adapter slot (GgufFile::set_lora_adapter): the opened adapter file every
+// GgufFile opened afterwards folds into at open. Defined after the class because it holds one.
+inline std::unique_ptr<GgufFile>& lora_adapter_slot() {
+    static std::unique_ptr<GgufFile> slot;
+    return slot;
+}
+// Tensors the registered adapter has folded across every file opened since its registration.  The
+// engine's start path aborts on zero: an adapter whose names no opened file carries would fold
+// nothing and run the base model silently.
+inline uint64_t& lora_fold_count() {
+    static uint64_t n = 0;
+    return n;
+}
+inline void GgufFile::set_lora_adapter(const std::string& path) {
+    lora_fold_count() = 0;
+    lora_adapter_slot() = std::make_unique<GgufFile>(path);
+}
 
 // Bytes of a tensor's payload from its shape and block geometry; 0 when the type is unknown, a row is not whole
 // blocks, or the count overflows.

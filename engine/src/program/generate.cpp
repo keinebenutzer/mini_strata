@@ -1119,6 +1119,11 @@ struct Options {
     std::string native_preset;
     /// The token embedding from this GGUF instead of --native's (tools/embd_bf16_pack.py: BF16 as shipped)
     std::string embd_gguf;
+    /// --lora: a llama.cpp LoRA adapter (.gguf, general.type=adapter) folded into the model's GGUFs at
+    /// load, before the native upload; off by default, and a defective adapter is a loud error - no
+    /// retry, no fallback.  The fold happens once per opened file (strata::GgufFile's registered
+    /// adapter), so every consumer - native dense, the PLE table, the head - sees the folded tensors.
+    std::string lora;
     /// Plan v0.3 P2: how the n-gram table is read. Direct (default) = unbuffered SSD reads, table never in RAM.
     std::string ple_io = "direct";
     bool ple_io_explicit = false;      ///< --ple-io was given: the engine only warns when direct measures slow
@@ -1627,6 +1632,8 @@ void usage() {
                  "  --embd-gguf PATH     the token embedding from this GGUF instead of --native's (tools/embd_bf16_pack.py:\n"
                  "                       BF16 as the checkpoint ships it; mapped host memory, no VRAM)\n"
                  "  --native-dense-gguf PATH native GDN/QSA/shared projections; repeat for each source model shard\n"
+                 "  --lora PATH           a llama.cpp LoRA adapter (.gguf, general.type=adapter) folded into the model's GGUFs at load,\n"
+                 "                       before the native upload; off by default, a defective adapter is a loud error - no retry, no fallback\n"
                  "  --expert-cache-cpu-order  experimental GPU expert reduction matching CPU order\n"
                  "  --max-new N          tokens to generate (default 16)\n"
                  "  --max-context N      KV/state capacity (default 4096)\n"
@@ -4594,6 +4601,7 @@ int main(int argc, char** argv) {
         else if (a == "--native-head-gguf") o.native_head_gguf = next("--native-head-gguf");
         else if (a == "--embd-gguf") o.embd_gguf = next("--embd-gguf");
         else if (a == "--native-dense-gguf") o.native_dense_gguf.push_back(next("--native-dense-gguf"));
+        else if (a == "--lora") o.lora = next("--lora");
         else if (a == "--no-capture") o.no_capture = true;
         else if (a == "--no-pool") o.no_pool = true;
         else if (a == "--sync-every-layer") o.sync_every_layer = true;
@@ -6368,6 +6376,27 @@ int main(int argc, char** argv) {
         // Plan v0.3 (24 Sep): the CPU experts stay on the VNNI kernel.  The llama.cpp-CPU-exact q8_0 contract
         // cost 27.0 vs 17.2 ms/token of pool time and G-C does not need it; `--cpu-oracle-q8-0` still selects it.
     }
+    // ---- THE LORA DOOR (--lora): the adapter is registered once, and every GGUF the engine opens from
+    // here on folds it at open - the native dense load's spans are re-laid out with it, the PLE table
+    // and the expert layout read their tensors through the file's own offsets.  The probe open runs the
+    // first fold here, so a defective adapter dies at the flag, loud, not deep inside a load.
+    if (!o.lora.empty()) {
+        try {
+            strata::GgufFile::set_lora_adapter(o.lora);
+            const std::string probe = !o.native_shards.empty() ? o.native_shards.front()
+                                    : !o.native_dense_gguf.empty() ? o.native_dense_gguf.front()
+                                    : !o.embd_gguf.empty() ? o.embd_gguf
+                                    : std::string();
+            if (!probe.empty()) {
+                const strata::GgufFile probed(probe);
+                (void) probed;
+            }
+            std::fprintf(stderr, "strata generate: --lora %s: load-time fold registered\n", o.lora.c_str());
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "strata generate: --lora %s: %s\n", o.lora.c_str(), e.what());
+            return 1;
+        }
+    }
     if (o.logits_stride > 1 && (o.max_new != 1 || o.dump_logits.empty())) {
         std::fprintf(stderr, "strata generate: --logits-stride > 1 requires --max-new 1 and --dump-logits\n");
         return 2;
@@ -8116,6 +8145,15 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,
                      "strata generate: PLE OFF by explicit --no-ple diagnostic request.\n"
                      "  The tokens below are NOT this model's; this is only useful for A/B measurement.\n");
+    }
+
+    // The registered adapter must have folded somewhere: every model GGUF the engine opens is open
+    // by now (geometry, head, dense, PLE), and a fold count of zero means the adapter names tensors
+    // no opened file carries - a silent fallback to the base model otherwise.
+    if (!o.lora.empty() && strata::lora_fold_count() == 0) {
+        std::fprintf(stderr, "strata generate: --lora %s: the adapter names tensors no opened model file carries\n",
+                     o.lora.c_str());
+        return 1;
     }
 
     float* d_parts = nullptr;

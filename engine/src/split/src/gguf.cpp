@@ -6,6 +6,8 @@
 #endif
 #include <windows.h>
 #include <malloc.h>
+#include <io.h>
+#include <fcntl.h>
 #else
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -37,10 +39,17 @@ inline bool __builtin_add_overflow(uint64_t a, uint64_t b, uint64_t* r) {
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cmath>
+#include <filesystem>
+#include <limits>
 #include <regex>
 #include <stdexcept>
 
 #include "tensor_convert.hpp"
+// The shared LoRA fold (both engine doors). Relative path on purpose: split_convert_dump compiles this
+// file without engine/include on its include path; every other consumer resolves the same header as
+// "strata/artifact/lora_fold.hpp" via -I engine/include.
+#include "../../../include/strata/artifact/lora_fold.hpp"
 
 namespace fnx {
 
@@ -80,15 +89,20 @@ struct Cur {
     const uint8_t* p;
     const uint8_t* end;
     template <typename T> T get() {
-        if (p + sizeof(T) > end) throw std::runtime_error("gguf: truncated header");
+        if (sizeof(T) > (size_t) (end - p)) throw std::runtime_error("gguf: truncated header");
         T v;
         std::memcpy(&v, p, sizeof(T));
         p += sizeof(T);
         return v;
     }
+    void skip(uint64_t n) {
+        if (n > (uint64_t) (end - p)) throw std::runtime_error("gguf: truncated value");
+        p += n;
+    }
+    void skip_str() { skip(get<uint64_t>()); }
     std::string str() {
         const uint64_t n = get<uint64_t>();
-        if (p + n > end) throw std::runtime_error("gguf: truncated string");
+        if (n > (uint64_t) (end - p)) throw std::runtime_error("gguf: truncated string");
         std::string s((const char*) p, n);
         p += n;
         return s;
@@ -130,20 +144,38 @@ static int convert_threads(int jobs) {
     return std::max(1, std::min(n, jobs));
 }
 
-Gguf::Gguf(const std::string& first) {
-    std::smatch m;
-    static const std::regex split(R"((.*-)(\d{5})(-of-)(\d{5})(\.gguf)$)");
-    if (std::regex_match(first, m, split)) {
-        const int n = std::stoi(m[4]);
-        for (int i = 1; i <= n; ++i) {
-            char num[8];
-            std::snprintf(num, sizeof num, "%05d", i);
-            load_shard(m[1].str() + num + m[3].str() + m[4].str() + m[5].str(), i == 1);
+static bool is_mixed_type(uint32_t type) {
+    return type == T_IQ2_S || type == T_IQ3_XXS || type == T_IQ3_S || type == T_Q2_0;
+}
+
+Gguf::Gguf(const std::string& first, bool for_export) : for_export_(for_export) {
+    try {
+        std::smatch m;
+        static const std::regex split(R"((.*-)(\d{5})(-of-)(\d{5})(\.gguf)$)");
+        if (std::regex_match(first, m, split)) {
+            const int n = std::stoi(m[4]);
+            if (n < 1 || std::stoi(m[2]) < 1 || std::stoi(m[2]) > n)
+                throw std::runtime_error("gguf: invalid shard filename " + first);
+            expected_shards_ = n;
+            for (int i = 1; i <= n; ++i) {
+                char num[12];
+                std::snprintf(num, sizeof num, "%05d", i);
+                load_shard(m[1].str() + num + m[3].str() + m[4].str() + m[5].str(), i == 1);
+            }
+        } else {
+            load_shard(first, true);
         }
-    } else {
-        load_shard(first, true);
+        if (for_export_) {
+            if (expected_tensors_set_ && expected_tensors_ != tensors_.size())
+                throw std::runtime_error("gguf: split.tensors.count does not match loaded tensors");
+            for (const auto& kv : tensors_) iq_experts_ |= is_mixed_type(kv.second.type);
+        } else {
+            convert_small_tensors();
+        }
+    } catch (...) {
+        close_maps();
+        throw;
     }
-    convert_small_tensors();
 }
 
 // A file with routed experts in the IQ types or Strata's 2-bit type (the ISTA IQ3_S set) also keeps its dense matrices, routers,
@@ -153,7 +185,7 @@ Gguf::Gguf(const std::string& first) {
 void Gguf::convert_small_tensors() {
     bool mixed = false;
     for (const auto& kv : tensors_)
-        mixed |= kv.second.type == T_IQ2_S || kv.second.type == T_IQ3_XXS || kv.second.type == T_IQ3_S || kv.second.type == T_Q2_0;
+        mixed |= is_mixed_type(kv.second.type);
     iq_experts_ = mixed;
     if (!mixed) return;
     // #5800: every tensor is converted on its own (its own input, its own output vector), so the conversions run on several threads: one thread took 62 s of
@@ -210,7 +242,9 @@ void Gguf::convert_small_tensors() {
     std::fprintf(stderr, "gguf: %d dense/small tensors converted to Q8_0/F32 at load (the file's routed experts keep their types)\n", converted_);
 }
 
-Gguf::~Gguf() {
+Gguf::~Gguf() { close_maps(); }
+
+void Gguf::close_maps() noexcept {
     for (Map& mp : maps_) {
 #ifdef _WIN32
         if (mp.base) UnmapViewOfFile(mp.base);
@@ -221,6 +255,7 @@ Gguf::~Gguf() {
         if (mp.fd >= 0) close(mp.fd);
 #endif
     }
+    maps_.clear();
 }
 
 void Gguf::load_shard(const std::string& path, bool meta) {
@@ -253,62 +288,106 @@ void Gguf::load_shard(const std::string& path, bool meta) {
     mp.fd = open(path.c_str(), O_RDONLY);
     if (mp.fd < 0) throw std::runtime_error("gguf: cannot open " + path);
     struct stat st;
-    fstat(mp.fd, &st);
+    if (fstat(mp.fd, &st) != 0 || st.st_size <= 0 || (uint64_t) st.st_size > SIZE_MAX) {
+        close(mp.fd);
+        throw std::runtime_error("gguf: cannot stat " + path);
+    }
     mp.size = (size_t) st.st_size;
     mp.base = mmap(nullptr, mp.size, PROT_READ, MAP_SHARED, mp.fd, 0);
-    if (mp.base == MAP_FAILED) throw std::runtime_error("gguf: mmap failed for " + path);
+    if (mp.base == MAP_FAILED) {
+        close(mp.fd);
+        throw std::runtime_error("gguf: mmap failed for " + path);
+    }
 #endif
     maps_.push_back(mp);
     Cur c{(const uint8_t*) mp.base, (const uint8_t*) mp.base + mp.size};
     if (c.get<uint32_t>() != 0x46554747u) throw std::runtime_error("gguf: bad magic in " + path);
-    c.get<uint32_t>();
+    const uint32_t version = c.get<uint32_t>();
+    if (for_export_ && version != 3)
+        throw std::runtime_error("gguf: export supports little-endian GGUF v3 only: " + path);
     const uint64_t n_t = c.get<uint64_t>(), n_kv = c.get<uint64_t>();
     uint64_t align = 32;
+    std::set<std::string> shard_keys;
     for (uint64_t i = 0; i < n_kv; ++i) {
         const std::string key = c.str();
-        if (meta) keys_.insert(key);
+        const bool split_key = key.compare(0, 6, "split.") == 0;
+        if (for_export_ && !shard_keys.insert(key).second)
+            throw std::runtime_error("gguf: duplicate metadata key " + key + " in " + path);
+        const bool keep = meta || (for_export_ && !split_key && !keys_.count(key) && key != "general.alignment");
+        if (keep) keys_.insert(key);
+        const uint8_t* raw_begin = c.p;
         const uint32_t vt = c.get<uint32_t>();
+        if (for_export_ && (key == "general.alignment" || key == "split.no" || key == "split.count" || key == "split.tensors.count") &&
+            !(vt <= 5 || vt == 10 || vt == 11))
+            throw std::runtime_error("gguf: expected integer metadata for " + key);
         if (vt == 8) {
             std::string v = c.str();
-            if (meta) strs_[key] = std::move(v);
+            if (keep) strs_[key] = std::move(v);
         } else if (vt == 9) {
             const uint32_t et = c.get<uint32_t>();
             const uint64_t n = c.get<uint64_t>();
             if (et == 8) {
-#if FNX_27B   // the tokenizer's tokens: the 27B finds its image-pad token there (Flash-Next's GGUF names it)
+                if (n > (uint64_t) (c.end - c.p) / 8)
+                    throw std::runtime_error("gguf: truncated string array " + key);
+#if FNX_27B
                 if (meta && key == "tokenizer.ggml.tokens") {
                     std::vector<std::string> v(n);
                     for (uint64_t k = 0; k < n; ++k) v[k] = c.str();
                     str_arrays_[key] = std::move(v);
                 } else
 #endif
-                for (uint64_t k = 0; k < n; ++k) c.str();
+                for (uint64_t k = 0; k < n; ++k) c.skip_str();
             } else {
                 const int sz = scalar_size(et);
-                if (sz < 0) throw std::runtime_error("gguf: nested array in " + key);
-                if (meta && et != 6 && et != 12) {
+                if (sz < 0) throw std::runtime_error("gguf: nested or unknown array in " + key);
+                if (n > (uint64_t) (c.end - c.p) / (uint64_t) sz)
+                    throw std::runtime_error("gguf: truncated array " + key);
+                if (keep && et != 6 && et != 12) {
                     std::vector<int64_t> v(n);
                     for (uint64_t k = 0; k < n; ++k) v[k] = read_int(c, et);
                     int_arrays_[key] = std::move(v);
                 } else {
-                    c.p += n * (uint64_t) sz;
+                    c.skip(n * (uint64_t) sz);
                 }
             }
         } else if (vt == 6) {
             const float v = c.get<float>();
-            if (meta) floats_[key] = v;
+            if (keep) floats_[key] = v;
         } else if (vt == 12) {
             const double v = c.get<double>();
-            if (meta) floats_[key] = v;
+            if (keep) floats_[key] = v;
         } else {
             const int64_t v = read_int(c, vt);
-            if (meta) ints_[key] = v;
+            if (keep) ints_[key] = v;
             if (key == "general.alignment") {
-                if (v < 1) throw std::runtime_error("gguf: general.alignment " + std::to_string(v) + " in " + path);
+                if (v < 1 || (for_export_ && (v > 1048576 || v % 8)))
+                    throw std::runtime_error("gguf: invalid general.alignment " + std::to_string(v) + " in " + path);
                 align = (uint64_t) v;
             }
+            if (for_export_) {
+                if (key == "split.no" && v != (int64_t) maps_.size() - 1)
+                    throw std::runtime_error("gguf: split.no does not match shard filename: " + path);
+                if (key == "split.count" && v != expected_shards_)
+                    throw std::runtime_error("gguf: split.count does not match shard filename: " + path);
+                if (key == "split.tensors.count") {
+                    if (v < 0 || (expected_tensors_set_ && expected_tensors_ != (uint64_t) v))
+                        throw std::runtime_error("gguf: inconsistent split.tensors.count: " + path);
+                    expected_tensors_ = (uint64_t) v;
+                    expected_tensors_set_ = true;
+                }
+            }
+        }
+        // Preserve the exact type and bytes, including float arrays, uint64 and bool. The output uses
+        // the first shard's alignment. Unique metadata on subsequent shards is retained as well.
+        if (for_export_ && !split_key && (meta || key != "general.alignment")) {
+            const RawKv raw{raw_begin, (size_t) (c.p - raw_begin)};
+            auto ins = raw_kvs_.emplace(key, raw);
+            if (!ins.second && (ins.first->second.size != raw.size ||
+                                std::memcmp(ins.first->second.data, raw.data, raw.size) != 0))
+                throw std::runtime_error("gguf: conflicting metadata across shards: " + key);
         }
     }
+    if (meta && for_export_) export_align_ = align;
     std::vector<Tensor> ts;
     std::vector<uint64_t> offs;
     for (uint64_t i = 0; i < n_t; ++i) {
@@ -331,6 +410,8 @@ void Gguf::load_shard(const std::string& path, bool meta) {
         ts.push_back(t);
     }
     const uint64_t data0 = ((uint64_t) (c.p - (const uint8_t*) mp.base) + align - 1) / align * align;
+    std::vector<std::pair<uint64_t, uint64_t>> ranges;
+    if (for_export_) ranges.reserve(ts.size());
     for (size_t i = 0; i < ts.size(); ++i) {
         Tensor& t = ts[i];
         const TypeInfo ti = type_info(t.type);
@@ -339,15 +420,27 @@ void Gguf::load_shard(const std::string& path, bool meta) {
         for (int d = 0; d < 4; ++d)
             if (__builtin_mul_overflow(n_el, (uint64_t) t.ne[d], &n_el))
                 throw std::runtime_error("gguf: tensor " + t.name + "'s element count overflows in " + path);
+        if (for_export_ && ((uint64_t) t.ne[0] % ti.block || offs[i] % align))
+            throw std::runtime_error("gguf: invalid tensor block size or alignment: " + t.name);
         if (__builtin_mul_overflow(n_el / ti.block, (uint64_t) ti.bytes, &nbytes) ||
             __builtin_add_overflow(data0, offs[i], &end) || __builtin_add_overflow(end, nbytes, &end) ||
             end > mp.size)
             throw std::runtime_error("gguf: tensor " + t.name + " runs past the end of " + path);
+        if (for_export_) ranges.emplace_back(data0 + offs[i], end);
         t.nbytes = (size_t) nbytes;
         t.data = (const uint8_t*) mp.base + data0 + offs[i];
         t.shard = (int) maps_.size() - 1;
         t.offset = data0 + offs[i];
+        if (for_export_ && tensors_.count(t.name))
+            throw std::runtime_error("gguf: duplicate tensor " + t.name + " in " + path);
+        if (!tensors_.count(t.name)) order_.push_back(t.name);
         tensors_[t.name] = t;
+    }
+    if (for_export_) {
+        std::sort(ranges.begin(), ranges.end());
+        for (size_t i = 1; i < ranges.size(); ++i)
+            if (ranges[i].first < ranges[i - 1].second)
+                throw std::runtime_error("gguf: overlapping tensor payloads in " + path);
     }
 }
 
@@ -628,6 +721,258 @@ void Stager::abort(const std::string& why) {
         if (error_.empty()) error_ = why;
     }
     cv_.notify_all();
+}
+
+void Gguf::set_str(const std::string& key, const std::string& value) {
+    if (!for_export_ || key == "general.alignment" || key.compare(0, 6, "split.") == 0)
+        throw std::runtime_error("set_str: invalid export metadata override: " + key);
+    strs_[key] = value;
+    ints_.erase(key);
+    floats_.erase(key);
+    int_arrays_.erase(key);
+    keys_.insert(key);
+    export_strings_[key] = value;
+}
+
+namespace {
+// An exclusive temporary file in the destination directory. Publish only after all writes, flush, sync
+// and close have succeeded. Neither an existing target nor a racing writer can be overwritten.
+class ExportFile {
+public:
+    explicit ExportFile(const std::string& path) : path_(path) {
+        if (std::filesystem::symlink_status(path_).type() != std::filesystem::file_type::not_found)
+            throw std::runtime_error("write_gguf: output already exists: " + path_);
+#ifdef _WIN32
+        for (int i = 0; i < 100; ++i) {
+            tmp_ = path_ + ".tmp." + std::to_string(GetCurrentProcessId()) + "." +
+                   std::to_string(GetTickCount64()) + "." + std::to_string(i);
+            HANDLE h = CreateFileA(tmp_.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h == INVALID_HANDLE_VALUE) {
+                const DWORD err = GetLastError();
+                if (err == ERROR_FILE_EXISTS || err == ERROR_ALREADY_EXISTS) continue;
+                break;
+            }
+            const int fd = _open_osfhandle((intptr_t) h, _O_BINARY | _O_WRONLY);
+            if (fd < 0) CloseHandle(h);
+            else {
+                fp = _fdopen(fd, "wb");
+                if (!fp) _close(fd);
+            }
+            if (!fp) std::remove(tmp_.c_str());
+            break;
+        }
+        if (!fp) throw std::runtime_error("write_gguf: cannot create temporary output: " + tmp_);
+#else
+        dir_ = std::filesystem::path(path_).parent_path().string();
+        if (dir_.empty()) dir_ = ".";
+        tmp_ = path_ + ".tmp.XXXXXX";
+        const int fd = mkstemp(tmp_.data());
+        if (fd < 0) throw std::runtime_error("write_gguf: cannot create temporary output: " + path_);
+        fp = fdopen(fd, "wb");
+        if (!fp) {
+            close(fd);
+            std::remove(tmp_.c_str());
+            throw std::runtime_error("write_gguf: fdopen failed");
+        }
+#endif
+    }
+    ExportFile(const ExportFile&) = delete;
+    ExportFile& operator=(const ExportFile&) = delete;
+    ~ExportFile() {
+        if (fp) std::fclose(fp);
+        if (!tmp_.empty()) std::remove(tmp_.c_str());
+    }
+    void publish() {
+        if (std::fflush(fp) != 0) throw std::runtime_error("write_gguf: flush failed");
+#ifdef _WIN32
+        if (_commit(_fileno(fp)) != 0) throw std::runtime_error("write_gguf: sync failed");
+#else
+        if (fsync(fileno(fp)) != 0) throw std::runtime_error("write_gguf: sync failed");
+#endif
+        FILE* f = fp;
+        fp = nullptr;
+        if (std::fclose(f) != 0) throw std::runtime_error("write_gguf: close failed");
+#ifdef _WIN32
+        if (!MoveFileExA(tmp_.c_str(), path_.c_str(), MOVEFILE_WRITE_THROUGH))
+            throw std::runtime_error("write_gguf: cannot publish output (existing file or filesystem error)");
+#else
+        // link is atomic and refuses an existing path, unlike POSIX rename. Same directory => same filesystem.
+        if (link(tmp_.c_str(), path_.c_str()) != 0)
+            throw std::runtime_error("write_gguf: cannot publish output: " + std::string(std::strerror(errno)));
+        if (std::remove(tmp_.c_str()) != 0)
+            std::fprintf(stderr, "write_gguf: output complete; could not remove temporary link %s\n", tmp_.c_str());
+        else tmp_.clear();
+        // After publication, a directory-sync failure is a durability warning, not a failed export.
+        const int dir_fd = open(dir_.c_str(), O_RDONLY | O_DIRECTORY);
+        if (dir_fd < 0 || fsync(dir_fd) != 0)
+            std::fprintf(stderr, "write_gguf: output complete; could not sync destination directory\n");
+        if (dir_fd >= 0) close(dir_fd);
+        return;
+#endif
+        tmp_.clear();
+    }
+    FILE* fp = nullptr;
+private:
+    std::string path_, tmp_;
+#ifndef _WIN32
+    std::string dir_;
+#endif
+};
+}  // namespace
+
+// Export the original tensors plus the explicitly folded replacements. Do not copy load-time
+// conversions into the file: ordinary inference will perform the same conversions as before.
+int Gguf::write_gguf(const std::string& path) const {
+    if (!for_export_) throw std::runtime_error("write_gguf: open the model in export mode");
+    static const std::regex split_name(R"(.*-\d{5}-of-\d{5}\.gguf$)");
+    if (std::regex_match(path, split_name))
+        throw std::runtime_error("write_gguf: use a single-file output name, not a shard name");
+    bool still_mixed = false;
+    for (const auto& kv : tensors_) still_mixed |= is_mixed_type(kv.second.type);
+    if (iq_experts_ && !still_mixed)
+        throw std::runtime_error("write_gguf: folding removed the mixed-quantization marker needed by the inference loader");
+    ExportFile out(path);
+    uint64_t pos = 0;
+    auto put = [&](const void* p, size_t n) {
+        if (n && std::fwrite(p, 1, n, out.fp) != n) throw std::runtime_error("write_gguf: write failed");
+        if (__builtin_add_overflow(pos, (uint64_t) n, &pos)) throw std::runtime_error("write_gguf: output size overflow");
+    };
+    auto put_str = [&](const std::string& s) { const uint64_t l = s.size(); put(&l, 8); put(s.data(), l); };
+    const uint64_t align = export_align_;
+    auto padding = [&](uint64_t n) { return (align - n % align) % align; };
+    const std::vector<uint8_t> zeros((size_t) align, 0);
+    uint64_t nkv = raw_kvs_.size();
+    for (const auto& kv : export_strings_) nkv += !raw_kvs_.count(kv.first);
+    const uint32_t ver = 3;
+    const uint64_t nt = tensors_.size();
+    put("GGUF", 4); put(&ver, 4); put(&nt, 8); put(&nkv, 8);
+    for (const auto& kv : raw_kvs_) {
+        if (export_strings_.count(kv.first)) continue;
+        put_str(kv.first);
+        put(kv.second.data, kv.second.size);
+    }
+    for (const auto& kv : export_strings_) {
+        put_str(kv.first);
+        const uint32_t t = 8; put(&t, 4); put_str(kv.second);
+    }
+    uint64_t off = 0;
+    // write in original file order; a pack's native_experts.txt references absolute byte offsets
+    std::vector<const Tensor*> seq;
+    seq.reserve(tensors_.size());
+    for (const auto& n : order_) { auto it = tensors_.find(n); if (it != tensors_.end()) seq.push_back(&it->second); }
+    if (seq.size() != tensors_.size()) { seq.clear(); for (const auto& kv : tensors_) seq.push_back(&kv.second); }
+    for (const Tensor* tp : seq) {
+        const Tensor& t = *tp;
+        put_str(t.name);
+        const uint32_t nd = (uint32_t) t.n_dims;
+        if (nd < 1 || nd > 4) throw std::runtime_error("write_gguf: invalid tensor rank: " + t.name);
+        put(&nd, 4);
+        for (uint32_t d = 0; d < nd; ++d) { const uint64_t v = (uint64_t) t.ne[d]; put(&v, 8); }
+        put(&t.type, 4); put(&off, 8);
+        if (__builtin_add_overflow(off, (uint64_t) t.nbytes, &off) ||
+            __builtin_add_overflow(off, padding(off), &off))
+            throw std::runtime_error("write_gguf: tensor offsets overflow");
+    }
+    put(zeros.data(), (size_t) padding(pos));
+    int written = 0;
+    for (const Tensor* tp : seq) {
+        const Tensor& t = *tp;
+        put(t.data, t.nbytes);
+        put(zeros.data(), (size_t) padding(t.nbytes));
+        if (++written % 200 == 0) std::fprintf(stderr, "write_gguf: %d/%llu tensors\n", written, (unsigned long long) nt);
+    }
+    out.publish();
+    return written;
+}
+
+// LoRA at load (declared in gguf.hpp). The adapter is itself a GGUF read by this class: its F32 tensors are
+// "<model tensor>.lora_a" (ne = {n_in, r}) and "<model tensor>.lora_b" (ne = {r, n_out}), the bytes row-major
+// along ne[0], so A reads as r rows of n_in and B as n_out rows of r. llama.cpp scales the delta by alpha / r.
+// This door keeps the file-format paragraph (the adapter file's own metadata) and the file-facing
+// bookkeeping: dequantizing each target as stored, the load-time conversion mirror, the owned byte
+// buffers. What an adapter may name, what a target may be and the fold arithmetic live in strata::lora
+// (artifact/lora_fold.hpp), shared with the normal engine's artifact reader.
+int Gguf::apply_lora(const Gguf& adapter, bool normal_engine) {
+    if (!adapter.has_key("general.type") || adapter.s("general.type") != "adapter" ||
+        !adapter.has_key("adapter.type") || adapter.s("adapter.type") != "lora")
+        throw std::runtime_error("apply_lora: the adapter file is not a llama.cpp lora adapter");
+    if (!adapter.has("adapter.lora.alpha"))
+        throw std::runtime_error("apply_lora: missing numeric adapter.lora.alpha");
+    const auto alpha_kv = adapter.raw_kvs_.find("adapter.lora.alpha");
+    if (alpha_kv != adapter.raw_kvs_.end()) {
+        uint32_t type;
+        std::memcpy(&type, alpha_kv->second.data, sizeof(type));
+        if (!(type <= 6 || (type >= 10 && type <= 12)))
+            throw std::runtime_error("apply_lora: alpha must be a numeric scalar, not a bool or array");
+    }
+    // Name -> view maps for the shared helper; both doors validate and fold through strata::lora.
+    const auto views = [](const Gguf& g) {
+        strata::lora::TensorMap m;
+        for (const auto& kv : g.tensors()) {
+            strata::lora::TensorView v;   // field-wise: an array member needs a brace-enclosed initializer
+            v.data = kv.second.data;
+            v.type = kv.second.type;
+            v.ne[0] = kv.second.ne[0];
+            v.ne[1] = kv.second.ne[1];
+            v.ne[2] = kv.second.ne[2];
+            v.ne[3] = kv.second.ne[3];
+            v.nbytes = kv.second.nbytes;
+            m.emplace(kv.first, v);
+        }
+        return m;
+    };
+    strata::lora::FoldContext ctx;
+    ctx.normal_engine = normal_engine;
+    ctx.for_export = for_export_;
+    ctx.iq_experts = iq_experts_;
+    ctx.model_arch = has_key("general.architecture") ? s("general.architecture") : std::string();
+    ctx.adapter_arch = adapter.has_key("general.architecture") ? adapter.s("general.architecture") : std::string();
+    ctx.alpha = adapter.num("adapter.lora.alpha");
+    ctx.wanted_type = conv::wanted_type;
+    const std::vector<strata::lora::FoldPlan> plans = strata::lora::validate_adapter(views(adapter), views(*this), ctx);
+    // All pairs were validated by the helper; stage the replacements until every fold succeeds.
+    std::vector<Tensor> replacements;
+    replacements.reserve(plans.size());
+    for (const strata::lora::FoldPlan& plan : plans) {
+        Tensor t = tensors_.at(plan.base);
+        const Tensor* a = adapter.find(plan.base + ".lora_a");
+        const Tensor* b = adapter.find(plan.base + ".lora_b");
+        const int64_t n_in = t.ne[0], n_out = t.ne[1], r = a->ne[1];
+        size_t n;
+        if (__builtin_mul_overflow((size_t) n_in, (size_t) n_out, &n) || n > SIZE_MAX / sizeof(float) ||
+            n_in > (int64_t) std::numeric_limits<int>::max() || n_out > (int64_t) std::numeric_limits<int>::max() ||
+            r > (int64_t) std::numeric_limits<int>::max())
+            throw std::runtime_error("apply_lora: tensor size overflow: " + t.name);
+        // Mirror convert_small_tensors for this named target only, including its initial Q8_0 rounding.
+        // Validate the dequantized input before any quantization can hide a non-finite source weight.
+        std::vector<float> f(n);
+        conv::dequantize(t.type, t.data, n, f.data());
+        strata::lora::check_fold_values(f.data(), n, plan.target_type == T_Q8_0, t.name);
+        if (t.type != plan.target_type) {
+            if (plan.target_type == T_Q8_0 && !normal_engine) {
+                std::vector<uint8_t> converted(n / 32 * 34);
+                conv::quantize_q8_0(f.data(), n, converted.data());
+                conv::dequantize(T_Q8_0, converted.data(), n, f.data());
+            }
+            t.type = plan.target_type;
+            ++converted_;
+        }
+        owned_.emplace_back();
+        std::vector<uint8_t>& out = owned_.back();
+        out.resize(plan.target_type == T_F32 ? n * 4 : n / 32 * 34);
+        strata::lora::fold_tensor(f.data(), out.data(), plan.target_type,
+                                  (const float*) a->data, (const float*) b->data,
+                                  (int) n_in, (int) r, (int) n_out, plan.alpha, t.name);
+        t.type = plan.target_type;
+        t.data = out.data();
+        t.nbytes = out.size();
+        t.shard = -1;
+        t.offset = 0;
+        replacements.push_back(std::move(t));
+    }
+    for (size_t i = 0; i < replacements.size(); ++i)
+        tensors_.at(replacements[i].name) = std::move(replacements[i]);
+    return (int) replacements.size();
 }
 
 }  // namespace fnx

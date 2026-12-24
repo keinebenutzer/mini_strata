@@ -8314,7 +8314,7 @@ def write_config(path: Path, cfg: dict):
 # "args_written" (strata_control/user_args.py) is setup's own; "user_args" is not in SETUP_KEYS on purpose: carry_over keeps it,
 # then applies the person's options over the generated ones
 SETUP_KEYS = frozenset({"exe", "args", "cwd", "tokenizer", "model_name", "log", "lib_dirs", "port", "backend", "env",
-                        "gpu", "gpus_asked", "gpus_by", "layer_split", "host", "api_key", "draft_vocab", "vision", "args_written", "ui_budget_work_gib", "shape_title", "state_epoch"})
+                        "gpu", "gpus_asked", "gpus_by", "layer_split", "host", "api_key", "draft_vocab", "vision", "args_written", "ui_budget_work_gib", "shape_title", "state_epoch", "lora"})
 SETUP_ENV = frozenset({"STRATA_HIPBLASLT_TUNING", "STRATA_ROCBLAS_TUNING", "STRATA_RESIDENT_PIN", "STRATA_NO_ARENA_THP", "STRATA_MMQ_KQ", "STRATA_HC_Q8",
                        "STRATA_ROUTE_TAIL_SKIP", "STRATA_Q36_LOW_VRAM", "STRATA_Q36_SPLIT_PREFILL_ATT"}) | frozenset(GFX1103_SWITCHES) | frozenset(GFX1150_SWITCHES) | frozenset(RETIRED_SWITCHES)   # the "env" entries setup writes (the gfx1103 switches are setup's too: a re-run refreshes them, they do not linger; the q36 ladder entries likewise - a re-run at a smaller context drops SPLIT_PREFILL_ATT again)
 # 0.1.44 added these three, written for Unsloth's files only (unsloth_default_env).  In any other model's config they are the
@@ -11006,6 +11006,26 @@ def own_path_context_warning(fam: dict, model: str, vram_gb: float, ctx: int) ->
     return own_path_fit.warning(own_path_fit.inputs(fam.get("name"), model), vram_gb, ctx, own_path_contexts(fam))
 
 
+def qwen36_lora_args(asked_path: str | None) -> list:
+    """--lora PATH (qwen36): exactly ["--lora", <absolute path>], [] without the flag.  A missing file or a
+    non-.gguf name stops setup - the adapter is never silently ignored and never silently guessed."""
+    if not asked_path:
+        return []
+    p = Path(asked_path)
+    if not p.is_file():
+        fail(f"--lora {asked_path}: no such file", "give the adapter's path (a GGUF LoRA file)")
+    if p.suffix != ".gguf":
+        fail(f"--lora {asked_path}: not a .gguf", "the adapter must be a GGUF LoRA file")
+    return ["--lora", str(p.resolve())]
+
+
+def lora_family_guard(family: str | None, asked_path: str | None) -> None:
+    """--lora is wired for --family qwen36 only.  With any other family - or with none, where the interactive menu
+    could still pick one - the flag stops setup loudly instead of riding along unnoticed."""
+    if asked_path and family != "qwen36":
+        fail("--lora is only wired for --family qwen36", "drop --lora, or add --family qwen36")
+
+
 def own_path_size(fam: dict, ram: float) -> str:
     """The recommended size: the largest file whose RAM need this PC has (the smallest when none fits)."""
     fits = [m for m, d in fam["models"].items() if ram >= d["ram_gb"]]
@@ -11387,6 +11407,11 @@ def install_own_path(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     cfg = {"exe": engine_exe(eng), "args": args, "cwd": str(ROOT), "tokenizer": str(pack / "tokenizer"),
            "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"],
            "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port}
+    lora_args = qwen36_lora_args(getattr(a, "lora", None))
+    if lora_args:
+        cfg["args"] += lora_args
+        cfg["lora"] = lora_args[1]      # the proof field: which adapter this run config folds
+        ok(f"LoRA adapter: {lora_args[1]} (folded at load; the model file itself stays untouched)")
     if q36_env:
         cfg["env"] = q36_env
         ok("q36 VRAM ladder in the config's env: " + ", ".join(f"{k}={v}" for k, v in sorted(q36_env.items())) +
@@ -19128,6 +19153,9 @@ def main() -> int:
                     help="which drafter this model will use. dflash2: the MTP draft layer's ~5 GB are not downloaded (the DFlash2 drafter is fetched by `strata drafting fetch`); "
                          "the arguments keep the --mtp folder so a later switch to the MTP works. mtp (the default): the draft layer is fetched as before. Nothing is written about it "
                          "in the run config: the choice is its \"drafting\" key")
+    ap.add_argument("--lora", metavar="PATH",
+                    help="qwen36 only: a GGUF LoRA adapter, folded into the weights at every load (the model file "
+                         "itself stays untouched); the absolute path goes into the run config's args and its \"lora\" key")
     ap.add_argument("--parallel", type=int, metavar="N",
                     help="up to N requests decode together (batch slots, opt-in; default: one at a time, the others "
                          "wait). Each slot takes VRAM from the expert cache; setup says what it recommends")
@@ -19149,6 +19177,7 @@ def main() -> int:
                          "sycl = Intel Arc, EXPERIMENTAL: Linux, built from source (docs/INTEL_ARC.md)")
     ap.add_argument("--skip-build", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
+    lora_family_guard(a.family, a.lora)
     if a.minicpm_engine:
         if a.family not in (None, "minicpm5"):
             ap.error("--minicpm-engine is only for --family minicpm5")

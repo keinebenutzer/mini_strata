@@ -573,7 +573,7 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
     if (io.mode == PleIo::Direct) {
         // The parse above is the validated source of the offset; the mapping itself is not kept, so no page of
         // the table can enter this process's working set or the file cache through it.
-        const uint64_t table_offset = impl_->file->data_start() + t->offset;
+        const uint64_t table_offset = impl_->file->data_start() + impl_->file->real_offset(*t);
         const uint64_t n_rows = impl_->n_rows;
         impl_->path = gguf_path;
         impl_->table_offset = table_offset;
@@ -589,7 +589,7 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
         impl_->n_rows = n_rows;
     }
     if (io.mode == PleIo::Anon) {
-        const uint64_t offset = impl_->file->data_start() + t->offset;
+        const uint64_t offset = impl_->file->data_start() + impl_->file->real_offset(*t);
         delete impl_->file;
         impl_->file = nullptr;
         impl_->data = nullptr;

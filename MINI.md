@@ -44,7 +44,9 @@ ab 4-Bit an. Sonst ändert der Fork nichts; alles andere ist Upstream.
 
 Maschine: RTX A2000 Laptop 4 GB (sm_86), 30 GB RAM, 8 Kerne, CUDA 12.8.
 Produktivstandard: `Qwen3.6-35B-A3B-UD-IQ2_XXS` mit MTP-Block, q4_0-KV mit MTP2,
-Kontext 32768.
+Kontext 32768. LoRA: qwen36, opt-in — `./setup.sh --family qwen36 --lora <adapter.gguf>`
+faltet den Adapter bei jedem Start in der Leseschicht (Modelldatei bleibt unberührt,
+`docs/LORA-MINI.md`).
 
 | Messgröße | Wert |
 |---|---|
