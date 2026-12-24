@@ -205,16 +205,17 @@ class TestRequestChat(unittest.TestCase):
         done = [l for l in lines if l.startswith("DONE ")][0].split()
         self.assertEqual(done[5], "length")
 
-    def test_a_marker_the_model_re_writes_travels_as_a_marker(self):
+    def test_a_marker_the_model_re_writes_never_reaches_serve(self):
         """The model imitates the template and re-writes the opening marker inside its thought
-        (24.12 live: the user read '<|START_THINKING|>The user asks...' as the answer). emit_text
-        tokenizes with parse_special=True, so it reaches serve as the marker token and serve's
-        parser reads the phase change it means - not as nine words of literal text."""
+        (24.12 live: the user read '<|START_THINKING|>The user asks...' as the answer). The
+        wrapper already opens every channel itself: a marker inside a delta is the model's
+        echo, and it must be dropped - as a token it would make serve open a second channel
+        and as text it lands in the answer."""
         chunks = [{"choices": [{"delta": {"reasoning_content": "<|START_THINKING|>The user asks"}}]}]
         eng, lines = self._run(chunks)
         toks = [int(l.split()[1]) for l in lines if l.startswith("T ")]
         think = w.CHAT_MARKERS.index("<|START_THINKING|>")
-        self.assertEqual(toks.count(think), 2)        # ours (phase) + the model's re-written one
+        self.assertEqual(toks.count(think), 1)        # only the wrapper's own phase marker
         self.assertTrue(eng.parse_specials)           # and every text call asked for specials
         self.assertTrue(all(eng.parse_specials))
 

@@ -420,6 +420,16 @@ def request_chat(eng, max_new, keys, ids):
             marker_ids[name] = got[0]
         return marker_ids[name]
 
+    def strip_echo(s):
+        # The model imitates the template and re-writes channel markers inside its text (24.12
+        # live: reasoning_content began '<|START_THINKING|>The user asks...' and the user read
+        # the marker as the answer). The wrapper opens and closes every channel itself, so a
+        # marker inside a delta is the model's echo: drop it - as a token it would make serve
+        # open a second channel, as text it lands in the answer.
+        for m in CHAT_MARKERS:
+            s = s.replace(m, "")
+        return s
+
     def emit_text(s):
         if not s:
             return 0
@@ -453,20 +463,24 @@ def request_chat(eng, max_new, keys, ids):
             d = ch.get("delta") or {}
             rc = d.get("reasoning_content")
             if rc:
-                if phase != "think":
-                    close_phase()
-                    print("T", marker("<|START_THINKING|>"), flush=True)
-                    produced += 1
-                    phase = "think"
-                produced += emit_text(rc)
+                rc = strip_echo(rc)
+                if rc:
+                    if phase != "think":
+                        close_phase()
+                        print("T", marker("<|START_THINKING|>"), flush=True)
+                        produced += 1
+                        phase = "think"
+                    produced += emit_text(rc)
             c = d.get("content")
             if c:
-                if phase != "text":
-                    close_phase()
-                    print("T", marker("<|START_TEXT|>"), flush=True)
-                    produced += 1
-                    phase = "text"
-                produced += emit_text(c)
+                c = strip_echo(c)
+                if c:
+                    if phase != "text":
+                        close_phase()
+                        print("T", marker("<|START_TEXT|>"), flush=True)
+                        produced += 1
+                        phase = "text"
+                    produced += emit_text(c)
             for tc in d.get("tool_calls") or []:
                 slot = calls.setdefault(tc.get("index", 0), {"id": "", "name": "", "arguments": ""})
                 if tc.get("id"):

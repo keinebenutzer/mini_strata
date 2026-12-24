@@ -4630,6 +4630,26 @@ def loop_think_id_args(cfg: dict, exe: str | None, tok) -> list[str]:
     return out
 
 
+def wrapper_is_fresh(exe) -> str | None:
+    """The staged llama-lane protocol wrapper must be byte-identical to this checkout's
+    terminal/tools/strata-minicpm5.  A plain `git pull` tree update leaves the JSON pointing at
+    the OLD staged copy in the component folder: the manifest verifies against itself, so an old
+    wrapper passes - the pushed fix never reaches the engine and every live test measures the
+    old bug while the checkout looks fixed (24.12.2026, live).  Returns the complaint, None when
+    all is well (a component-only install without a checkout to compare against stays allowed).
+    """
+    if Path(str(exe)).name != "strata-minicpm5":
+        return None
+    source = Path(__file__).resolve().parent.parent / "tools" / "strata-minicpm5"
+    try:
+        if not source.exists() or source.read_bytes() == Path(str(exe)).read_bytes():
+            return None
+    except OSError:
+        return None
+    return (f"the staged protocol wrapper ({exe}) is not this checkout's ({source}): "
+            "run ./setup.sh --update (or the family's setup) so the wrapper is re-staged")
+
+
 def apply_ready_timeout(cfg: dict) -> None:
     """The config's "engine_ready_s": how long a start may take before READY (default ENGINE_READY_S, 900).  A model of 300+ GB read
     from a slow disk needs more.  ValueError for anything but a number > 0."""
@@ -12229,6 +12249,9 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             exe = _component_exe(cfg["exe"], cfg)
         else:
             exe = cfg["exe"] if os.path.isabs(cfg["exe"]) else os.path.abspath(os.path.join(cfg.get("cwd") or ".", cfg["exe"]))
+        stale = wrapper_is_fresh(exe)
+        if stale:
+            raise SystemExit(f"[strata] {stale}")
         try:
             silence = engine_silence_s(cfg)             # #481: checked before the (minutes-long) start
             apply_ready_timeout(cfg)
