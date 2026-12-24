@@ -337,7 +337,33 @@ def parse_cohere_prompt(text):
             # on the card 24.12.: "Invalid control character at: line 5 column 149".
             for r in json.loads(body, strict=False):
                 c = r.get("content")
-                # keep the string exactly as serve rendered it: the engine reads a JSON-string
+                if c is None:
+                    # serve renders the tool turn through the pack's template, which nests the
+                    # data under 'results' as {"0": {"content": ...}}; reading only 'content'
+                    # handed the model a literal 'null' and it reported 'the tool returned no
+                    # data' (measured on the card 24.12.). Lift it back out.
+                    res = r.get("results")
+                    if isinstance(res, dict) and res:
+                        vals = list(res.values())
+
+                        def unwrap(v):
+                            if isinstance(v, dict) and "content" in v:
+                                cv = v["content"]
+                                return cv if isinstance(cv, str) else json.dumps(cv)
+                            return None
+
+                        unw = [unwrap(v) for v in vals]
+                        if all(u is not None for u in unw):
+                            c = "\n".join(unw)
+                        elif len(vals) == 1:
+                            c = json.dumps(vals[0])
+                        else:
+                            merged = {}
+                            for v in vals:
+                                if isinstance(v, dict):
+                                    merged.update(v)
+                            c = json.dumps(merged)
+                # keep the string exactly as the client wrote it: the engine reads a JSON-string
                 # result on the chat path itself (measured on the card 24.12.: '7 deg C, wind'
                 # answered straight from the string). An object content is a 400
                 # ("Expected 'content' to be a string or an array") - do not parse it open.
