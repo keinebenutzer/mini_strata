@@ -212,7 +212,27 @@ class Engine:
         finally:
             conn.close()
 
-    def post_stream(self, payload):
+    def post_chat_stream(self, payload):
+        """SSE chunks from /chat/completions (chat mode)."""
+        conn = self._conn()
+        conn.request("POST", "/chat/completions", json.dumps(payload), self._hdr())
+        resp = conn.getresponse()
+        if resp.status != 200:
+            raise RuntimeError(f"/chat/completions failed: HTTP {resp.status}: "
+                               f"{resp.read().decode('utf-8', 'replace')[:300]}")
+        for raw in resp:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data: "):
+                continue
+            data = line[6:]
+            if data == "[DONE]":
+                return
+            try:
+                yield json.loads(data)
+            except ValueError:
+                continue
+
+    def post_completion_stream(self, payload):
         """POST /completion with stream=true; yield each SSE data object until the connection ends."""
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3600.0)
         conn.request("POST", "/completion", body=json.dumps(payload),
@@ -271,6 +291,196 @@ def parse_gen(line: str):
     return max_new, keys, ids
 
 
+# The family's markers, in one list so tests and code share the spellings.
+CHAT_MARKERS = ["<|START_THINKING|>", "<|END_THINKING|>", "<|START_TEXT|>", "<|END_TEXT|>",
+                "<|START_ACTION|>", "<|END_ACTION|>", "<|END_OF_TURN_TOKEN|>"]
+
+
+def _between(body, a, b):
+    if a not in body:
+        return None
+    return body.split(a, 1)[1].split(b, 1)[0].strip()
+
+
+def _plain(body):
+    for junk in ("<|END_OF_TURN_TOKEN|>", "<|START_TEXT|>", "<|END_TEXT|>"):
+        body = body.replace(junk, "")
+    return body.strip()
+
+
+def parse_cohere_prompt(text):
+    """Rebuild (messages, tools) from the rendered template.
+
+    The template's own marker grammar makes this deterministic: every turn starts with
+    <|START_OF_TURN_TOKEN|> + a role token, the platform turn carries the tool fence
+    (# Available Tools + ```json), tool results carry START_TOOL_RESULT, assistant turns
+    carry THINKING/ACTION/TEXT blocks. The trailing generation prompt is dropped -
+    llama re-adds it from add_generation_prompt."""
+    msgs, tools = [], []
+    for turn in text.split("<|START_OF_TURN_TOKEN|>"):
+        turn = turn.strip()
+        if not turn:
+            continue
+        if turn.startswith("<|CHATBOT_TOKEN|>") and "<|END_OF_TURN_TOKEN|>" not in turn:
+            continue                                   # generation prompt
+        if turn.startswith("<|SYSTEM_TOKEN|><|START_TOOL_RESULT|>"):
+            body = turn.split("<|START_TOOL_RESULT|>", 1)[1].split("<|END_TOOL_RESULT|>")[0]
+            for r in json.loads(body):
+                c = r.get("content")
+                msgs.append({"role": "tool", "tool_call_id": str(r.get("tool_call_id", "")),
+                             "content": c if isinstance(c, str) else json.dumps(c)})
+            continue
+        if turn.startswith("<|SYSTEM_TOKEN|>"):
+            body = turn[len("<|SYSTEM_TOKEN|>"):]
+            if "# Available Tools" in body:
+                fence = body.split("```json", 1)[1].split("```", 1)[0]
+                for t in json.loads(fence):
+                    tools.append({"type": "function", "function": {
+                        "name": t["name"], "description": t.get("description", ""),
+                        "parameters": t.get("parameters", {})}})
+                continue                               # llama re-renders it from tools
+            content = _plain(body)
+            if content:
+                msgs.append({"role": "system", "content": content})
+            continue
+        if turn.startswith("<|USER_TOKEN|>"):
+            msgs.append({"role": "user", "content": _plain(turn[len("<|USER_TOKEN|>"):])})
+            continue
+        if turn.startswith("<|CHATBOT_TOKEN|>"):
+            body = turn[len("<|CHATBOT_TOKEN|>"):]
+            m = {"role": "assistant"}
+            think = _between(body, "<|START_THINKING|>", "<|END_THINKING|>")
+            if think is not None:
+                m["reasoning_content"] = think
+            act = _between(body, "<|START_ACTION|>", "<|END_ACTION|>")
+            if act is not None:
+                calls = []
+                for c in json.loads(act):
+                    calls.append({"id": str(c.get("tool_call_id", len(calls))), "type": "function",
+                                  "function": {"name": c.get("tool_name", ""),
+                                               "arguments": json.dumps(c.get("parameters", {}))}})
+                m["tool_calls"] = calls
+            content = _between(body, "<|START_TEXT|>", "<|END_TEXT|>")
+            if content is not None:
+                m["content"] = content
+            msgs.append(m)
+            continue
+        raise RuntimeError(f"chat mode: unknown turn shape: {turn[:80]!r}")
+    return msgs, tools
+
+
+def request_chat(eng, max_new, keys, ids):
+    """serve's token ids -> messages -> llama's chat path -> marker-wrapped ids back.
+
+    llama.cpp's cohere2moe parser does what our dialect imitated: template, forced turn
+    grammar, reasoning split, action JSON, turn end. We translate its answer back into
+    the T-line protocol with the family's markers, so serve's parser/tool loop is blind
+    to the difference."""
+    st, body = eng._call("POST", "/detokenize", {"tokens": ids, "special": True})
+    if st != 200:
+        raise RuntimeError(f"/detokenize failed: HTTP {st}")
+    msgs, tools = parse_cohere_prompt(json.loads(body)["content"])
+    payload = {"messages": msgs, "stream": True, "max_tokens": max_new,
+               "reasoning_format": "split"}
+    if tools:
+        payload["tools"] = tools
+    if eng.stops:
+        payload["stop"] = list(eng.stops)
+    for k, v in keys.items():
+        if k in ("temperature", "top_k", "top_p", "min_p"):
+            payload[k] = v
+
+    marker_ids = {}
+
+    def marker(name):
+        if name not in marker_ids:
+            st, body = eng._call("POST", "/tokenize", {"content": name, "parse_special": True})
+            got = json.loads(body)["tokens"] if st == 200 else []
+            if st != 200 or len(got) != 1:
+                raise RuntimeError(f"chat mode: marker {name!r} is not one token here: {got}")
+            marker_ids[name] = got[0]
+        return marker_ids[name]
+
+    def emit_text(s):
+        if not s:
+            return 0
+        st, body = eng._call("POST", "/tokenize", {"content": s, "parse_special": False})
+        if st != 200:
+            raise RuntimeError(f"/tokenize failed: HTTP {st}")
+        n = 0
+        for t in json.loads(body)["tokens"]:
+            print("T", t)
+            n += 1
+        return n
+
+    produced, phase, calls, finish, usage = 0, None, {}, "length", {}
+
+    def close_phase():
+        nonlocal produced, phase
+        if phase == "think":
+            print("T", marker("<|END_THINKING|>"))
+            produced += 1
+        elif phase == "text":
+            print("T", marker("<|END_TEXT|>"))
+            produced += 1
+        phase = None
+
+    for chunk in eng.post_chat_stream(payload):
+        usage = chunk.get("usage") or usage
+        for ch in chunk.get("choices") or []:
+            d = ch.get("delta") or {}
+            rc = d.get("reasoning_content")
+            if rc:
+                if phase != "think":
+                    close_phase()
+                    print("T", marker("<|START_THINKING|>"))
+                    produced += 1
+                    phase = "think"
+                produced += emit_text(rc)
+            c = d.get("content")
+            if c:
+                if phase != "text":
+                    close_phase()
+                    print("T", marker("<|START_TEXT|>"))
+                    produced += 1
+                    phase = "text"
+                produced += emit_text(c)
+            for tc in d.get("tool_calls") or []:
+                slot = calls.setdefault(tc.get("index", 0), {"id": "", "name": "", "arguments": ""})
+                if tc.get("id"):
+                    slot["id"] = tc["id"]
+                fn = tc.get("function") or {}
+                if fn.get("name"):
+                    slot["name"] = fn["name"]
+                if fn.get("arguments"):
+                    slot["arguments"] += fn["arguments"]
+            if ch.get("finish_reason"):
+                finish = ch["finish_reason"]
+
+    close_phase()
+    if calls:
+        pack = []
+        for i in sorted(calls):
+            c = calls[i]
+            try:
+                args = json.loads(c["arguments"]) if c.get("arguments") else {}
+            except ValueError:
+                args = {}
+            pack.append({"tool_call_id": c.get("id") or str(i), "tool_name": c.get("name", ""),
+                         "parameters": args})
+        print("T", marker("<|START_ACTION|>"))
+        produced += 1
+        produced += emit_text(json.dumps(pack))
+        print("T", marker("<|END_ACTION|>"))
+        produced += 1
+    fin = {"stop": "stop", "length": "length", "tool_calls": "stop"}.get(finish, "eos")
+    if fin == "stop":
+        print("T", marker("<|END_OF_TURN_TOKEN|>"))
+        produced += 1
+    print("DONE", produced, usage.get("prompt_tokens", 0), 0,
+          usage.get("completion_tokens", 0), 0.0, 0.0, 0.0, fin)
+
+
 def request(eng: Engine, max_new: int, keys: dict, ids: list) -> None:
     t0 = time.monotonic()
     status, body = eng._call("POST", "/detokenize", {"tokens": ids, "special": True})
@@ -294,7 +504,7 @@ def request(eng: Engine, max_new: int, keys: dict, ids: list) -> None:
         payload["preserved_tokens"] = list(eng.stops)
     produced, first_ms, finish = 0, None, "length"
     prompt_n, reused = len(ids), 0
-    for chunk in eng.post_stream(payload):
+    for chunk in eng.post_completion_stream(payload):
         for tok in chunk.get("tokens") or []:
             if isinstance(tok, int):
                 produced += 1
@@ -343,6 +553,9 @@ def build_parser():
     ap.add_argument("--stop", action="append", default=[], help="stop string for the raw /completion request: a family whose "
                     "turn end llama.cpp does not know on this path (serve renders the prompt itself, so the chat template "
                     "never teaches the engine the marker; northmini's GGUF even warns 'special_eos_id is not in special_eog_ids')")
+    ap.add_argument("--chat", action="store_true", help="use /chat/completions instead of the raw /completion: "
+                    "llama.cpp's own parser for the family (cohere2moe) renders the template, forces the turn "
+                    "grammar, splits reasoning and parses tool calls; the wrapper translates both directions")
     ap.add_argument("--version", action="store_true", help="name this engine (the shape check serve runs on a component)")
     return ap
 
@@ -398,7 +611,7 @@ def main() -> int:
                 print("ERR expected: GEN <max_new> [key=value ...] <id,id,...>", flush=True)
                 continue
             try:
-                request(eng, *parsed)
+                (request_chat if a.chat else request)(eng, *parsed)
             except (OSError, http.client.HTTPException, RuntimeError, ValueError) as exc:
                 say(f"request failed: {exc}")
                 print(f"ERR llama.cpp request failed: {exc}", flush=True)

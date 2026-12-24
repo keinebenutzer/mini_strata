@@ -144,7 +144,7 @@ class TheStopReachesTheRequest(unittest.TestCase):
             def _call(self, method, path, body):
                 return 200, '{"content": "p"}'
 
-            def post_stream(self, payload):
+            def post_completion_stream(self, payload):
                 captured.update(payload)
                 return iter([])
 
@@ -173,7 +173,7 @@ class TheStopReachesTheRequest(unittest.TestCase):
             def _call(self, method, path, body):
                 return 200, '{"content": "p"}'
 
-            def post_stream(self, payload):
+            def post_completion_stream(self, payload):
                 yield {"tokens": [5], "content": "x"}
                 yield {"stop_type": "word", "timing": True}
 

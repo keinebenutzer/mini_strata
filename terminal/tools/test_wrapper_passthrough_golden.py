@@ -62,7 +62,7 @@ class WrapperPassthrough(unittest.TestCase):
         golden = json.loads((RECIPES / f"{name}.json").read_text(encoding="utf-8"))
         recipe = golden["args"]
         cmd, wargs = wrapper_command(load_wrapper(), recipe)
-        want_stops = []
+        want_stops, want_chat = [], False
         i = 0
         while i < len(recipe):
             flag = recipe[i]
@@ -78,6 +78,12 @@ class WrapperPassthrough(unittest.TestCase):
                 self.assertEqual(cmd.count(value), 1,
                                  f"{name}: the draft file reaches llama.cpp {cmd.count(value)} times: {cmd}")
                 i += 2
+                continue
+            if flag == "--chat":
+                # wrapper-owned: it selects /chat/completions instead of the raw /completion;
+                # nothing reaches the llama.cpp command line for it
+                want_chat = True
+                i += 1
                 continue
             if flag == "--stop":
                 # wrapper-owned: it goes into the /completion REQUEST's "stop" list (and "preserved_tokens"),
@@ -95,6 +101,8 @@ class WrapperPassthrough(unittest.TestCase):
             i += 2 if value is not None else 1
         self.assertEqual(list(wargs.stop), want_stops,
                          f"{name}: wrapper parsed --stop as {list(wargs.stop)}, the recipe named {want_stops}")
+        self.assertEqual(bool(wargs.chat), want_chat,
+                         f"{name}: wrapper parsed --chat as {wargs.chat}, the recipe named {want_chat}")
 
     def test_bienenelfe_reaches_the_engine_unchanged(self):
         self.check_family("bienenelfe")

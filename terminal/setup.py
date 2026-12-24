@@ -14748,7 +14748,15 @@ def northmini_recipe_args(gguf, ctx, cache_mib, kv, model):
             # `<|END_OF_TURN_TOKEN|>` (template line 241; `<|END_STEP|>` is Cohere's DOC spelling, absent from
             # this pack's vocab - naming it bricks serve startup, measured 24.12.).
             "--cache-ram", "4096", "--cache-reuse", NORTHMINI_CACHE_REUSE.get(model, "0"), "--jinja",
-            "--stop", "<|END_OF_TURN_TOKEN|>"]
+            "--stop", "<|END_OF_TURN_TOKEN|>",
+            # 24.12.2026: northmini rides llama.cpp's OWN chat path. The lane pin carries a specialized
+            # parser for this exact template (common/parsers/cohere2moe.cpp: detected by START_TEXT +
+            # START_ACTION) - it renders the template, FORCES the turn structure with a grammar, splits
+            # reasoning into reasoning_content, parses the action JSON and ends the turn itself. Our raw
+            # /completion imitation of that parser lost every time (empty eog list, invented markers,
+            # answers running past their end); the wrapper now translates serve's T-line protocol to
+            # /chat/completions and back, marker-wrapped, so serve's dialect stays untouched.
+            "--chat"]
 
 
 def install_northmini(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):

@@ -1,0 +1,180 @@
+"""The chat-mode wrapper: llama.cpp renders the prompt, we only translate (northmini, 24.12.2026).
+
+The raw /completion path had to imitate everything llama.cpp's chat path does for this family - and lost:
+the pack's GGUF has an EMPTY eog list, our imitated dialect guessed marker spellings (END_STEP was invented
+from docs, `tool_input` instead of the pack's `parameters`), and the model ran past finished answers.
+llama.cpp's pin carries a SPECIALIZED parser for exactly this template (common/parsers/cohere2moe.cpp:
+detected by `<|START_TEXT|>` + `<|START_ACTION|>`): it renders the template, forces the turn structure with
+a grammar, splits reasoning into `reasoning_content`, parses the action JSON and ends the turn itself.
+So for northmini the wrapper now rebuilds the messages from serve's rendered prompt (the template's own
+marker grammar makes that deterministic), POSTs /chat/completions, and re-wraps the answer with the
+family's markers back into serve's T-line protocol - serve's dialect and tool loop stay untouched.
+
+    python -m pytest tools/test_llama_wrapper_chat.py
+"""
+import importlib.util
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_loader(
+    "strata_minicpm5",
+    importlib.machinery.SourceFileLoader("strata_minicpm5", str(HERE / "strata-minicpm5")))
+w = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(w)
+
+
+PLATFORM = (
+    "<|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|><|START_TEXT|>\n"
+    "# Available Tools\n"
+    "```json\n"
+    "[\n"
+    "{\"name\": \"search\", \"description\": \"Search the web\", \"parameters\": {\"type\": \"object\", "
+    "\"properties\": {\"q\": {\"type\": \"string\"}}}, \"responses\": {}},\n"
+    "{\"name\": \"calc\", \"description\": \"Calculate\", \"parameters\": {\"type\": \"object\", "
+    "\"properties\": {\"x\": {\"type\": \"number\"}}}, \"responses\": {}}\n"
+    "]\n"
+    "```\n"
+    "<|END_TEXT|><|END_OF_TURN_TOKEN|>"
+)
+DEV = "<|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|><|START_TEXT|>You are helpful.<|END_TEXT|><|END_OF_TURN_TOKEN|>"
+USER1 = "<|START_OF_TURN_TOKEN|><|USER_TOKEN|><|START_TEXT|>Fix the bug<|END_TEXT|><|END_OF_TURN_TOKEN|>"
+ASSIST1 = ("<|START_OF_TURN_TOKEN|><|CHATBOT_TOKEN|><|START_THINKING|>I will search"
+           "<|END_THINKING|><|START_ACTION|>[{\"tool_call_id\": \"0\", \"tool_name\": \"search\", "
+           "\"parameters\": {\"q\": \"bug\"}}]<|END_ACTION|><|END_OF_TURN_TOKEN|>")
+TOOLRES = ("<|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|><|START_TOOL_RESULT|>[\n"
+           "{\"tool_call_id\": \"0\", \"content\": {\"results\": [\"42\"]}}\n"
+           "]<|END_TOOL_RESULT|><|END_OF_TURN_TOKEN|>")
+USER2 = "<|START_OF_TURN_TOKEN|><|USER_TOKEN|><|START_TEXT|>Now? (turn two)<|END_TEXT|><|END_OF_TURN_TOKEN|>"
+GEN = "<|START_OF_TURN_TOKEN|><|CHATBOT_TOKEN|><|START_THINKING|>"
+
+FULL = "\n".join([PLATFORM, DEV, USER1, ASSIST1, TOOLRES, USER2, GEN])
+
+
+class TestParseCoherePrompt(unittest.TestCase):
+    def test_the_rendered_prompt_becomes_messages_and_tools(self):
+        msgs, tools = w.parse_cohere_prompt(FULL)
+        self.assertEqual([m["role"] for m in msgs],
+                         ["system", "user", "assistant", "tool", "user"])
+        self.assertEqual(msgs[0]["content"], "You are helpful.")
+        self.assertEqual(msgs[1]["content"], "Fix the bug")
+        self.assertEqual(msgs[2]["reasoning_content"], "I will search")
+        self.assertEqual(msgs[2]["tool_calls"],
+                         [{"id": "0", "type": "function",
+                           "function": {"name": "search", "arguments": "{\"q\": \"bug\"}"}}])
+        self.assertEqual(msgs[3]["tool_call_id"], "0")
+        self.assertEqual(msgs[4]["content"], "Now? (turn two)")
+        self.assertEqual([t["function"]["name"] for t in tools], ["search", "calc"])
+        self.assertEqual(tools[0]["type"], "function")
+        self.assertEqual(tools[0]["function"]["parameters"]["properties"]["q"]["type"], "string")
+
+    def test_a_plain_text_turn_survives(self):
+        text = (USER1 + "\n"
+                "<|START_OF_TURN_TOKEN|><|CHATBOT_TOKEN|><|START_THINKING|>hmm<|END_THINKING|>"
+                "<|START_TEXT|>done<|END_TEXT|><|END_OF_TURN_TOKEN|>\n" + USER2 + "\n" + GEN)
+        msgs, tools = w.parse_cohere_prompt(text)
+        self.assertEqual(tools, [])
+        self.assertEqual([m["role"] for m in msgs], ["user", "assistant", "user"])
+        self.assertEqual(msgs[1]["content"], "done")
+        self.assertEqual(msgs[1]["reasoning_content"], "hmm")
+
+
+class FakeEngine:
+    """Stands in for Engine: fixed /tokenize answers, scripted SSE chunks."""
+    chat = True
+    stops = ["<|END_OF_TURN_TOKEN|>"]
+
+    def __init__(self, chunks):
+        self.chunks = chunks
+        self.tokenized = []
+        self.payload = None
+
+    def _call(self, method, path, payload=None, timeout=3600.0):
+        if path == "/detokenize":
+            return 200, json.dumps({"content": FULL})
+        if path == "/tokenize":
+            self.tokenized.append(payload["content"])
+            s = payload["content"]
+            if payload.get("parse_special"):
+                ids = {m: i for i, m in enumerate(w.CHAT_MARKERS)}
+                return 200, json.dumps({"tokens": [ids[s]]})
+            return 200, json.dumps({"tokens": [1000 + len(self.tokenized)]})
+        raise AssertionError(f"unexpected call {method} {path}")
+
+    def post_chat_stream(self, payload):
+        self.payload = payload
+        return iter(self.chunks)
+
+
+class TestRequestChat(unittest.TestCase):
+    def _run(self, chunks):
+        import builtins
+        eng = FakeEngine(chunks)
+        lines = []
+        real_print = builtins.print
+        try:
+            def capture(*a, **k):
+                lines.append(" ".join(str(x) for x in a))
+            builtins.print = capture
+            w.request_chat(eng, 4096, {}, [1, 2, 3])
+        finally:
+            builtins.print = real_print
+        return eng, lines
+
+    def test_the_chat_request_carries_messages_tools_and_reasoning_split(self):
+        eng, _ = self._run([])
+        p = eng.payload
+        self.assertEqual(p["messages"][0]["role"], "system")
+        self.assertEqual([t["function"]["name"] for t in p["tools"]], ["search", "calc"])
+        self.assertEqual(p["reasoning_format"], "split")
+        self.assertEqual(p["max_tokens"], 4096)
+        self.assertTrue(p["stream"])
+
+    def test_reasoning_and_content_come_back_marker_wrapped(self):
+        chunks = [
+            {"choices": [{"delta": {"reasoning_content": "think"}}]},
+            {"choices": [{"delta": {"reasoning_content": "ing"}}]},
+            {"choices": [{"delta": {"content": "answer"}}]},
+            {"choices": [{"delta": {}, "finish_reason": "stop"}],
+             "usage": {"prompt_tokens": 3, "completion_tokens": 3}},
+        ]
+        eng, lines = self._run(chunks)
+        toks = [int(l.split()[1]) for l in lines if l.startswith("T ")]
+        names = [w.CHAT_MARKERS[t] for t in toks if t < len(w.CHAT_MARKERS)]
+        self.assertEqual(names, ["<|START_THINKING|>", "<|END_THINKING|>",
+                                 "<|START_TEXT|>", "<|END_TEXT|>", "<|END_OF_TURN_TOKEN|>"])
+        done = [l for l in lines if l.startswith("DONE ")][0]
+        self.assertEqual(done.split()[-1], "stop")
+
+    def test_tool_calls_come_back_as_an_action_block(self):
+        chunks = [
+            {"choices": [{"delta": {"reasoning_content": "plan"}}]},
+            {"choices": [{"delta": {"tool_calls": [
+                {"index": 0, "id": "7", "function": {"name": "calc", "arguments": "{\"x\": 2}"}}]}}]},
+            {"choices": [{"delta": {}, "finish_reason": "tool_calls"}],
+             "usage": {"prompt_tokens": 3, "completion_tokens": 2}},
+        ]
+        eng, lines = self._run(chunks)
+        joined = "".join(eng.tokenized)
+        self.assertIn("<|START_ACTION|>", joined)
+        self.assertIn("tool_name", joined)          # the pack's spelling, not OpenAI's
+        self.assertIn('"parameters"', joined)
+        done = [l for l in lines if l.startswith("DONE ")][0]
+        self.assertEqual(done.split()[-1], "stop")  # tool_calls finish = a finished turn
+
+    def test_a_length_finish_does_not_re_emit_the_turn_end(self):
+        chunks = [{"choices": [{"delta": {"content": "runaway"}, "finish_reason": "length"}],
+                   "usage": {"prompt_tokens": 3, "completion_tokens": 4096}}]
+        eng, lines = self._run(chunks)
+        toks = [int(l.split()[1]) for l in lines if l.startswith("T ")]
+        names = [w.CHAT_MARKERS[t] for t in toks if t < len(w.CHAT_MARKERS)]
+        self.assertNotIn("<|END_OF_TURN_TOKEN|>", names)
+        done = [l for l in lines if l.startswith("DONE ")][0]
+        self.assertEqual(done.split()[-1], "length")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

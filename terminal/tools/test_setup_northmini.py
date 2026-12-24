@@ -203,11 +203,21 @@ class RecipeMatchesTheOwnersScripts(unittest.TestCase):
         # Our serve renders the prompt itself and speaks raw /completion: llama.cpp never sees the template,
         # and the pack's GGUF warns "special_eos_id is not in special_eog_ids" - so the recipe must name the
         # stop or the engine writes past the answer (4 GB card, 24.12.2026: 1474 answer + 2731 junk = 111 s).
-        # TWO stops: text turns end with END_OF_TURN, ACTION turns end with END_STEP and never write the other.
+        # ONE stop: the pack's template closes text turns AND action turns with END_OF_TURN (line 241).
+        # END_STEP was Cohere's doc spelling, absent from this pack - naming it bricks serve startup.
         for model in ("Q2_K_XL", "IQ4_XS"):
             a = self._args(model)
             stops = [a[i + 1] for i, x in enumerate(a) if x == "--stop"]
             self.assertEqual(stops, ["<|END_OF_TURN_TOKEN|>"], model)
+
+    def test_the_chat_path_is_pinned_for_both_sizes(self):
+        # 24.12.: northmini runs on llama.cpp's OWN chat path (/chat/completions): the pin's
+        # common/parsers/cohere2moe.cpp renders the template, forces the turn grammar, splits
+        # reasoning and parses the action JSON. The raw /completion imitation lost this family
+        # (empty eog list, invented markers); the wrapper translates both directions now.
+        for model in ("Q2_K_XL", "IQ4_XS"):
+            args = setup.northmini_recipe_args("/m.gguf", 65536, 1750, "q4_0", model)
+            self.assertIn("--chat", args, model)
 
     def test_the_output_cap_is_pinned_in_the_golden_recipe(self):
         # a client that names no max_tokens used to get the whole context ("answering: 955 of max 65388",
