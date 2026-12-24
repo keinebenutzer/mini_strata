@@ -387,8 +387,11 @@ def request_chat(eng, max_new, keys, ids):
     if st != 200:
         raise RuntimeError(f"/detokenize failed: HTTP {st}")
     msgs, tools = parse_cohere_prompt(json.loads(body)["content"])
+    # reasoning_format != NONE switches the parser's thinking split on. The pin knows only
+    # none/auto/deepseek/deepseek-legacy (common/chat.cpp common_reasoning_format_from_name);
+    # anything else answers HTTP 500 "Unknown reasoning format" - measured on the card 24.12.
     payload = {"messages": msgs, "stream": True, "max_tokens": max_new,
-               "reasoning_format": "split"}
+               "reasoning_format": "auto"}
     if tools:
         payload["tools"] = tools
     if eng.stops:

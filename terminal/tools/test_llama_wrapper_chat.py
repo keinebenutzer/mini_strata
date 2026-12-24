@@ -129,7 +129,7 @@ class TestRequestChat(unittest.TestCase):
         p = eng.payload
         self.assertEqual(p["messages"][0]["role"], "system")
         self.assertEqual([t["function"]["name"] for t in p["tools"]], ["search", "calc"])
-        self.assertEqual(p["reasoning_format"], "split")
+        self.assertEqual(p["reasoning_format"], "auto")   # the pin has no "split" (chat.cpp)
         self.assertEqual(p["max_tokens"], 4096)
         self.assertTrue(p["stream"])
 
