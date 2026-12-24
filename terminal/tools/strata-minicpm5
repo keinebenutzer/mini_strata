@@ -406,6 +406,8 @@ def request_chat(eng, max_new, keys, ids):
           "| calls:", sum(len(m.get("tool_calls") or []) for m in msgs),
           "| results:", sum(1 for m in msgs if m["role"] == "tool"),
           "| tools:", len(tools), file=sys.stderr, flush=True)
+    if tools:
+        print("chat tools:", json.dumps(tools)[:400], file=sys.stderr, flush=True)
     # reasoning_format != NONE switches the parser's thinking split on. The pin knows only
     # none/auto/deepseek/deepseek-legacy (common/chat.cpp common_reasoning_format_from_name);
     # anything else answers HTTP 500 "Unknown reasoning format" - measured on the card 24.12.
@@ -514,6 +516,8 @@ def request_chat(eng, max_new, keys, ids):
         pack = []
         for i in sorted(calls):
             c = calls[i]
+            print("chat call:", c.get("name"), "raw args:", repr(c.get("arguments"))[:200],
+                  file=sys.stderr, flush=True)
             try:
                 args = json.loads(c["arguments"]) if c.get("arguments") else {}
             except ValueError:
