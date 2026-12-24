@@ -83,6 +83,21 @@ class TestParseCoherePrompt(unittest.TestCase):
         p, _ = w.parse_cohere_prompt(base % '{"tool_call_id": "0", "content": "it is 7 C"}')
         self.assertEqual(p[0]["content"], "it is 7 C")
 
+    def test_a_result_rendered_by_the_packs_template_is_lifted_back_out(self):
+        # serve renders the tool turn through the template, which nests the data under
+        # 'results' as {"0": {"content": ...}}; reading only 'content' handed the model a
+        # literal 'null' and it reported 'the tool returned no data' (measured 24.12.)
+        base = ("<|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|><|START_TOOL_RESULT|>[%s]"
+                "<|END_TOOL_RESULT|><|END_OF_TURN_TOKEN|>")
+        r, _ = w.parse_cohere_prompt(base % (
+            '{"tool_call_id": "0", "results": {"0": {"content": "{\\"temp_c\\": 7}"}}, '
+            '"is_error": null}'))
+        self.assertEqual(r[0]["content"], '{"temp_c": 7}')
+        r2, _ = w.parse_cohere_prompt(base % (
+            '{"tool_call_id": "0", "results": {"0": {"temp_c": 7}, "1": {"wind": "SW"}}, '
+            '"is_error": null}'))
+        self.assertEqual(json.loads(r2[0]["content"]), {"temp_c": 7, "wind": "SW"})
+
     def test_a_plain_text_turn_survives(self):
         text = (USER1 + "\n"
                 "<|START_OF_TURN_TOKEN|><|CHATBOT_TOKEN|><|START_THINKING|>hmm<|END_THINKING|>"
