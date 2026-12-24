@@ -102,6 +102,29 @@ class BudgetCase(unittest.TestCase):
         return content, reasoning, done
 
 
+class TheChatPathLeavesThinkingToTheEngine(BudgetCase):
+    """READY ... chatreason: the wrapper speaks llama's own chat path, and the engine's
+    --reasoning-budget closes the thinking INSIDE one completion (its chat parser names the
+    thinking_end tags).  Serve's wrap-up must not fire there: it ends the completion and
+    re-renders a half answer through the wrapper - the model restarts thinking (24.12 live:
+    30 s stall, thinking past the budget, literal markers in the answer, the next request
+    rambles to max_tokens)."""
+
+    def test_no_wrap_up_is_injected(self):
+        self.start()
+        self.engine.chat_reasoning = True
+        content, reasoning, done = self.run_request(reasoning_budget_tokens=60)
+        self.assertEqual(len(self.engine.passes), 1)      # one completion, no wrap-up continuation
+        self.assertEqual(content, "The answer is 4.")     # the engine closed thinking itself
+        self.assertEqual(done["finish"], "stop")
+
+    def test_the_budget_still_wraps_without_the_flag(self):
+        self.start()                                      # same case as above, flag off
+        content, reasoning, done = self.run_request(reasoning_budget_tokens=60)
+        self.assertEqual(len(self.engine.passes), 2)      # the wrap-up continuation is there
+        self.assertEqual(content, "The answer is 4.")
+
+
 class TheParserSaysWhereItMayClose(unittest.TestCase):
     def test_clean_allows_the_think_channel(self):
         # the regression: while the model thinks, the budget must have a place to inject its wrap-up

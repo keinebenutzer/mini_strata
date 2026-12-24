@@ -423,7 +423,10 @@ def request_chat(eng, max_new, keys, ids):
     def emit_text(s):
         if not s:
             return 0
-        st, body = eng._call("POST", "/tokenize", {"content": s, "parse_special": False})
+        # parse_special: when the model re-writes a marker as text inside its channel (it saw the
+        # marker in the template and imitates it), it must travel as the MARKER token, not as nine
+        # words of literal text - serve's parser then reads the phase change it means.
+        st, body = eng._call("POST", "/tokenize", {"content": s, "parse_special": True})
         if st != 200:
             raise RuntimeError(f"/tokenize failed: HTTP {st}")
         n = 0
@@ -619,7 +622,7 @@ def main() -> int:
     print("INFO variant=minicpm5-llama", flush=True)
     print(f"INFO llama_port={eng.port}", flush=True)
     print(f"INFO model={a.model.name}", flush=True)
-    print(f"READY {a.max_context}", flush=True)
+    print(f"READY {a.max_context}" + (" chatreason" if a.chat else ""), flush=True)
     try:
         for line in sys.stdin:
             line = line.strip()

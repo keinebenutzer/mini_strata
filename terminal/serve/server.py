@@ -1055,6 +1055,10 @@ class StrataEngine:
         self.max_context = int(args[args.index(ctx_flag) + 1]) if ctx_flag in args else 4096
         self.tail_role_token = inkling_dialect.tail_role_token_of(args)   # the engine's --tail-role-token (-1: none): where its prompt checkpoint sits (_slot_prefix)
         self.can_stop = False           # the engine honours a STOP line mid-request (READY <ctx> stop)
+        self.chat_reasoning = False     # the wrapper speaks llama's chat path (READY <ctx> chatreason):
+                                        # the engine's own --reasoning-budget closes the thinking inside one
+                                        # completion, so serve must not inject its wrap-up (a re-rendered
+                                        # half answer makes the model restart thinking)
         self.can_hold = False            # the engine takes GEN hold=N:ID (READY <ctx> ... hold)
         self.can_hold_batch = False      # ... and its --batch slots end at the hold too, BDONE hold (READY ... holdb)
         self.last = {}
@@ -1144,6 +1148,7 @@ class StrataEngine:
                 f = line.split()
                 self.max_context = int(f[1])
                 self.can_stop = "stop" in f[2:]
+                self.chat_reasoning = "chatreason" in f[2:]
                 self.can_hold = "hold" in f[2:]
                 self.can_hold_batch = "holdb" in f[2:]
                 for tok in f[2:]:
@@ -7879,8 +7884,16 @@ class Service:
         # (the request's or the answer room's) applies to every request: the parser reports the hidden block (`reasoning_now`)
         think_budget = thinking or self.inkling
         budget = raw_budget if raw else (self.reasoning_budget(sampling, announce=True) if think_budget else None)
+        if not raw and getattr(self.engine, "chat_reasoning", False):
+            # The wrapper speaks llama's own chat path: the engine's --reasoning-budget closes the
+            # thinking inside ONE completion (its parser names the thinking_end tags).  Serve's
+            # wrap-up would end that completion and re-render a half answer through the wrapper -
+            # the model then restarts thinking (24.12. live: 30 s stall, thinking past the budget,
+            # literal markers in the answer, the next request rambles to max_tokens).
+            budget = None
         room_cap = INKLING_ROOM_MIN_CAP if self.inkling else ANSWER_ROOM_MIN_CAP     # Inkling: whatever max_tokens, the answer keeps its share
-        if not raw and think_budget and not budget and self.answer_room and max_new and max_new >= room_cap:
+        if not raw and think_budget and not budget and self.answer_room and max_new and max_new >= room_cap \
+                and not getattr(self.engine, "chat_reasoning", False):
             # 0.1.45: max_tokens counts the thinking too.  A client that caps the reply at 8192 (the desktop agent's
             # harness sends max_completion_tokens: 8192 on every request) and a task the model thinks long about got
             # the cut-off in the middle of the thinking and NO answer.  So thinking is closed early enough to leave

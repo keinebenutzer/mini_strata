@@ -90,6 +90,7 @@ class FakeEngine:
     def __init__(self, chunks):
         self.chunks = chunks
         self.tokenized = []
+        self.parse_specials = []
         self.payload = None
 
     def _call(self, method, path, payload=None, timeout=3600.0):
@@ -97,10 +98,22 @@ class FakeEngine:
             return 200, json.dumps({"content": FULL})
         if path == "/tokenize":
             self.tokenized.append(payload["content"])
+            self.parse_specials.append(payload.get("parse_special"))
             s = payload["content"]
             if payload.get("parse_special"):
+                # what llama's parse_special=True does: markers out of the text become the
+                # marker tokens, the rest stays text
+                import re
                 ids = {m: i for i, m in enumerate(w.CHAT_MARKERS)}
-                return 200, json.dumps({"tokens": [ids[s]]})
+                out, pos = [], 0
+                for m in re.finditer("|".join(map(re.escape, w.CHAT_MARKERS)), s):
+                    if m.start() > pos:
+                        out.append(1000 + len(out))
+                    out.append(ids[m.group()])
+                    pos = m.end()
+                if pos < len(s) or not out:
+                    out.append(1000 + len(out))
+                return 200, json.dumps({"tokens": out})
             return 200, json.dumps({"tokens": [1000 + len(self.tokenized)]})
         raise AssertionError(f"unexpected call {method} {path}")
 
@@ -192,6 +205,55 @@ class TestRequestChat(unittest.TestCase):
         done = [l for l in lines if l.startswith("DONE ")][0].split()
         self.assertEqual(done[5], "length")
 
+    def test_a_marker_the_model_re_writes_travels_as_a_marker(self):
+        """The model imitates the template and re-writes the opening marker inside its thought
+        (24.12 live: the user read '<|START_THINKING|>The user asks...' as the answer). emit_text
+        tokenizes with parse_special=True, so it reaches serve as the marker token and serve's
+        parser reads the phase change it means - not as nine words of literal text."""
+        chunks = [{"choices": [{"delta": {"reasoning_content": "<|START_THINKING|>The user asks"}}]}]
+        eng, lines = self._run(chunks)
+        toks = [int(l.split()[1]) for l in lines if l.startswith("T ")]
+        think = w.CHAT_MARKERS.index("<|START_THINKING|>")
+        self.assertEqual(toks.count(think), 2)        # ours (phase) + the model's re-written one
+        self.assertTrue(eng.parse_specials)           # and every text call asked for specials
+        self.assertTrue(all(eng.parse_specials))
+
+
+class TestTheReadyLine(unittest.TestCase):
+    """serve gates its thinking wrap-up on the READY token `chatreason`: on the chat path the
+    engine's own --reasoning-budget closes the thinking inside one completion."""
+
+    def _ready(self, chat):
+        import builtins
+        import io
+        real_engine, real_stdin, real_argv = w.Engine, sys.stdin, sys.argv
+        real_print = builtins.print
+        try:
+            class StubEngine:
+                port = 1
+                def __init__(self, a): pass
+                def wait_ready(self): pass
+                def shutdown(self): pass
+            w.Engine = StubEngine
+            sys.stdin = io.StringIO("")
+            sys.argv = ["strata-minicpm5", "--serve", "--model", "m.gguf",
+                        "--max-context", "65536"] + (["--chat"] if chat else [])
+            lines = []
+            builtins.print = lambda *x, **k: lines.append(" ".join(str(i) for i in x))
+            try:
+                w.main()
+            finally:
+                builtins.print = real_print
+        finally:
+            w.Engine, sys.stdin, sys.argv = real_engine, real_stdin, real_argv
+        return [l for l in lines if l.startswith("READY")]
+
+    def test_chat_mode_announces_chatreason(self):
+        self.assertEqual(self._ready(True), ["READY 65536 chatreason"])
+
+    def test_raw_mode_names_no_chatreason(self):
+        self.assertEqual(self._ready(False), ["READY 65536"])
+
 
 class TestThePromptParserSurvivesDetokenizeCorruption(unittest.TestCase):
     """The tokenizer merges the two-character escape backslash+n into ONE newline token;
@@ -233,7 +295,16 @@ class TestRealEngineAgainstAStubServer(unittest.TestCase):
                 elif self.path == "/tokenize":
                     s = body["content"]
                     if body.get("parse_special"):
-                        ids = [w.CHAT_MARKERS.index(s)]
+                        import re
+                        ids_map = {m: i for i, m in enumerate(w.CHAT_MARKERS)}
+                        ids, pos = [], 0
+                        for m in re.finditer("|".join(map(re.escape, w.CHAT_MARKERS)), s):
+                            if m.start() > pos:
+                                ids.append(7000 + len(ids))
+                            ids.append(ids_map[m.group()])
+                            pos = m.end()
+                        if pos < len(s) or not ids:
+                            ids.append(7000 + len(ids))
                     else:
                         ids = [7000 + i for i in range(max(1, len(s) // 4))]
                     out = json.dumps({"tokens": ids}).encode()
