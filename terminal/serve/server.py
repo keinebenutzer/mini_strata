@@ -5547,6 +5547,8 @@ class RawCompletionParser:
 
 
 class Service:
+    nested_template_tools = False   # class default: __init__ sets it from the parser class; a Service built without __init__ (the test stubs' object.__new__) reads it too
+
     def __init__(self, engine: Engine, tokenizer, template: ChatTemplate, model_name: str = "qwen3.8-flash-next",
                  vision: Vision | None = None, sampling_defaults: dict | None = None,
                  fit_max_tokens: bool = True):

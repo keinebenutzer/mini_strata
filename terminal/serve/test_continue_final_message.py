@@ -40,7 +40,8 @@ class Base(unittest.TestCase):
 
     def svc(self):
         s = object.__new__(server.Service)
-        s.hy4, s.template, s.stop_ids, s.family, s.inkling, s.effort_end = False, self.ct, set(), self.FAMILY, False, False
+        # tok: render_prompt asks it for the tokenizer family (`pre`); None answers 'no family'
+        s.hy4, s.tok, s.template, s.stop_ids, s.family, s.inkling, s.effort_end = False, None, self.ct, set(), self.FAMILY, False, False
         return s
 
     def prompt(self, req):
