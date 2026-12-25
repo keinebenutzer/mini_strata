@@ -5847,6 +5847,7 @@ int strata::qwen35::run(int argc, char** argv) {
     bool warm = true;
     int expert_slots = 0, batch = 0, draft_vocab = -1;
     std::string draft_rule = "mtp", draft_model, draft_fallback = "mtp";   // --draft dflash2|mtp|auto + --draft-model / --draft-conf / --draft-fallback
+    std::string lora_path;   // --lora ADAPTER.gguf: the load-time fold door; registered once, before any GGUF is opened below
     double draft_conf = 0.35;   // --draft-conf P (clamped 0..1): the DFlash2 window ends where the draft probabilities' product falls below P
     bool serve_mode = false, graph = true, vision = false, batch_mtp = false;
     int kv_mode = KV_FP32;   // --kv: fp32 (the default), fp16, fp8 (int8) or fp4 (q4_0, rotated)
@@ -5913,6 +5914,11 @@ int strata::qwen35::run(int argc, char** argv) {
                 return 2;
             }
         }
+        // The LoRA door has its own branch BEFORE the serve catch-all below: that catch-all matches every
+        // unknown --flag in serve mode, so a branch after it would be dead code and the adapter would be
+        // said and skipped -- which is exactly how the first delivered LoRA version ran a "LoRA" model
+        // unadapted (health 200, answers, no fold: see the test tools/test_q36_engine_lora_intake.py).
+        else if (a == "--lora") lora_path = next();
         else if (serve_mode && a.rfind("--", 0) == 0) {
             // serve passes the config's args plus a few of its own: one this engine does not have is said and skipped
             // (with its value), not fatal
@@ -5974,7 +5980,28 @@ int strata::qwen35::run(int argc, char** argv) {
                                   "(the MTP drafts need the block)\n");
             return 2;
         }
+        // ---- THE LORA DOOR (--lora), same contract as strata generate (generate.cpp): register the
+        // adapter once BEFORE any model GGUF is opened, so the fold runs inside GgufFile::open for every
+        // file this engine opens afterwards (the dense spans, the PLE table, the expert layout read their
+        // tensors through the file's own re-laid offsets).  The proof line is word-for-word the one the
+        // serve and the delivery harness grep for -- a different wording would make a green run meaningless.
+        if (!lora_path.empty()) {
+            try {
+                strata::GgufFile::set_lora_adapter(lora_path);
+                std::fprintf(stderr, "strata-q36: --lora %s: load-time fold registered\n", lora_path.c_str());
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "strata-q36: --lora %s: %s\n", lora_path.c_str(), e.what());
+                return 1;
+            }
+        }
         if (!load(model, m, err, mtp_d > 0, no_mtp_block)) { std::fprintf(stderr, "strata-q36: %s\n", err.c_str()); return 1; }
+        // Every model GGUF this engine opens is open by now; a fold count of zero means the adapter names
+        // tensors no opened file carries.  Without this check that is a healthy, perfectly unadapted server.
+        if (!lora_path.empty() && strata::lora_fold_count() == 0) {
+            std::fprintf(stderr, "strata-q36: --lora %s: the adapter names tensors no opened model file carries\n",
+                         lora_path.c_str());
+            return 1;
+        }
     } catch (const std::exception& e) {
         std::fprintf(stderr, "strata-q36: %s\n", e.what());
         return 1;
