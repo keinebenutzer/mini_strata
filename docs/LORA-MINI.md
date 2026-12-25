@@ -47,6 +47,33 @@ Run-Config (`args`) und den Pfad ins Nachweisfeld `lora`. Ohne Flag erscheint ke
 Spuren. Mit einer anderen Familie als `qwen36` bricht das Setup laut ab. Beim Start reicht die
 Config die Flag unverändert an die Engine durch (`serve/test_lora_passthrough.py` pinnt das).
 
+## Nachweis: läuft die Faltung wirklich?
+
+**Durchgereicht heißt nicht gefaltet.** Qwen3.6 läuft nicht im generischen Engine-Main
+(`engine/src/program/generate.cpp`), sondern in einem eigenen Einstieg
+(`engine/src/qwen35/q36_engine.cu`), der die Kommandozeile ein zweites Mal liest. Ein Flag, das
+dieser Einstieg nicht kennt, wird **gesagt und übersprungen** — nicht abgelehnt. Der Serve kommt
+dann gesund hoch, antwortet, und das Modell läuft unbearbeitet.
+
+Der Nachweis steht im Engine-Log, nicht in der Kommandozeile:
+
+```
+strata-q36: --lora /abs/pfad/adapter.gguf: load-time fold registered
+strata-q36: --lora: 120 tensor pair(s) folded into the model at load
+```
+
+120 ist die Erwartung bei Qwen3.6-35B-A3B: 30 lineare Attention-Ebenen × 4 Module
+(`attn_gate`, `ssm_out`, `ssm_alpha`, `ssm_beta`). Faltet der Adapter gar nichts, bricht die Engine
+mit Exit 1 ab — ein stiller Rückfall auf das Basismodell ist konstruiert unmöglich.
+Gegenregression: `terminal/tools/test_q36_engine_lora_intake.py` (prüft, dass der q36-Einstieg das
+Flag vor seinem Fangarm parst, die Faltung vor dem ersten Modell-Open registriert und die Zahl
+meldet). Ein Hilfe-Text- oder Kommandozeilen-Test hätte diese Lücke nicht gesehen.
+
+Zur Geschichte: die erste ausgelieferte LoRA-Version hatte die Tür nur im generischen Engine-Main;
+`setup.py --lora`, die Doku und der Passthrough-Test waren damals bereits da. Ein Realtest auf einer
+4-GB-Karte zeigte die ignoring-Zeile, und der Serve lief lorafrei weiter. Diese Version öffnet die
+Tür auch im q36-Einstieg — deshalb ist der Log-Nachweis Teil der Abnahme.
+
 ## Konvertierung (HF PEFT → GGUF-Adapter)
 
 Ein HF-PEFT-Adapter ist safetensors, der Engine-Adapter ein GGUF. Das Werkzeug
