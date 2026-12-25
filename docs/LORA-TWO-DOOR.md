@@ -49,6 +49,38 @@ Loud abort, never a silent skip: non-F32 adapter tensor, `lora_a` without
 (structural guard: `qwen35moe` / `qwen4exp` only), freeze violation. Every
 fold is staged and committed only when all of them succeed — no partial fold.
 
+## Building an adapter from HF PEFT
+
+`terminal/tools/lora_peft_to_gguf.py` (CPU, numpy only) turns a Hugging Face PEFT directory
+(`adapter_model.safetensors` + `adapter_config.json`) into the GGUF adapter both doors read:
+
+```bash
+uv run --with numpy terminal/tools/lora_peft_to_gguf.py <hf_adapter_dir> adapter.gguf --arch qwen35moe
+```
+
+`--arch` names the TARGET model architecture (`qwen35moe` = qwen36).  A PEFT module that is not in
+the tool's `MODULE_MAPS` stops the run and lists itself; `--skip-unmapped` turns that same list into
+a printed, deliberate decision — it never guesses a target on its own.  Frozen tensors and a lone
+`lora_A` without its `lora_B` abort loudly, matching the fold rules above.  Bytes are copied
+unchanged: HF `lora_A [rank, n_in]` becomes `lora_a ne={n_in, rank}`, HF `lora_B [n_out, rank]`
+becomes `lora_b ne={rank, n_out}`.
+
+Two id spaces, do not mix them: KV metadata uses STRATA's `MetaType` (`gguf_reader.hpp`:
+`F32=6`, `STRING=8`; llama.cpp's `gguf.h` numbers `STRING=9`), tensor data types are ggml
+(`lora_fold.hpp`: `kFoldF32 = 0`).  A tensor declared `6` would be read as INT16 and refused.
+
+Proven end to end: the command below rebuilds the pinned test adapter of `docs/LORA-MINI.md`
+byte for byte (sha256 `cb5239ae…`, 240 tensors, 63177152 bytes).
+
+```bash
+terminal/tools/lora_peft_to_gguf.py hf_ruixiao qwen36-testadapter.gguf \
+    --arch qwen35moe --name "Ruixiao Qwen3.6-35b-lora (linear-attn subset, r=32)" --skip-unmapped
+```
+
+Tests for this side: `python -m pytest terminal/tools/test_lora_peft_to_gguf.py` (11 cases against a
+synthetic PEFT adapter: KV section, fused names, dimension order, tensor bytes unchanged through the
+conversion, and every loud stop).
+
 ## Tests — `engine/tests/split/run_lora_cpu.sh` (all CPU)
 
 | Suite | Result |

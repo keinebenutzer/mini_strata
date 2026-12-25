@@ -47,6 +47,54 @@ Run-Config (`args`) und den Pfad ins Nachweisfeld `lora`. Ohne Flag erscheint ke
 Spuren. Mit einer anderen Familie als `qwen36` bricht das Setup laut ab. Beim Start reicht die
 Config die Flag unverändert an die Engine durch (`serve/test_lora_passthrough.py` pinnt das).
 
+## Konvertierung (HF PEFT → GGUF-Adapter)
+
+Ein HF-PEFT-Adapter ist safetensors, der Engine-Adapter ein GGUF. Das Werkzeug
+`terminal/tools/lora_peft_to_gguf.py` übersetzt den einen in den anderen (CPU, kein Modell-Download):
+
+```bash
+uv run --with numpy terminal/tools/lora_peft_to_gguf.py <hf_adapter_ordner> adapter.gguf --arch qwen35moe
+```
+
+`<hf_adapter_ordner>` enthält `adapter_model.safetensors` + `adapter_config.json` (Aus `peft`-Training
+oder `huggingface_hub.snapshot_download`). `--arch` ist das **Zielmodell**, nicht der Adapter:
+`qwen35moe` = qwen36. `--alpha` überschreibt `lora_alpha` aus der Config, `--name` setzt `general.name`.
+
+Beispiel, belegt: exakt dieser Befehl baut den unten gepinnten Testadapter **bytegenau** nach.
+
+```bash
+terminal/tools/lora_peft_to_gguf.py hf_ruixiao qwen36-testadapter.gguf \
+    --arch qwen35moe --name "Ruixiao Qwen3.6-35b-lora (linear-attn subset, r=32)" --skip-unmapped
+# wrote qwen36-testadapter.gguf: 240 tensors (120 pairs, 30 layers, rank 32, alpha 32.0, 63177152 bytes)
+# left out on purpose (70): layer 3: self_attn.q_proj; ...
+# sha256 = cb5239ae984b3be661697ac5ef06cd00be9e5aacaacbe203f1af5889265e606b   (== der gepinnte Testadapter)
+```
+
+Modulmap (einzige, deren Zielgeometrie an echten GGUF-Headern verifiziert ist):
+
+| PEFT-Modul | GGUF-Ziel |
+|---|---|
+| `linear_attn.in_proj_z` | `blk.N.attn_gate` |
+| `linear_attn.out_proj` | `blk.N.ssm_out` |
+| `linear_attn.in_proj_a` | `blk.N.ssm_alpha` |
+| `linear_attn.in_proj_b` | `blk.N.ssm_beta` |
+
+Regeln des Werkzeugs — nichts wird geraten:
+
+- Ein Modul ohne Eintrag in der Map bricht ab und **listet** es. `--skip-unmapped` wandelt dieselbe
+  Liste in eine gedruckte, bewusste Entscheidung um (genau so entsteht der Testadapter: 30
+  Linear-Ebenen drin, `self_attn.*` und `linear_attn.in_proj_qkv` draußen — Begründung unten).
+- Einfrierungen (`token_embd`, `output`, `*_exps`) und ein einsames `lora_A` ohne `lora_B`: lauter
+  Abbruch, denn die Engine lehnt dasselbe beim Falten ab.
+- Bytes wandern unverändert: HF `lora_A [r, n_in]` → GGUF `lora_a ne={n_in, r}`, HF `lora_B [n_out, r]`
+  → `lora_b ne={r, n_out}`. Nur die Dimensionsreihenfolge unterscheidet sich, kein Transponieren.
+- **Zwei Typ-Enums, nicht verwechseln:** die KV-Metadaten benutzen Stratas `MetaType`
+  (`engine/include/strata/artifact/gguf_reader.hpp`: `F32=6`, `STRING=8` — llama.cpps `gguf.h`
+  nummeriert `STRING=9`), die Tensor-Typen sind ggml (`lora_fold.hpp`: `kFoldF32 = 0`). Ein mit `6`
+  deklarierter Tensor wäre INT16 und wird verworfen.
+- Neue Architektur andocken: Eintrag in `MODULE_MAPS` erst **nach** verifizierter Zielgeometrie
+  (Tensor-Namen und Dimensionen aus dem echten GGUF-Header lesen, nicht aus der HF-Doku).
+
 ## Testadapter
 
 `Ruixiao/Qwen3.6-35b-lora` (HF; r=32, α=32, Basis Qwen3.6-35B-A3B), gebaut als
@@ -63,3 +111,8 @@ Zeilen falten. Nachverifizung ist ein nachgelagerter Punkt.
 (54 Checks), Normal (21: Quelltypen × Architekturen), Door (15, inkl. Tür-vergleich bytegleich),
 `lora_fold_test`, `gguf_reader_test` und das Flag-off-Gate (ohne LoRA-Code bytegleicher Dump,
 SHA pin `4c19fb6c…`).
+
+Dazu die Konvertierungsseite (`python -m pytest terminal/tools/test_lora_peft_to_gguf.py`, CPU):
+11 Fälle gegen einen synthetischen PEFT-Adapter — KV-Sektion, fusionierte Namen, Dimensionsordnung,
+Bytegleichheit der Tensoren durch die Konvertierung hindurch und jeder laute Abbruch
+(unverifiziertes Modul, Freeze, einsame Hälfte, Nicht-F32, fehlendes Alpha, unbekannte Architektur).
