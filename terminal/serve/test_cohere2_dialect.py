@@ -69,6 +69,16 @@ class TheMeasuredFailure(unittest.TestCase):
 
 
 class ToolCalls(unittest.TestCase):
+    def test_the_parameters_key_of_the_packs_template_is_read(self):
+        # the template and the wrapper both spell the arguments `parameters`; an earlier
+        # _translate invented `tool_input`, never matched, and every call went out with {}
+        d = D.Cohere2Dialect(tools=[{"name": "weather"}])
+        out = d.feed_events(D.ACTION_OPEN + '[{"tool_call_id": "0", "tool_name": "weather", '
+                            '"parameters": {"city": "Hamburg"}}]' + D.ACTION_CLOSE)
+        text = "".join(t for k, t in out if k == "content")
+        self.assertIn("<function=weather>", text)
+        self.assertIn('"city": "Hamburg"', text)
+
     def test_an_action_block_becomes_the_parsers_xml_call(self):
         d = D.Cohere2Dialect(tools=[{"name": "lookup"}])
         out = []

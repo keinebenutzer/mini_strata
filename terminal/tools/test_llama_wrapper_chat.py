@@ -71,6 +71,33 @@ class TestParseCoherePrompt(unittest.TestCase):
         self.assertEqual(tools[0]["type"], "function")
         self.assertEqual(tools[0]["function"]["parameters"]["properties"]["q"]["type"], "string")
 
+    def test_a_tool_result_stays_a_string_the_engine_accepts(self):
+        # llama's /chat/completions answers 400 'Expected content to be a string or an array'
+        # for an object result; the engine reads a JSON-string result fine (measured 24.12.)
+        base = ("<|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|><|START_TOOL_RESULT|>[%s]"
+                "<|END_TOOL_RESULT|><|END_OF_TURN_TOKEN|>")
+        obj, _ = w.parse_cohere_prompt(base % '{"tool_call_id": "0", "content": {"temp_c": 7}}')
+        self.assertEqual(obj[0]["content"], '{"temp_c": 7}')
+        s, _ = w.parse_cohere_prompt(base % '{"tool_call_id": "0", "content": "{\\"temp_c\\": 7}"}')
+        self.assertEqual(s[0]["content"], '{"temp_c": 7}')
+        p, _ = w.parse_cohere_prompt(base % '{"tool_call_id": "0", "content": "it is 7 C"}')
+        self.assertEqual(p[0]["content"], "it is 7 C")
+
+    def test_a_result_rendered_by_the_packs_template_is_lifted_back_out(self):
+        # serve renders the tool turn through the template, which nests the data under
+        # 'results' as {"0": {"content": ...}}; reading only 'content' handed the model a
+        # literal 'null' and it reported 'the tool returned no data' (measured 24.12.)
+        base = ("<|START_OF_TURN_TOKEN|><|SYSTEM_TOKEN|><|START_TOOL_RESULT|>[%s]"
+                "<|END_TOOL_RESULT|><|END_OF_TURN_TOKEN|>")
+        r, _ = w.parse_cohere_prompt(base % (
+            '{"tool_call_id": "0", "results": {"0": {"content": "{\\"temp_c\\": 7}"}}, '
+            '"is_error": null}'))
+        self.assertEqual(r[0]["content"], '{"temp_c": 7}')
+        r2, _ = w.parse_cohere_prompt(base % (
+            '{"tool_call_id": "0", "results": {"0": {"temp_c": 7}, "1": {"wind": "SW"}}, '
+            '"is_error": null}'))
+        self.assertEqual(json.loads(r2[0]["content"]), {"temp_c": 7, "wind": "SW"})
+
     def test_a_plain_text_turn_survives(self):
         text = (USER1 + "\n"
                 "<|START_OF_TURN_TOKEN|><|CHATBOT_TOKEN|><|START_THINKING|>hmm<|END_THINKING|>"
@@ -204,6 +231,16 @@ class TestRequestChat(unittest.TestCase):
         self.assertNotIn("<|END_OF_TURN_TOKEN|>", names)
         done = [l for l in lines if l.startswith("DONE ")][0].split()
         self.assertEqual(done[5], "length")
+
+    def test_the_reconstruction_is_reported_on_the_log(self):
+        # one line per chat request: which turns the wrapper rebuilt from the rendered
+        # prompt - the only way to see a lost tool result without stopping the card
+        eng, lines = self._run([{"choices": [{"delta": {"content": "ok"}}]}])
+        info = [l for l in lines if l.startswith("chat roles:")]
+        self.assertEqual(len(info), 1)
+        self.assertIn("system,user,assistant,tool,user", info[0])
+        self.assertIn("calls: 1", info[0])
+        self.assertIn("results: 1", info[0])
 
     def test_a_marker_the_model_re_writes_never_reaches_serve(self):
         """The model imitates the template and re-writes the opening marker inside its thought
