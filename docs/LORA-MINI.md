@@ -74,6 +74,23 @@ Zur Geschichte: die erste ausgelieferte LoRA-Version hatte die Tür nur im gener
 4-GB-Karte zeigte die ignoring-Zeile, und der Serve lief lorafrei weiter. Diese Version öffnet die
 Tür auch im q36-Einstieg — deshalb ist der Log-Nachweis Teil der Abnahme.
 
+## Was die Faltung an Speicher kostet (gemessen, nicht geschätzt)
+
+Die Faltung ersetzt quantisierte Gewichte durch dequantisierte. Auf einer 4-GB-Karte mit
+`Qwen3.6-35B-A3B-UD-IQ2_XXS.mq8` und DFlash2-Drafter wurde gemessen:
+
+| Messstelle | lorafrei | mit Adapter |
+|---|---|---|
+| Modell-Anteil im Log („… on the GPU") bei ctx 65536 | 1,65 GiB | **2,29 GiB** |
+| ganzer Serve bei ctx 6144 | 3565 MiB | **3737 MiB** |
+
+Das heißt konkret: **das ausgelieferte qwen36-Rezept (ctx 65536 + Drafter) passt mit aktivem
+Adapter nicht mehr auf 4 GB.** Die Engine sagt das auch selbst und nennt den nächstpassenden
+Kontext — sie bricht laut ab, statt still weniger zu rechnen. Ein Lauf mit ctx 6144 lief
+(3737/4096 MiB), antwortete, und derselbe Prompt bei `temperature 0` kam lorafrei und mit Adapter
+**unterschiedlich** zurück (23 Wörter Abweichung) — die Gewichte wirken also nachweislich.
+Auf größeren Karten wurde die Kontextgrenze nicht erprobt.
+
 ## Konvertierung (HF PEFT → GGUF-Adapter)
 
 Ein HF-PEFT-Adapter ist safetensors, der Engine-Adapter ein GGUF. Das Werkzeug
