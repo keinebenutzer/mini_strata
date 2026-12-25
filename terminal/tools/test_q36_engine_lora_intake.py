@@ -108,6 +108,17 @@ class TheQ36EngineTakesTheLoraDoor(unittest.TestCase):
             "delivery gates grep for; a different wording makes a green delivery run meaningless",
         )
 
+    def test_the_fold_reports_its_count(self):
+        """Not enough that the flag was taken -- the log has to carry how many pairs were folded.
+
+        The real test asks for 120 pairs (30 linear-attention layers x 4 modules); a run that only
+        says "registered" cannot tell a full fold from a fold of one stray tensor.
+        """
+        self.assertRegex(
+            self.body, r"lora_fold_count\(\)[\s\S]{0,120}folded",
+            "the q36 entry registers the door but never reports the fold count it ended up with",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

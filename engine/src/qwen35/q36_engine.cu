@@ -6002,6 +6002,11 @@ int strata::qwen35::run(int argc, char** argv) {
                          lora_path.c_str());
             return 1;
         }
+        // The count itself belongs in the log: "the flag was taken" is not the proof, "these many tensor
+        // pairs were folded" is (Qwen3.6-35B-A3B's linear-attention subset is 30 layers x 4 modules = 120).
+        if (!lora_path.empty())
+            std::fprintf(stderr, "strata-q36: --lora: %llu tensor pair(s) folded into the model at load\n",
+                         (unsigned long long) strata::lora_fold_count());
     } catch (const std::exception& e) {
         std::fprintf(stderr, "strata-q36: %s\n", e.what());
         return 1;
