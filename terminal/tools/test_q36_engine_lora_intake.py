@@ -115,7 +115,7 @@ class TheQ36EngineTakesTheLoraDoor(unittest.TestCase):
         says "registered" cannot tell a full fold from a fold of one stray tensor.
         """
         self.assertRegex(
-            self.body, r"lora_fold_count\(\)[\s\S]{0,120}folded",
+            self.body, r"tensor pair\(s\) folded[\s\S]{0,160}lora_fold_count\(\)",
             "the q36 entry registers the door but never reports the fold count it ended up with",
         )
 
