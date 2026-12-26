@@ -161,7 +161,7 @@ Dazu die Konvertierungsseite (`python -m pytest terminal/tools/test_lora_peft_to
 Bytegleichheit der Tensoren durch die Konvertierung hindurch und jeder laute Abbruch
 (unverifiziertes Modul, Freeze, einsame Hälfte, Nicht-F32, fehlendes Alpha, unbekannte Architektur).
 
-## Qwen4-35B-A3B (26.12., klapp 4 GB gemessen)
+## Qwen4-35B-A3B (26.12., auf einer 4-GB-Karte gemessen)
 
 `./setup.sh --family qwen4-35b-a3b --model Qwen4-MINI --lora ADAPTER.gguf` — dieselbe
 Argumentvertragsseite wie qwen36 (Guard, lauter Abbruch bei fehlender Datei oder Nicht-`.gguf`,
@@ -181,7 +181,7 @@ Eigenheiten dieser Familie:
   Die Karte ist gegen den echten GGUF-Kopf gepinnt
   (`terminal/tools/data/qwen4exp_geometry.json`, 1022 Tensoren; der Test verlangt: jedes
   gemappte Ziel existiert und hat einen Fold-Dequantizer).
-- **Messung (klapp, Qwen4-MINI IQ2_XXS, Adapter: AtomicChat Pi-LoRA step-070, umgerechnet,
+- **Messung (4-GB-Karte, Qwen4-MINI IQ2_XXS, Adapter: AtomicChat Pi-LoRA step-070, umgerechnet,
   sha256 `d991360a…`):** Engine-Log `--lora: 10 tensor pair(s) folded into the model at load`,
   health 200, Smoke richtig (`391`), Decode 77,9 t/s mit DFlash2 (13/15 Drafts angenommen),
   GPU 4009/4096 MiB — das ausgelieferte 4-GB-Rezept läuft unverändert mit Adapter.
