@@ -11463,6 +11463,32 @@ def refresh_qwen4_gguf_profile(cfg: dict, env: dict) -> None:
         print(f"[strata] calibrated Qwen4 expert profile: {profile}", flush=True)
 
 
+def moe_cache_child_env(cfg: dict, env: dict) -> dict:
+    """cfg["moe_ssd_cache"] (written by setup --moe-ssd-cache): the plugin environment for the engine child.
+
+    The load mode was probed at setup time; here only existence is enforced — a vanished .so is a
+    loud error, never a silent drop (the operator asked for the expert cache). The plugin path is
+    named via STRATA_MOE_CACHE_PLUGIN, NOT LD_PRELOAD: serve's child is the Python wrapper, and the
+    plugin's constructor resolves ggml symbols at load — a Python process would die on it. The
+    wrapper puts LD_PRELOAD on its llama-server child (tools/strata-minicpm5::llama_child_env).
+    MOE_CACHE_GPU_SUM=0 is pinned unconditionally: the upstream CUDA first-token divergence
+    (known-issues.md — the split block's expert sum ran on the CPU and did not match stock) is not
+    operator-overridable until a moe-cache release carries the fix."""
+    block = cfg.get("moe_ssd_cache")
+    if not block:
+        return env
+    plugin = Path(str(block.get("plugin", "")))
+    if not plugin.is_file():
+        raise FileNotFoundError(f"moe_ssd_cache: the plugin {plugin} is gone — rerun setup --moe-ssd-cache")
+    if str(block.get("mode", "")) not in ("preload", "backend_path"):
+        raise OSError(f"moe_ssd_cache: unknown load mode {block.get('mode')!r} in the config — rerun setup")
+    out = dict(env)
+    out["STRATA_MOE_CACHE_PLUGIN"] = str(plugin)
+    out["MOE_CACHE_PRELOAD"] = "1"
+    out["MOE_CACHE_GPU_SUM"] = "0"
+    return out
+
+
 def start_engine_or_fallback(cfg: dict, exe: str, effort_end: list[str] | None, env: dict, lazy: bool, tok, *, offline: bool = False,
                              batch_telemetry=None):
     """Start the run config's engine. A config written for the all-cards split engine (strata_control/split_engine.py) carries the
@@ -11470,6 +11496,7 @@ def start_engine_or_fallback(cfg: dict, exe: str, effort_end: list[str] | None, 
     normal one instead, so a start never fails because of the option. Any other config starts exactly as before."""
     fb = cfg.get("split_fallback")
     extra = [*(effort_end or []), *loop_think_id_args(cfg, exe, tok)]
+    env = moe_cache_child_env(cfg, env)
     try:
         return StrataEngine(exe, engine_args(cfg, exe) + extra, cwd=cfg.get("cwd"), log=cfg.get("log"), env=env, lazy=lazy,
                             retry_args=mtp_retry_args(cfg, exe, extra or None), retry_vram_args=nodraft_retry_args(cfg, exe, extra or None),

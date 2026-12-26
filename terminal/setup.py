@@ -13130,6 +13130,9 @@ def install_minicpm5(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         cfg["api_key"] = a.api_key
     if a.browser is not None:
         cfg["open_browser"] = a.browser
+    block = moe_ssd_cache_cfg(a, exe, family)
+    if block:
+        cfg["moe_ssd_cache"] = block
     cfg_path = home() / f"strata-{tag.lower()}.json"
     explicit = (["--vram-headroom-mib", str(a.vram_reserve_mib)] if native and getattr(a, "vram_reserve_mib", None) is not None else [])
     def clean_native(written):
@@ -14531,6 +14534,9 @@ def install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         cfg["host"] = a.host
     if a.api_key:
         cfg["api_key"] = a.api_key
+    block = moe_ssd_cache_cfg(a, exe, family)
+    if block:
+        cfg["moe_ssd_cache"] = block
     cfg_path = home() / f"strata-{tag.lower()}.json"
     write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, after_carry=None)
     script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
@@ -14669,6 +14675,9 @@ def install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adop
         cfg["host"] = a.host
     if a.api_key:
         cfg["api_key"] = a.api_key
+    block = moe_ssd_cache_cfg(a, exe, family)
+    if block:
+        cfg["moe_ssd_cache"] = block
     cfg_path = home() / f"strata-{tag.lower()}.json"
     write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, after_carry=None)
     script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
@@ -14791,6 +14800,9 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         cfg["host"] = a.host
     if a.api_key:
         cfg["api_key"] = a.api_key
+    block = moe_ssd_cache_cfg(a, exe, family)
+    if block:
+        cfg["moe_ssd_cache"] = block
     cfg_path = home() / f"strata-{tag.lower()}.json"
     write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, after_carry=None)
     script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
@@ -14798,6 +14810,46 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     say()
     say("All set. Cascade-3 streams its 128 experts per layer from system RAM: keep ~"
         f"{fam['models'][model]['ram_gb']} GB free while it runs.")
+
+
+#: The families riding the llama.cpp lane (their engine is a llama-server): the vendored moe-cache
+#: plugin (SSD expert residency, tools/moe_cache_plugin/) can only enter these. Every other family
+#: runs on the Strata engine and gets a loud refusal — no silent ignore of the switch.
+LLAMA_LANE_FAMILIES = (set(MINICPM5_FAMILIES) | set(NANBEIGE_FAMILIES) | set(BIENENELFE_FAMILIES)
+                       | set(CASCADE3_FAMILIES) | set(NORTHMINI_FAMILIES))
+
+
+class MoeCacheRefused(ValueError):
+    """--moe-ssd-cache on a family without a llama-server, or the plugin cannot enter the pack."""
+
+
+def moe_ssd_cache_guard(family: str) -> None:
+    """Refuse --moe-ssd-cache for Strata-engine families (they have no llama-server to carry the plugin)."""
+    if family not in LLAMA_LANE_FAMILIES:
+        raise MoeCacheRefused(f"--moe-ssd-cache is a llama.cpp-lane plugin; {family} runs on the Strata engine. "
+                              "Drop the switch — the Strata engine has its own expert residency.")
+
+
+def moe_ssd_cache_cfg(a, exe: str, family: str) -> dict | None:
+    """The `moe_ssd_cache` JSON block for --moe-ssd-cache (None when the switch is off).
+
+    Builds the plugin against the pinned llama.cpp headers and probes how it enters THIS pack's
+    llama-server (the wrapper's sibling in the component folder). Refuses loudly when it cannot —
+    serve re-checks existence at every start (a vanished .so never degrades silently)."""
+    if not getattr(a, "moe_ssd_cache", False):
+        return None
+    moe_ssd_cache_guard(family)
+    from strata_control import llama_engine
+    try:
+        so = llama_engine.ensure_moe_cache_plugin(llama_engine.MOE_CACHE_BUILDER_SRC, say=say)
+    except llama_engine.MoeCacheBuildError as e:
+        fail(f"--moe-ssd-cache: {e}")
+    server = Path(exe).with_name("llama-server.exe" if WIN else "llama-server")
+    mode = llama_engine.plugin_load_mode(server)
+    if mode == "unsupported":
+        fail(f"--moe-ssd-cache: {server} cannot load the plugin (ggml_backend_register resolves nowhere "
+             "in the process) — nothing was written")
+    return {"plugin": str(so), "mode": mode}
 
 
 def northmini_recipe_args(gguf, ctx, cache_mib, kv, model):
@@ -14955,6 +15007,9 @@ def install_northmini(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopt
         cfg["host"] = a.host
     if a.api_key:
         cfg["api_key"] = a.api_key
+    block = moe_ssd_cache_cfg(a, exe, family)
+    if block:
+        cfg["moe_ssd_cache"] = block
     cfg_path = home() / f"strata-{tag.lower()}.json"
     write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, after_carry=None)
     script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
@@ -19300,6 +19355,9 @@ def main() -> int:
     ap.add_argument("--yes", action="store_true", help="accept the recommended answers")
     ap.add_argument("--setup", action="store_true", help="install another model or change settings")
     ap.add_argument("--no-start", action="store_true", help="install only, do not start the model")
+    ap.add_argument("--moe-ssd-cache", action="store_true",
+                    help="llama.cpp lane only: keep the hot MoE experts in RAM and stream the rest from disk "
+                         "(vendored moe-cache plugin); it pays off when the model file is bigger than this PC's RAM")
     ap.add_argument("--output", choices=("human", "jsonl"), default="human",
                     help="jsonl: one JSON object per line on stdout (step, ok, warning, progress, error, done) for a program that installs "
                          "a model; the usual text goes to stderr. Use it with --yes --no-start")

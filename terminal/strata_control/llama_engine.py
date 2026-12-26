@@ -81,6 +81,9 @@ def effective_pin() -> tuple:
 #: from disk.  Plugin source only — the author's patch series, launcher and planner are NOT
 #: integrated; provenance lives in tools/moe_cache_plugin/UPSTREAM.sha256 (tag + per-file hashes).
 MOE_CACHE_SRC_DIR = Path(__file__).resolve().parents[1] / "tools" / "moe_cache_plugin"
+#: Where the llama.cpp pin checkout lives (the commit builder's cache, same path as tools/llama_commit_build.py):
+#: the plugin compiles against THIS tree's ggml headers.
+MOE_CACHE_BUILDER_SRC = Path(os.path.expanduser("~/.cache/strata/llama_commit_build")) / "src"
 
 
 def moe_cache_pin_ok() -> bool:

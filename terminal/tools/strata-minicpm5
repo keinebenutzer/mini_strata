@@ -42,6 +42,20 @@ def say(msg: str) -> None:
     print(f"[strata-minicpm5] {msg}", file=sys.stderr, flush=True)
 
 
+def llama_child_env(base: dict | None = None) -> dict:
+    """The environment for the llama-server child: the pack folder on LD_LIBRARY_PATH, and the
+    moe-cache plugin (serve's --moe-ssd-cache names it via STRATA_MOE_CACHE_PLUGIN) entered via
+    LD_PRELOAD. LD_PRELOAD lands HERE and only here: the plugin's constructor resolves ggml symbols
+    at load, so the wrapper's own Python process must never carry it."""
+    env = dict(base if base is not None else os.environ)
+    env["LD_LIBRARY_PATH"] = str(HERE) + os.pathsep + env.get("LD_LIBRARY_PATH", "")
+    plugin = env.get("STRATA_MOE_CACHE_PLUGIN")
+    if plugin:
+        env["LD_PRELOAD"] = plugin
+        env["MOE_CACHE_PRELOAD"] = "1"
+    return env
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -178,8 +192,7 @@ class Engine:
                     "--spec-type", args.spec_type,
                     "--spec-draft-n-max", str(args.spec_draft_n_max), "--spec-draft-p-min", "0"]
         cmd += list(args.llama_arg or []) + list(getattr(args, "extra_llama", []))
-        env = dict(os.environ)
-        env["LD_LIBRARY_PATH"] = str(HERE) + os.pathsep + env.get("LD_LIBRARY_PATH", "")
+        env = llama_child_env()
         say("starting: " + " ".join(cmd))
         # Tie llama-server's life to this wrapper with PR_SET_PDEATHSIG, not just a signal handler.
         # serve's lifeline kills this wrapper with SIGKILL (PR_SET_PDEATHSIG on the wrapper), and SIGKILL
