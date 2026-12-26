@@ -160,3 +160,33 @@ Dazu die Konvertierungsseite (`python -m pytest terminal/tools/test_lora_peft_to
 11 Fälle gegen einen synthetischen PEFT-Adapter — KV-Sektion, fusionierte Namen, Dimensionsordnung,
 Bytegleichheit der Tensoren durch die Konvertierung hindurch und jeder laute Abbruch
 (unverifiziertes Modul, Freeze, einsame Hälfte, Nicht-F32, fehlendes Alpha, unbekannte Architektur).
+
+## Qwen4-35B-A3B (26.12., klapp 4 GB gemessen)
+
+`./setup.sh --family qwen4-35b-a3b --model Qwen4-MINI --lora ADAPTER.gguf` — dieselbe
+Argumentvertragsseite wie qwen36 (Guard, lauter Abbruch bei fehlender Datei oder Nicht-`.gguf`,
+absoluter Pfad in `args` und im `lora`-Feld der Laufzeit-Config).
+
+Eigenheiten dieser Familie:
+
+- **Der Fertigmotor fehlt.** Das Feed-Paket `strata-q4-lite` (Engine 0.1.96) stammt aus Upstream
+  und kennt `--lora` nicht — unsere Tür liegt in der Fork-Serie. Bei `--lora` baut das Setup den
+  Engine selbst (`-DSTRATA_GEOMETRY=q4_lite`, Ziel `strata`, gleiche Geometrie wie das Feed-Paket).
+  Die Laufzeit-Config zeigt dann auf die lokale Datei, nicht auf die Komponente
+  (die Installer leeren `SHAPE_ENGINE` vor ihrem Engine-Schritt; das Meta trägt `local_exe` zurück).
+- **Modulkarte `qwen4exp`** (`terminal/tools/lora_peft_to_gguf.py`): 8 Ziele —
+  `attn_q/attn_k/attn_v/attn_o`, `ssm_out`, `ffn_gate_shexp`, `ffn_up_shexp` und der
+  Attention-Ausgang des Loop-Pfads. Bewusst **nicht** gemappt: fusionierte GDN-Eingänge,
+  `hc_*`, `indexer.*`, `ple_*`, `ssm_conv1d` und die gerouteten `*_exps` (eingefroren).
+  Die Karte ist gegen den echten GGUF-Kopf gepinnt
+  (`terminal/tools/data/qwen4exp_geometry.json`, 1022 Tensoren; der Test verlangt: jedes
+  gemappte Ziel existiert und hat einen Fold-Dequantizer).
+- **Messung (klapp, Qwen4-MINI IQ2_XXS, Adapter: AtomicChat Pi-LoRA step-070, umgerechnet,
+  sha256 `d991360a…`):** Engine-Log `--lora: 10 tensor pair(s) folded into the model at load`,
+  health 200, Smoke richtig (`391`), Decode 77,9 t/s mit DFlash2 (13/15 Drafts angenommen),
+  GPU 4009/4096 MiB — das ausgelieferte 4-GB-Rezept läuft unverändert mit Adapter.
+  Verhaltensnachweis bei `temperature 0`: gleiche Frage, andere Antwort (Basis erklärt die
+  Violett-Empfindlichkeit, der Adapter rechnet mit 1/λ⁴ und Sonnenuntergang).
+- **Engine-Hut:** `generate.cpp` bricht mit Exit 1 ab, wenn der Adapter kein einziges Tensorpaar
+  faltet — stilles Mitfahren ist nicht möglich; der Zählstein (`tensor pair(s) folded`) steht
+  jetzt in beiden Einstiegen (q36 und q4_lite) mit wortgleicher Meldung.
