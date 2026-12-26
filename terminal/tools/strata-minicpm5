@@ -42,17 +42,31 @@ def say(msg: str) -> None:
     print(f"[strata-minicpm5] {msg}", file=sys.stderr, flush=True)
 
 
-def llama_child_env(base: dict | None = None) -> dict:
+def llama_child_env(base: dict | None = None, *, model=None) -> dict:
     """The environment for the llama-server child: the pack folder on LD_LIBRARY_PATH, and the
     moe-cache plugin (serve's --moe-ssd-cache names it via STRATA_MOE_CACHE_PLUGIN) entered via
     LD_PRELOAD. LD_PRELOAD lands HERE and only here: the plugin's constructor resolves ggml symbols
-    at load, so the wrapper's own Python process must never carry it."""
+    at load, so the wrapper's own Python process must never carry it.
+    The plugin caches ONLY when MOE_CACHE_SIZE_GIB (budget, from serve's config block via
+    STRATA_MOE_CACHE_SIZE_GIB) and MOE_CACHE_GGUF (the model file - this wrapper knows it) are set;
+    without them it announces pass-through and does nothing. So a missing half is a loud error,
+    never a silently inert cache (4 GB card, 26.12.)."""
     env = dict(base if base is not None else os.environ)
     env["LD_LIBRARY_PATH"] = str(HERE) + os.pathsep + env.get("LD_LIBRARY_PATH", "")
     plugin = env.get("STRATA_MOE_CACHE_PLUGIN")
     if plugin:
+        size = env.get("STRATA_MOE_CACHE_SIZE_GIB")
+        if not size:
+            raise RuntimeError("moe-cache: serve named the plugin but no STRATA_MOE_CACHE_SIZE_GIB "
+                               "budget reached the wrapper - rerun setup --moe-ssd-cache (without a "
+                               "budget the plugin runs pass-through and caches nothing)")
+        if not model:
+            raise RuntimeError("moe-cache: the plugin needs the model file (MOE_CACHE_GGUF) but "
+                               "--model is missing")
         env["LD_PRELOAD"] = plugin
         env["MOE_CACHE_PRELOAD"] = "1"
+        env["MOE_CACHE_SIZE_GIB"] = str(size)
+        env["MOE_CACHE_GGUF"] = str(model)
     return env
 
 
@@ -192,7 +206,7 @@ class Engine:
                     "--spec-type", args.spec_type,
                     "--spec-draft-n-max", str(args.spec_draft_n_max), "--spec-draft-p-min", "0"]
         cmd += list(args.llama_arg or []) + list(getattr(args, "extra_llama", []))
-        env = llama_child_env()
+        env = llama_child_env(model=args.model)
         say("starting: " + " ".join(cmd))
         # Tie llama-server's life to this wrapper with PR_SET_PDEATHSIG, not just a signal handler.
         # serve's lifeline kills this wrapper with SIGKILL (PR_SET_PDEATHSIG on the wrapper), and SIGKILL

@@ -11483,8 +11483,14 @@ def moe_cache_child_env(cfg: dict, env: dict) -> dict:
         raise FileNotFoundError(f"moe_ssd_cache: the plugin {plugin} is gone — rerun setup --moe-ssd-cache")
     if str(block.get("mode", "")) not in ("preload", "backend_path"):
         raise OSError(f"moe_ssd_cache: unknown load mode {block.get('mode')!r} in the config — rerun setup")
+    size = block.get("size_gib")
+    if not isinstance(size, int) or size < 1:
+        raise OSError("moe_ssd_cache: the config block carries no size_gib — the plugin only caches "
+                      "with MOE_CACHE_SIZE_GIB set (without it: pass-through). Rerun setup "
+                      "--moe-ssd-cache to rewrite the config (v0.2.44.4+)")
     out = dict(env)
     out["STRATA_MOE_CACHE_PLUGIN"] = str(plugin)
+    out["STRATA_MOE_CACHE_SIZE_GIB"] = str(size)
     out["MOE_CACHE_PRELOAD"] = "1"
     return out
 

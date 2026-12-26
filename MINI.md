@@ -38,7 +38,10 @@ rezepteigene `--cpu-moe` der schnellere Plan. Die dokumentierte CUDA-Erst-Token-
 führen wir fixiert im Baum: der Upstream-Fix `c012f1dd` (Experten-Summe zerlegter Blöcke auf der GPU)
 steckt in keinem Release-Tag, wir vendoren ihn als Patch `ss1` auf v0.3.10.6
 (`terminal/tools/moe_cache_plugin/PATCHES.md`); `MOE_CACHE_GPU_SUM=0` bleibt der dokumentierte
-Workaround für ungepatchte Bauten.
+Workaround für ungepatchte Bauten. Der Cache braucht ein Budget: setup schreibt `size_gib` in den Block (Default 60 % des
+RAM, überschreibbar mit `--moe-ssd-cache-gib`); ohne Budget im Block meldet serve laut Neusetup
+(Plugin liefe pass-through). Gemessen auf 4-GB-Karte / 30 GB RAM: Qwen3-Next-80B-A3B IQ4_XS
+(42,6 GB Datei) decode 18,9 t/s kalt, 25,7 t/s warm.
 
 ## Was hier anders ist
 

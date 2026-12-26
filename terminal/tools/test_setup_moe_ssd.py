@@ -47,7 +47,7 @@ class TheSetupBlock(unittest.TestCase):
 @unittest.skipUnless(plugin_ready(), f"no pinned llama.cpp source at {PIN_SRC}")
 @unittest.skipUnless(plugin_ready(), f"no pinned llama.cpp source at {PIN_SRC}")
 class ThePackDirectoryProbe(unittest.TestCase):
-    """Regression klapp 26.12.: setup passed the run config's `exe` — for the llama lane that is a
+    """Regression 4 GB card 26.12.: setup passed the run config's `exe` — for the llama lane that is a
     component REFERENCE name ('strata-minicpm5'), and deriving a server path from it produced a bare
     'llama-server' that exists nowhere: setup died with FileNotFoundError in the start-script step.
     The helper must receive the PACK DIRECTORY (ensure_commit/ensure's return) and probe the
@@ -63,11 +63,18 @@ class ThePackDirectoryProbe(unittest.TestCase):
         real = le.plugin_load_mode
         try:
             le.plugin_load_mode = lambda p: (seen.append(Path(p)), "preload")[1]
-            block = su.moe_ssd_cache_cfg(argparse.Namespace(moe_ssd_cache=True), pack, "northmini")
+            block = su.moe_ssd_cache_cfg(argparse.Namespace(moe_ssd_cache=True, moe_ssd_cache_gib=None),
+                                         pack, "northmini")
+            sized = su.moe_ssd_cache_cfg(argparse.Namespace(moe_ssd_cache=True, moe_ssd_cache_gib=7),
+                                         pack, "northmini")
         finally:
             le.plugin_load_mode = real
         self.assertEqual(block["mode"], "preload")
         self.assertEqual(seen[0], pack / "llama-server")
+        # 4 GB card probe 26.12.: the plugin caches ONLY with a budget (MOE_CACHE_SIZE_GIB switches it on)
+        self.assertIsInstance(block["size_gib"], int)
+        self.assertGreaterEqual(block["size_gib"], 4)
+        self.assertEqual(sized["size_gib"], 7)
 
     def test_the_installers_hand_the_pack_dir_not_the_exe_reference(self):
         # greppable pin: every call site passes `eng` (the pack dir from ensure/ensure_commit)
@@ -84,7 +91,21 @@ class TheServeEnv(unittest.TestCase):
         cls.so = llama_engine.ensure_moe_cache_plugin(PIN_SRC)
 
     def block(self):
-        return {"plugin": str(self.so), "mode": "preload"}
+        return {"plugin": str(self.so), "mode": "preload", "size_gib": 18}
+
+    def test_block_without_size_gib_fails_loudly(self):
+        # 4 GB card 26.12.: the plugin only caches when MOE_CACHE_SIZE_GIB + MOE_CACHE_GGUF are set;
+        # without them it announces pass-through and does nothing. A config written before that
+        # knowledge must NOT silently serve pass-through - it must demand a setup rerun.
+        from serve import server as sv
+        stale = {"plugin": str(self.so), "mode": "preload"}
+        with self.assertRaises(OSError):
+            sv.moe_cache_child_env({"moe_ssd_cache": stale}, {})
+
+    def test_size_budget_hands_off_to_the_wrapper(self):
+        from serve import server as sv
+        out = sv.moe_cache_child_env({"moe_ssd_cache": self.block()}, {})
+        self.assertEqual(out["STRATA_MOE_CACHE_SIZE_GIB"], "18")
 
     def test_block_becomes_the_engine_environment_exactly_once(self):
         from serve import server as sv
@@ -139,10 +160,25 @@ class TheWrapperHandsThePluginToLlamaServer(unittest.TestCase):
         return mod
 
     def test_plugin_named_by_serve_lands_on_the_child_via_ld_preload(self):
+        # 4 GB card 26.12. probe: the plugin caches ONLY with MOE_CACHE_SIZE_GIB + MOE_CACHE_GGUF set;
+        # without them it announces pass-through and does nothing. The wrapper knows the model file
+        # (its own --model), serve knows the budget (config block) - the wrapper joins them.
         w = self.load_wrapper()
-        env = w.llama_child_env({"STRATA_MOE_CACHE_PLUGIN": "/x/libggml-moe-cache.so", "MOE_CACHE_GPU_SUM": "0"})
+        env = w.llama_child_env({"STRATA_MOE_CACHE_PLUGIN": "/x/libggml-moe-cache.so",
+                                 "STRATA_MOE_CACHE_SIZE_GIB": "18", "MOE_CACHE_GPU_SUM": "0"},
+                                model="/m/Qwen3-Next.gguf")
         self.assertEqual(env["LD_PRELOAD"], "/x/libggml-moe-cache.so")
         self.assertEqual(env["MOE_CACHE_PRELOAD"], "1")
+        self.assertEqual(env["MOE_CACHE_SIZE_GIB"], "18")
+        self.assertEqual(env["MOE_CACHE_GGUF"], "/m/Qwen3-Next.gguf")
+
+    def test_plugin_without_budget_or_model_fails_loudly(self):
+        # no silent pass-through: if serve asked for the expert cache, the child must actually run it
+        w = self.load_wrapper()
+        with self.assertRaises(RuntimeError):
+            w.llama_child_env({"STRATA_MOE_CACHE_PLUGIN": "/x.so"}, model="/m/a.gguf")
+        with self.assertRaises(RuntimeError):
+            w.llama_child_env({"STRATA_MOE_CACHE_PLUGIN": "/x.so", "STRATA_MOE_CACHE_SIZE_GIB": "18"}, model=None)
 
     def test_no_plugin_means_no_ld_preload(self):
         w = self.load_wrapper()

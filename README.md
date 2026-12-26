@@ -311,7 +311,11 @@ when the model file is bigger than the machine's RAM — where the file fits, pl
 faster plan. The plugin's documented CUDA first-token divergence is carried fixed in our tree: the
 upstream fix `c012f1dd` (split-block expert sum on the GPU) lives on no release tag, so we vendor it
 as patch `ss1` on top of v0.3.10.6 (`terminal/tools/moe_cache_plugin/PATCHES.md`); `MOE_CACHE_GPU_SUM=0`
-remains the documented workaround for unpatched builds.
+remains the documented workaround for unpatched builds. The cache switches on only with a budget: setup
+writes `size_gib` into the block (default 60% of physical RAM, override `--moe-ssd-cache-gib`), serve
+hands it to the wrapper, the wrapper joins it with the model file — a config written before v0.2.44.4
+carries no budget and serve says so loudly (rerun setup). Measured on a 4 GB card / 30 GB RAM machine:
+Qwen3-Next-80B-A3B IQ4_XS (42.6 GB file) decoded 18.9 t/s cold, 25.7 t/s warm.
 
 <a id="the-other-sizes"></a>
 

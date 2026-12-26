@@ -14836,7 +14836,7 @@ def moe_ssd_cache_cfg(a, eng, family: str) -> dict | None:
     Builds the plugin against the pinned llama.cpp headers and probes how it enters THIS pack's
     llama-server (the wrapper's sibling INSIDE the pack folder — ensure/ensure_commit's return).
     NOT the run config's `exe`: for the llama lane that is a bare component reference name, and
-    deriving a path from it yields a 'llama-server' that exists nowhere (klapp 26.12.). Refuses
+    deriving a path from it yields a 'llama-server' that exists nowhere (4 GB card, 26.12.). Refuses
     loudly when it cannot — serve re-checks existence at every start (a vanished .so never
     degrades silently)."""
     if not getattr(a, "moe_ssd_cache", False):
@@ -14852,7 +14852,27 @@ def moe_ssd_cache_cfg(a, eng, family: str) -> dict | None:
     if mode == "unsupported":
         fail(f"--moe-ssd-cache: {server} cannot load the plugin (ggml_backend_register resolves nowhere "
              "in the process) — nothing was written")
-    return {"plugin": str(so), "mode": mode}
+    return {"plugin": str(so), "mode": mode, "size_gib": moe_ssd_cache_size_gib(a)}
+
+
+def moe_ssd_cache_size_gib(a) -> int:
+    """Cache budget for the plugin — MOE_CACHE_SIZE_GIB is what SWITCHES the cache on (without it the
+    plugin announces pass-through and caches nothing; 4 GB card probe 26.12.). Default: 60% of physical
+    RAM — the rest stays for KV, the GPU host-side staging and the OS. Override: --moe-ssd-cache-gib."""
+    v = getattr(a, "moe_ssd_cache_gib", None)
+    if v is not None:
+        if v < 1:
+            fail("--moe-ssd-cache-gib must be >= 1")
+        return int(v)
+    try:
+        with open("/proc/meminfo") as f:
+            total_kib = int(next(l.split()[1] for l in f if l.startswith("MemTotal:")))
+    except (OSError, StopIteration, ValueError, IndexError):
+        fail("--moe-ssd-cache: cannot read MemTotal — pass --moe-ssd-cache-gib <GiB> explicitly")
+    gib = max(4, int(total_kib // 1048576 * 0.6))
+    say(f"--moe-ssd-cache: expert-cache budget {gib} GiB (60% of {total_kib // 1048576} GiB RAM) "
+        "— override with --moe-ssd-cache-gib")
+    return gib
 
 
 def northmini_recipe_args(gguf, ctx, cache_mib, kv, model):
@@ -19361,6 +19381,8 @@ def main() -> int:
     ap.add_argument("--moe-ssd-cache", action="store_true",
                     help="llama.cpp lane only: keep the hot MoE experts in RAM and stream the rest from disk "
                          "(vendored moe-cache plugin); it pays off when the model file is bigger than this PC's RAM")
+    ap.add_argument("--moe-ssd-cache-gib", type=int, default=None,
+                    help="expert-cache budget in GiB for --moe-ssd-cache (default: 60%% of physical RAM)")
     ap.add_argument("--output", choices=("human", "jsonl"), default="human",
                     help="jsonl: one JSON object per line on stdout (step, ok, warning, progress, error, done) for a program that installs "
                          "a model; the usual text goes to stderr. Use it with --yes --no-start")

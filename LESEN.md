@@ -55,7 +55,10 @@ Modelldateien bedienen, die **größer sind als der Arbeitsspeicher** — das ve
 Experten im RAM und streamt den Rest von der Platte. Es lohnt nur, wenn die Modelldatei größer ist
 als der RAM der Maschine. Die CUDA-Erst-Token-Abweichung des Plugins führen wir fixiert im Baum
 (Upstream-Fix `c012f1dd`, in keinem Release-Tag — Vendor-Patch `ss1`, siehe PATCHES.md);
-`MOE_CACHE_GPU_SUM=0` bleibt der Workaround für ungepatchte Bauten.
+`MOE_CACHE_GPU_SUM=0` bleibt der Workaround für ungepatchte Bauten. Der Cache schaltet sich nur mit
+Budget: setup schreibt `size_gib` in den Block (Default 60 % RAM, `--moe-ssd-cache-gib` überschreibt);
+serve verlangt es laut von älteren Configs (Neusetup). Messung 4-GB-Karte/30 GB RAM: Qwen3-Next-80B
+IQ4_XS (42,6 GB) decode 18,9 t/s kalt / 25,7 t/s warm.
 
 **Voraussetzungen:** NVIDIA-Karte (sm_75 oder neuer), CUDA-Compiler
 (`nvcc`) und `g++` für den Engine-Bau, ~25 GB freier Festplatte
