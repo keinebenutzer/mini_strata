@@ -49,6 +49,13 @@ Auswahl. Auf Karten bis 6,5 GB VRAM schreibt die Routine `--prefill 256`
 in die Config (`auto` = 512 OOMt dort mit Engine 0.1.67).
 Nächster Start: einfach `./setup.sh` — es startet sofort.
 
+**Experten vom Datenträger (`--moe-ssd-cache`, llama.cpp-Lane):** die llama.cpp-Familien können
+Modelldateien bedienen, die **größer sind als der Arbeitsspeicher** — das vendierte moe-cache-Plugin
+(Pin unter `terminal/tools/moe_cache_plugin/`, gebaut gegen die Pin-Header) hält die gerouteten
+Experten im RAM und streamt den Rest von der Platte. Es lohnt nur, wenn die Modelldatei größer ist
+als der RAM der Maschine; `MOE_CACHE_GPU_SUM=0` ist gepinnt (CUDA-Erst-Token-Abweichung, bis der
+Upstream-Fix released ist).
+
 **Voraussetzungen:** NVIDIA-Karte (sm_75 oder neuer), CUDA-Compiler
 (`nvcc`) und `g++` für den Engine-Bau, ~25 GB freier Festplatte
 (11,8 + 12,4 GB Modell), 16 GB RAM.

@@ -28,6 +28,15 @@ IQ2_XXS-Quant, Standard-Auswahl im Qwen4-Menü) und **Inkling-2-Mini**
 unter 11 GiB Karten­speicher). Ornith, Hy4-Flash, Ling-3.2-Air, NemoChonk-Nano-95B-A7B,
 Muse-Glimmer 1.5 30B und die Flash-Next-Familien sind nur per `--family` installierbar.
 
+**Experten vom Datenträger (`--moe-ssd-cache`, llama.cpp-Lane):** die fünf llama.cpp-Familien
+(`northmini`, `minicpm5`, `nanbeige`, `bienenelfe`, `cascade3`) können Modelldateien bedienen, die
+**größer sind als der Arbeitsspeicher**: das vendierte moe-cache-Plugin (MIT, Pin unter
+`terminal/tools/moe_cache_plugin/`, gebaut gegen die Pin-Header der llama.cpp-Lane) hält die
+experten, die das Modell wirklich routet, im RAM und streamt den Rest von der Platte. Es lohnt nur,
+wenn die Modelldatei größer ist als der RAM der Maschine — wo die Datei in den RAM passt, bleibt das
+rezepteigene `--cpu-moe` der schnellere Plan. Gepinnt und nicht übersteuerbar: `MOE_CACHE_GPU_SUM=0`
+(dokumentierte CUDA-Erst-Token-Abweichung des Plugins, bis ein Upstream-Release den Fix trägt).
+
 ## Was hier anders ist
 
 Der q36-Pfad (`engine/src/qwen35`) der Engine lehnt 2-Bit-Expertenpakete ab

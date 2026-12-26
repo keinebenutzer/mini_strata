@@ -297,6 +297,20 @@ GGUFs carry no MTP tensors.
 
 </details>
 
+<a id="moe-ssd-cache"></a>
+
+### SSD expert residency (`--moe-ssd-cache`, llama.cpp lane)
+
+MoE families on the llama.cpp lane (`northmini`, `minicpm5`, `nanbeige`, `bienenelfe`, `cascade3`) can
+serve model files **bigger than this PC's RAM**: the vendored [moe-cache](https://github.com/IbrahimSiddiqui007/moe-cache)
+plugin (MIT, pinned under `terminal/tools/moe_cache_plugin/`, built against the pinned llama.cpp headers)
+keeps the experts the model actually routes to in RAM and streams the rest straight from disk. Setup
+probes how the plugin enters the pack and writes a `moe_ssd_cache` block into the family config; serve
+hands it to the engine and the wrapper preloads it onto the `llama-server` process only. It pays off
+when the model file is bigger than the machine's RAM — where the file fits, plain `--cpu-moe` stays the
+faster plan. One switch is pinned and not operator-overridable: `MOE_CACHE_GPU_SUM=0` (the plugin's
+documented CUDA first-token divergence, until an upstream release carries the fix).
+
 <a id="the-other-sizes"></a>
 
 Not sure what fits? [Choose a model for your computer](docs/MODELS.md#pick-by-memory).
