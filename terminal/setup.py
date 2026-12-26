@@ -10808,7 +10808,7 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
     """Compile a shape engine (`hy4` -> `strata-hy4`, `inkling2` -> `strata-inkling`) locally from `engine/` when `--build` is passed (#6588).
     Returns the installed engine directory containing the built executable + `BUILD.json`, or None if unsupported."""
     from strata_control import shape_engine
-    if shape not in (shape_engine.HY4_SHAPE, shape_engine.INKLING_SHAPE, shape_engine.LING32_SHAPE):
+    if shape not in (shape_engine.HY4_SHAPE, shape_engine.INKLING_SHAPE, shape_engine.LING32_SHAPE, "q4_lite"):
         return None
     src = engine_src()
     if not (src / "CMakeLists.txt").is_file():
@@ -10835,6 +10835,18 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
         cfg_cmd += ["-DSTRATA_BUILD_LING32=ON", "-DSTRATA_BUILD_HY4=OFF", "-DSTRATA_BUILD_INKLING=OFF", "-DSTRATA_BUILD_TESTS=OFF"]
         cfg_cmd += ["-DLING32_CUDA=ON", "-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_ENABLE_HIP=OFF"]       # NVIDIA only for now (P4 brings the other backends)
         target = "strata-ling32"
+    elif shape == "q4_lite":
+        # fork (26.12.): a --lora run on Qwen4 compiles THIS source.  The q4_lite feed pack's `strata` predates
+        # the fold door (its --help has no --lora - the door is our two-door series), while engine/ carries it:
+        # generate.cpp registers the adapter and every GgufFile::open afterwards folds it.  Same geometry the
+        # feed compiles for this shape (-DSTRATA_GEOMETRY=q4_lite: Q4S layout, loop adapter, q4_opt, PLE batch
+        # reads) and the same target (`strata`) - only the door is newer than the pack's source.
+        cfg_cmd += ["-DSTRATA_GEOMETRY=q4_lite", "-DSTRATA_BUILD_TESTS=OFF"]
+        if hip:
+            cfg_cmd += ["-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_ENABLE_CUDA=OFF"]
+        else:
+            cfg_cmd += ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_ENABLE_HIP=OFF", *shape_engine_cuda_defs(gpu, cuda_tk, yes)]
+        target = "strata"
     else:
         cfg_cmd += ["-DSTRATA_BUILD_INKLING=ON", "-DSTRATA_BUILD_HY4=OFF", "-DSTRATA_BUILD_TESTS=OFF"]
         if hip:
@@ -10872,6 +10884,18 @@ def shape_engine_step(a, gpu, vision, *, hip: bool = False, cuda_tk=None):
     separate component next to the Strata engine (shape_engine_fetch); with `--build` outside CONTROL mode, compiles `strata-hy4` / `strata-inkling` locally (#6588)."""
     shape = SHAPE_ENGINE["shape"]
     llama = llama_cpp_if_here()
+    if shape == "q4_lite" and getattr(a, "lora", None) and not CONTROL:
+        # fork (26.12.): the ready-made q4_lite pack has no --lora door (its source predates our fold series).
+        # A --lora run compiles the same target from this source instead - loud, once - and the run config names
+        # that local binary (engine_exe reads local_exe).  No silent ride-along on a binary that would ignore it.
+        from strata_control import shape_engine
+        say("  --lora: the Qwen4 engine is compiled from this source (the ready-made q4_lite pack has no --lora door; 10-20 minutes, once) ...")
+        eng = build_shape_engine(shape, gpu, hip, cuda_tk, getattr(a, "yes", False))
+        if eng is not None:
+            SHAPE_ENGINE["local_exe"] = str(eng / shape_engine.exe_name(shape))
+            meta = json.loads((eng / "BUILD.json").read_text(encoding="utf-8"))
+            lib_dirs = cuda_lib_dirs(cuda_tk) if (not hip and not sys.platform == "darwin") else []
+            return llama, eng, meta, lib_dirs, gpu, "none"
     if getattr(a, "build", False) and not CONTROL:
         from strata_control import shape_engine
         if shape in (shape_engine.HY4_SHAPE, shape_engine.INKLING_SHAPE, shape_engine.LING32_SHAPE):
@@ -11044,10 +11068,12 @@ def qwen36_lora_args(asked_path: str | None) -> list:
 
 
 def lora_family_guard(family: str | None, asked_path: str | None) -> None:
-    """--lora is wired for --family qwen36 only.  With any other family - or with none, where the interactive menu
-    could still pick one - the flag stops setup loudly instead of riding along unnoticed."""
-    if asked_path and family != "qwen36":
-        fail("--lora is only wired for --family qwen36", "drop --lora, or add --family qwen36")
+    """--lora is wired for --family qwen36 and --family qwen4-35b-a3b.  With any other family - or with
+    none, where the interactive menu could still pick one - the flag stops setup loudly instead of riding
+    along unnoticed."""
+    if asked_path and family not in ("qwen36", "qwen4-35b-a3b"):
+        fail("--lora is only wired for --family qwen36 or --family qwen4-35b-a3b",
+             "drop --lora, or add one of those families")
 
 
 def own_path_size(fam: dict, ram: float) -> str:
@@ -15191,6 +15217,11 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     cfg = {"exe": engine_exe(eng), "args": args, "cwd": str(ROOT), "tokenizer": str(tokdir), "model_name": qwen4_family.model_key(model), "arch": fam["arch"],
            "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port, "drafting": "dflash2" if df2_pack is not None else "off",
            **qwen4_family.effort_keys(effort)}
+    lora_args = qwen36_lora_args(getattr(a, "lora", None))     # fork (26.12.): same contract as qwen36 - ["--lora", <absolute path>] or nothing
+    if lora_args:
+        cfg["args"] += lora_args
+        cfg["lora"] = lora_args[1]      # the proof field: which adapter this run config folds
+        ok(f"LoRA adapter: {lora_args[1]} (folded at load; the model file itself stays untouched)")
     think_budget = qwen4_family.small_card_think_budget(backend, vram_gib)   # fork (22.12., user report: 26k+ thinking tokens on the 4 GB card): Effort Low sets the level, never the length - serve closes the thinking block at this budget (#123)
     if think_budget:
         cfg["reasoning_budget_tokens"] = think_budget
@@ -16294,6 +16325,11 @@ def install_qwen4_main(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
         "env": dict(qwen4_family.MAIN_ENV),
         **qwen4_family.effort_keys(effort),
     }
+    lora_args = qwen36_lora_args(getattr(a, "lora", None))     # fork (26.12.): same contract as the GGUF path; the engine's fold-count guard (exit 1) refuses an adapter that matches nothing
+    if lora_args:
+        cfg["args"] += lora_args
+        cfg["lora"] = lora_args[1]      # the proof field: which adapter this run config folds
+        ok(f"LoRA adapter: {lora_args[1]} (folded at load; the model file itself stays untouched)")
     think_budget = qwen4_family.small_card_think_budget(backend, vram_gib)   # fork (22.12., same as the q4-lite path): Effort Low never caps the chain's length - serve closes the thinking block at this budget (#123)
     if think_budget:
         cfg["reasoning_budget_tokens"] = think_budget
@@ -19358,7 +19394,7 @@ def main() -> int:
                          "the arguments keep the --mtp folder so a later switch to the MTP works. mtp (the default): the draft layer is fetched as before. Nothing is written about it "
                          "in the run config: the choice is its \"drafting\" key")
     ap.add_argument("--lora", metavar="PATH",
-                    help="qwen36 only: a GGUF LoRA adapter, folded into the weights at every load (the model file "
+                    help="qwen36 and qwen4-35b-a3b: a GGUF LoRA adapter, folded into the weights at every load (the model file "
                          "itself stays untouched); the absolute path goes into the run config's args and its \"lora\" key")
     ap.add_argument("--parallel", type=int, metavar="N",
                     help="up to N requests decode together (batch slots, opt-in; default: one at a time, the others "
