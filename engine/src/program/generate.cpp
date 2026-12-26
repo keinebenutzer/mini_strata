@@ -8172,6 +8172,11 @@ int main(int argc, char** argv) {
                      o.lora.c_str());
         return 1;
     }
+    // The count itself belongs in the log (the q36 entry's contract, 25.12.): "the flag was taken" is not
+    // the proof, "these many tensor pairs were folded" is - serve's log line and any later harness grep read it.
+    if (!o.lora.empty())
+        std::fprintf(stderr, "strata generate: --lora: %llu tensor pair(s) folded into the model at load\n",
+                     (unsigned long long) strata::lora_fold_count());
 
     float* d_parts = nullptr;
     if (cudaMalloc(&d_parts, (size_t) K * g.n_embd * 4) != cudaSuccess ||
