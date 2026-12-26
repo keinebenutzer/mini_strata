@@ -53,8 +53,9 @@ Nächster Start: einfach `./setup.sh` — es startet sofort.
 Modelldateien bedienen, die **größer sind als der Arbeitsspeicher** — das vendierte moe-cache-Plugin
 (Pin unter `terminal/tools/moe_cache_plugin/`, gebaut gegen die Pin-Header) hält die gerouteten
 Experten im RAM und streamt den Rest von der Platte. Es lohnt nur, wenn die Modelldatei größer ist
-als der RAM der Maschine; `MOE_CACHE_GPU_SUM=0` ist gepinnt (CUDA-Erst-Token-Abweichung, bis der
-Upstream-Fix released ist).
+als der RAM der Maschine. Die CUDA-Erst-Token-Abweichung des Plugins führen wir fixiert im Baum
+(Upstream-Fix `c012f1dd`, in keinem Release-Tag — Vendor-Patch `ss1`, siehe PATCHES.md);
+`MOE_CACHE_GPU_SUM=0` bleibt der Workaround für ungepatchte Bauten.
 
 **Voraussetzungen:** NVIDIA-Karte (sm_75 oder neuer), CUDA-Compiler
 (`nvcc`) und `g++` für den Engine-Bau, ~25 GB freier Festplatte

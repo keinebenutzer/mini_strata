@@ -308,8 +308,10 @@ keeps the experts the model actually routes to in RAM and streams the rest strai
 probes how the plugin enters the pack and writes a `moe_ssd_cache` block into the family config; serve
 hands it to the engine and the wrapper preloads it onto the `llama-server` process only. It pays off
 when the model file is bigger than the machine's RAM — where the file fits, plain `--cpu-moe` stays the
-faster plan. One switch is pinned and not operator-overridable: `MOE_CACHE_GPU_SUM=0` (the plugin's
-documented CUDA first-token divergence, until an upstream release carries the fix).
+faster plan. The plugin's documented CUDA first-token divergence is carried fixed in our tree: the
+upstream fix `c012f1dd` (split-block expert sum on the GPU) lives on no release tag, so we vendor it
+as patch `ss1` on top of v0.3.10.6 (`terminal/tools/moe_cache_plugin/PATCHES.md`); `MOE_CACHE_GPU_SUM=0`
+remains the documented workaround for unpatched builds.
 
 <a id="the-other-sizes"></a>
 

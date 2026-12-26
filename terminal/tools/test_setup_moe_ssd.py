@@ -61,21 +61,23 @@ class TheServeEnv(unittest.TestCase):
         # llama-server child (tools/strata-minicpm5 llama_child_env), which is where LD_PRELOAD lands.
         self.assertEqual(out["STRATA_MOE_CACHE_PLUGIN"], str(self.so))
         self.assertEqual(out["MOE_CACHE_PRELOAD"], "1")
-        self.assertEqual(out["MOE_CACHE_GPU_SUM"], "0")
         self.assertNotIn("LD_PRELOAD", out)
         self.assertNotIn("STRATA_MOE_CACHE_PLUGIN", base, "the caller's env dict must not be mutated")
+
+    def test_gpu_sum_is_left_to_the_patched_plugin(self):
+        # the vendored source carries the SPLIT-SUM fix (PATCHES.md ss1) - serve no longer pins
+        # GPU_SUM=0; an operator's own MOE_CACHE_GPU_SUM=0 (workaround on unpatched builds) passes through
+        from serve import server as sv
+        out = sv.moe_cache_child_env({"moe_ssd_cache": self.block()}, {})
+        self.assertNotIn("MOE_CACHE_GPU_SUM", out)
+        kept = sv.moe_cache_child_env({"moe_ssd_cache": self.block()}, {"MOE_CACHE_GPU_SUM": "0"})
+        self.assertEqual(kept["MOE_CACHE_GPU_SUM"], "0")
 
     def test_no_block_means_untouched_env(self):
         from serve import server as sv
         base = {"PATH": "/p"}
         out = sv.moe_cache_child_env({"args": []}, base)
         self.assertEqual(out, base)
-
-    def test_gpu_sum_stays_pinned_even_if_the_operator_set_it(self):
-        from serve import server as sv
-        out = sv.moe_cache_child_env({"moe_ssd_cache": self.block()}, {"MOE_CACHE_GPU_SUM": "1"})
-        self.assertEqual(out["MOE_CACHE_GPU_SUM"], "0",
-                         "CUDA first-token divergence mitigation is not operator-overridable")
 
     def test_missing_plugin_file_fails_loudly(self):
         from serve import server as sv

@@ -11471,9 +11471,10 @@ def moe_cache_child_env(cfg: dict, env: dict) -> dict:
     named via STRATA_MOE_CACHE_PLUGIN, NOT LD_PRELOAD: serve's child is the Python wrapper, and the
     plugin's constructor resolves ggml symbols at load — a Python process would die on it. The
     wrapper puts LD_PRELOAD on its llama-server child (tools/strata-minicpm5::llama_child_env).
-    MOE_CACHE_GPU_SUM=0 is pinned unconditionally: the upstream CUDA first-token divergence
-    (known-issues.md — the split block's expert sum ran on the CPU and did not match stock) is not
-    operator-overridable until a moe-cache release carries the fix."""
+    MOE_CACHE_GPU_SUM is left alone: the vendored source carries the SPLIT-SUM fix (PATCHES.md ss1,
+    upstream c012f1dd adapted to v0.3.10.6), so the split block's expert sum runs on the GPU and
+    stays bit-exact. An operator on an UNPATCHED plugin build (or wanting stock behavior anyway)
+    sets MOE_CACHE_GPU_SUM=0 in their own environment — that is the documented workaround."""
     block = cfg.get("moe_ssd_cache")
     if not block:
         return env
@@ -11485,7 +11486,6 @@ def moe_cache_child_env(cfg: dict, env: dict) -> dict:
     out = dict(env)
     out["STRATA_MOE_CACHE_PLUGIN"] = str(plugin)
     out["MOE_CACHE_PRELOAD"] = "1"
-    out["MOE_CACHE_GPU_SUM"] = "0"
     return out
 
 

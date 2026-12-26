@@ -34,8 +34,11 @@ Muse-Glimmer 1.5 30B und die Flash-Next-Familien sind nur per `--family` install
 `terminal/tools/moe_cache_plugin/`, gebaut gegen die Pin-Header der llama.cpp-Lane) hält die
 experten, die das Modell wirklich routet, im RAM und streamt den Rest von der Platte. Es lohnt nur,
 wenn die Modelldatei größer ist als der RAM der Maschine — wo die Datei in den RAM passt, bleibt das
-rezepteigene `--cpu-moe` der schnellere Plan. Gepinnt und nicht übersteuerbar: `MOE_CACHE_GPU_SUM=0`
-(dokumentierte CUDA-Erst-Token-Abweichung des Plugins, bis ein Upstream-Release den Fix trägt).
+rezepteigene `--cpu-moe` der schnellere Plan. Die dokumentierte CUDA-Erst-Token-Abweichung des Plugins
+führen wir fixiert im Baum: der Upstream-Fix `c012f1dd` (Experten-Summe zerlegter Blöcke auf der GPU)
+steckt in keinem Release-Tag, wir vendoren ihn als Patch `ss1` auf v0.3.10.6
+(`terminal/tools/moe_cache_plugin/PATCHES.md`); `MOE_CACHE_GPU_SUM=0` bleibt der dokumentierte
+Workaround für ungepatchte Bauten.
 
 ## Was hier anders ist
 
