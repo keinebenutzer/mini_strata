@@ -13130,7 +13130,7 @@ def install_minicpm5(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         cfg["api_key"] = a.api_key
     if a.browser is not None:
         cfg["open_browser"] = a.browser
-    block = moe_ssd_cache_cfg(a, exe, family)
+    block = moe_ssd_cache_cfg(a, eng, family)
     if block:
         cfg["moe_ssd_cache"] = block
     cfg_path = home() / f"strata-{tag.lower()}.json"
@@ -14534,7 +14534,7 @@ def install_nanbeige(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         cfg["host"] = a.host
     if a.api_key:
         cfg["api_key"] = a.api_key
-    block = moe_ssd_cache_cfg(a, exe, family)
+    block = moe_ssd_cache_cfg(a, eng, family)
     if block:
         cfg["moe_ssd_cache"] = block
     cfg_path = home() / f"strata-{tag.lower()}.json"
@@ -14675,7 +14675,7 @@ def install_bienenelfe(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adop
         cfg["host"] = a.host
     if a.api_key:
         cfg["api_key"] = a.api_key
-    block = moe_ssd_cache_cfg(a, exe, family)
+    block = moe_ssd_cache_cfg(a, eng, family)
     if block:
         cfg["moe_ssd_cache"] = block
     cfg_path = home() / f"strata-{tag.lower()}.json"
@@ -14800,7 +14800,7 @@ def install_cascade3(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         cfg["host"] = a.host
     if a.api_key:
         cfg["api_key"] = a.api_key
-    block = moe_ssd_cache_cfg(a, exe, family)
+    block = moe_ssd_cache_cfg(a, eng, family)
     if block:
         cfg["moe_ssd_cache"] = block
     cfg_path = home() / f"strata-{tag.lower()}.json"
@@ -14830,12 +14830,15 @@ def moe_ssd_cache_guard(family: str) -> None:
                               "Drop the switch — the Strata engine has its own expert residency.")
 
 
-def moe_ssd_cache_cfg(a, exe: str, family: str) -> dict | None:
+def moe_ssd_cache_cfg(a, eng, family: str) -> dict | None:
     """The `moe_ssd_cache` JSON block for --moe-ssd-cache (None when the switch is off).
 
     Builds the plugin against the pinned llama.cpp headers and probes how it enters THIS pack's
-    llama-server (the wrapper's sibling in the component folder). Refuses loudly when it cannot —
-    serve re-checks existence at every start (a vanished .so never degrades silently)."""
+    llama-server (the wrapper's sibling INSIDE the pack folder — ensure/ensure_commit's return).
+    NOT the run config's `exe`: for the llama lane that is a bare component reference name, and
+    deriving a path from it yields a 'llama-server' that exists nowhere (klapp 26.12.). Refuses
+    loudly when it cannot — serve re-checks existence at every start (a vanished .so never
+    degrades silently)."""
     if not getattr(a, "moe_ssd_cache", False):
         return None
     moe_ssd_cache_guard(family)
@@ -14844,7 +14847,7 @@ def moe_ssd_cache_cfg(a, exe: str, family: str) -> dict | None:
         so = llama_engine.ensure_moe_cache_plugin(llama_engine.MOE_CACHE_BUILDER_SRC, say=say)
     except llama_engine.MoeCacheBuildError as e:
         fail(f"--moe-ssd-cache: {e}")
-    server = Path(exe).with_name("llama-server.exe" if WIN else "llama-server")
+    server = Path(eng) / ("llama-server.exe" if WIN else "llama-server")
     mode = llama_engine.plugin_load_mode(server)
     if mode == "unsupported":
         fail(f"--moe-ssd-cache: {server} cannot load the plugin (ggml_backend_register resolves nowhere "
@@ -15007,7 +15010,7 @@ def install_northmini(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopt
         cfg["host"] = a.host
     if a.api_key:
         cfg["api_key"] = a.api_key
-    block = moe_ssd_cache_cfg(a, exe, family)
+    block = moe_ssd_cache_cfg(a, eng, family)
     if block:
         cfg["moe_ssd_cache"] = block
     cfg_path = home() / f"strata-{tag.lower()}.json"

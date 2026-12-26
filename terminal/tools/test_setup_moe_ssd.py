@@ -1,13 +1,14 @@
 """test_setup_moe_ssd.py: --moe-ssd-cache wires the plugin into the llama-lane config and the engine env.
 
 setup writes a `moe_ssd_cache` block (plugin path + probed load mode) into the family JSON; serve
-turns that block into the engine child's environment: LD_PRELOAD + MOE_CACHE_PRELOAD=1 (our pack
-links backends directly — see tools/test_llama_moe_cache_load.py) and MOE_CACHE_GPU_SUM=0, the
-documented mitigation of the CUDA first-token divergence (upstream known-issues.md: the split
-block's expert sum ran on the CPU and did not match stock; GPU_SUM=0 lets llama.cpp do it itself).
+turns that block into the engine child's environment: STRATA_MOE_CACHE_PLUGIN + MOE_CACHE_PRELOAD=1
+(the wrapper puts LD_PRELOAD on its llama-server child only). The vendored plugin carries the
+SPLIT-SUM fix (PATCHES.md ss1), so MOE_CACHE_GPU_SUM stays with the plugin default; =0 remains the
+documented workaround for unpatched builds.
 
-The rules this test pins: exactly-once, always-GPU_SUM=0, missing .so fails LOUDLY (no silent drop —
-the operator asked for the expert cache), and a Strata-engine family refuses the switch outright.
+The rules this test pins: exactly-once, the probe receives the PACK DIR (not the exe reference),
+missing .so fails LOUDLY (no silent drop — the operator asked for the expert cache), and a
+Strata-engine family refuses the switch outright.
 
     python -m unittest tools.test_setup_moe_ssd -v        (from terminal/)
 """
@@ -41,6 +42,39 @@ class TheSetupBlock(unittest.TestCase):
     def test_llama_lane_families_pass_the_guard(self):
         for fam in ("northmini", "minicpm5", "nanbeige", "bienenelfe", "cascade3"):
             su.moe_ssd_cache_guard(fam)  # must not raise
+
+
+@unittest.skipUnless(plugin_ready(), f"no pinned llama.cpp source at {PIN_SRC}")
+@unittest.skipUnless(plugin_ready(), f"no pinned llama.cpp source at {PIN_SRC}")
+class ThePackDirectoryProbe(unittest.TestCase):
+    """Regression klapp 26.12.: setup passed the run config's `exe` — for the llama lane that is a
+    component REFERENCE name ('strata-minicpm5'), and deriving a server path from it produced a bare
+    'llama-server' that exists nowhere: setup died with FileNotFoundError in the start-script step.
+    The helper must receive the PACK DIRECTORY (ensure_commit/ensure's return) and probe the
+    wrapper's sibling inside it — exactly where tools/strata-minicpm5 finds its llama-server."""
+
+    def test_helper_probes_the_packs_sibling_not_the_exe_reference(self):
+        import tempfile
+        import strata_control.llama_engine as le
+        pack = Path(tempfile.mkdtemp()) / "13581-linux-x86_64-cuda12"
+        pack.mkdir()
+        (pack / "llama-server").write_text("#!/bin/sh\nexit 0\n")
+        seen = []
+        real = le.plugin_load_mode
+        try:
+            le.plugin_load_mode = lambda p: (seen.append(Path(p)), "preload")[1]
+            block = su.moe_ssd_cache_cfg(argparse.Namespace(moe_ssd_cache=True), pack, "northmini")
+        finally:
+            le.plugin_load_mode = real
+        self.assertEqual(block["mode"], "preload")
+        self.assertEqual(seen[0], pack / "llama-server")
+
+    def test_the_installers_hand_the_pack_dir_not_the_exe_reference(self):
+        # greppable pin: every call site passes `eng` (the pack dir from ensure/ensure_commit)
+        src = (ROOT / "setup.py").read_text(encoding="utf-8")
+        self.assertNotIn("moe_ssd_cache_cfg(a, exe,", src,
+                         "call sites must pass eng (the pack dir), not the exe reference")
+        self.assertEqual(src.count("moe_ssd_cache_cfg(a, eng, family)"), 5)
 
 
 @unittest.skipUnless(plugin_ready(), f"no pinned llama.cpp source at {PIN_SRC}")
