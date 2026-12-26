@@ -64,6 +64,9 @@ class SetupWritesTheProof(unittest.TestCase):
             body = src[start:src.index("\ndef ", start + 1)]
             self.assertIn('cfg["lora"] = lora_args[1]', body, f"{fn}: proof field missing")
             self.assertIn('cfg["args"] += lora_args', body, f"{fn}: args wiring missing")
+            # the installers clear SHAPE_ENGINE before their engine step; without this restore,
+            # engine_exe names the feed component (no door) even though the local build succeeded
+            self.assertIn('SHAPE_ENGINE["local_exe"] = meta["local_exe"]', body, f"{fn}: local_exe restore missing")
 
     def test_engine_refuses_a_zero_fold_loudly(self):
         # the run config's --lora is only honest if the engine aborts when nothing folded

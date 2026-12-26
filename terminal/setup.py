@@ -10894,6 +10894,7 @@ def shape_engine_step(a, gpu, vision, *, hip: bool = False, cuda_tk=None):
         if eng is not None:
             SHAPE_ENGINE["local_exe"] = str(eng / shape_engine.exe_name(shape))
             meta = json.loads((eng / "BUILD.json").read_text(encoding="utf-8"))
+            meta["local_exe"] = SHAPE_ENGINE["local_exe"]      # survives the installers' SHAPE_ENGINE.clear() below
             lib_dirs = cuda_lib_dirs(cuda_tk) if (not hip and not sys.platform == "darwin") else []
             return llama, eng, meta, lib_dirs, gpu, "none"
     if getattr(a, "build", False) and not CONTROL:
@@ -15118,6 +15119,8 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     SHAPE_ENGINE.clear()
     SHAPE_ENGINE["shape"], SHAPE_ENGINE["title"] = qwen4_family.SHAPE, fam["title"]
     llama, eng, meta, lib_dirs, gpu, _vision = qwen4_engine_result(a, gpu, hip, amd, cuda_tk)
+    if meta.get("local_exe"):                                   # the --lora build (26.12.): the clear above dropped local_exe, and engine_exe would name the feed component - a binary without the fold door
+        SHAPE_ENGINE["local_exe"] = meta["local_exe"]
     if meta.get("component") != "missing":
         ok(f"engine: {Path(eng) / qwen4_family.EXE}")
     qwen4_gguf_engine_gate(model, backend)
@@ -16240,6 +16243,8 @@ def install_qwen4_main(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     SHAPE_ENGINE.clear()
     SHAPE_ENGINE["shape"], SHAPE_ENGINE["title"] = qwen4_family.SHAPE, fam["title"]
     llama, eng, meta, lib_dirs, gpu, _vision = qwen4_engine_result(a, gpu, hip, amd, cuda_tk)
+    if meta.get("local_exe"):                                   # the --lora build (26.12.): the clear above dropped local_exe, and engine_exe would name the feed component - a binary without the fold door
+        SHAPE_ENGINE["local_exe"] = meta["local_exe"]
     if meta.get("component") != "missing":
         ok(f"engine: {Path(eng) / qwen4_family.EXE}")
     qwen4_gguf_engine_gate(model, backend)
