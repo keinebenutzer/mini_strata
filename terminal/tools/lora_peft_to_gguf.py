@@ -53,6 +53,21 @@ MODULE_MAPS: dict[str, dict[str, str]] = {
         "linear_attn.in_proj_a": "ssm_alpha",
         "linear_attn.in_proj_b": "ssm_beta",
     },
+    # qwen4exp (verified 26.12. against the pinned Qwen4-MINI GGUF header, tools/data/qwen4exp_geometry.json):
+    # every target below exists there AND its stored type has a fold dequantizer (attn_* Q8_0, ssm_out and
+    # ffn_*_shexp Q4_K).  Deliberately NOT mapped (printed as left out, never guessed): the GDN fused input
+    # (attn_qkv / attn_qkv_gate is not on the fold whitelist), ssm_beta_alpha, every hc_* hyper-connection,
+    # indexer.*, ple_*, ssm_conv1d, the attention norms, and all routed *_exps (frozen).
+    "qwen4exp": {
+        "self_attn.q_proj": "attn_q",
+        "self_attn.k_proj": "attn_k",
+        "self_attn.v_proj": "attn_v",
+        "self_attn.o_proj": "attn_output",
+        "linear_attn.out_proj": "ssm_out",
+        "mlp.shared_expert.gate_proj": "ffn_gate_shexp",
+        "mlp.shared_expert.up_proj": "ffn_up_shexp",
+        "mlp.shared_expert.down_proj": "ffn_down_shexp",
+    },
 }
 
 # The engine never folds these (transposed embeddings, lm head, routed experts).

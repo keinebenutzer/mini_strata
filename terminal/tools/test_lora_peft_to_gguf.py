@@ -244,5 +244,69 @@ class Naming(unittest.TestCase):
         self.assertIsNone(conv.parse_peft_key("base_model.model.lm_head.lora_A.weight"))
 
 
+class Qwen4expGeometry(unittest.TestCase):
+    """The qwen4exp map is pinned to a real GGUF header, not to prose.
+
+    tools/data/qwen4exp_geometry.json was probed (terminal/tools/gguf_arch_probe.py
+    --summarize) from the pinned Qwen4-MINI IQ2_XXS quant - the very file the qwen4
+    LoRA run loads.  Every mapped target must exist in that header AND its stored
+    type must have a fold dequantizer (the case list of
+    engine/include/strata/artifact/gguf_reader.hpp::lora_dequantize_source); a map
+    entry pointing at a missing module or an undequantizable type is a bug in the
+    map, and the fold would refuse it at load with 'no dequantizer for ggml type N'.
+    """
+
+    FIXTURE = Path(__file__).resolve().parent / "data" / "qwen4exp_geometry.json"
+    DEQUANT_TYPES = {0, 1, 30, 8, 2, 42, 20, 23, 12, 13, 14}   # lora_dequantize_source cases
+
+    @classmethod
+    def setUpClass(cls):
+        cls.geom = json.loads(cls.FIXTURE.read_text())
+
+    def test_fixture_is_the_pinned_qwen4_model(self):
+        self.assertEqual(self.geom["architecture"], "qwen4exp")
+        self.assertEqual(sum(m["count"] for m in self.geom["modules"].values()), self.geom["n_tensors"])
+
+    def test_every_mapped_target_exists_and_dequantizes(self):
+        for peft_module, target in conv.MODULE_MAPS["qwen4exp"].items():
+            name = f"blk.*.{target}.weight"
+            self.assertIn(name, self.geom["modules"],
+                          f"{peft_module} -> {target}: not in the pinned GGUF header")
+            for dims, dtype in self.geom["modules"][name]["variants"]:
+                self.assertIn(dtype, self.DEQUANT_TYPES,
+                              f"{name}: ggml type {dtype} has no fold dequantizer")
+
+    def test_gdn_fused_input_is_NOT_mapped(self):
+        # the GDN layers fuse q/k/v into attn_qkv(_gate), which the fold whitelist refuses;
+        # a PEFT module touching it must land in the unmapped list, never silently folded
+        for forbidden in ("linear_attn.in_proj_qkvz", "linear_attn.in_proj_ba", "linear_attn.in_proj_qkv"):
+            self.assertNotIn(forbidden, conv.MODULE_MAPS["qwen4exp"])
+
+    def test_qwen4_peft_key_converts_to_fused_names(self):
+        # the real Pi-LoRA shape: layer 39 (a full-attention layer of the interval-4 geometry)
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "peft"
+            a_q = np.ones((8, 2048), np.float32)
+            b_q = np.full((8192, 8), 2.0, np.float32)
+            a_v = np.ones((8, 2048), np.float32)
+            b_v = np.full((512, 8), 3.0, np.float32)
+            write_peft(src, {
+                "base_model.model.model.layers.39.self_attn.q_proj.lora_A.weight": ([8, 2048], a_q),
+                "base_model.model.model.layers.39.self_attn.q_proj.lora_B.weight": ([8192, 8], b_q),
+                "base_model.model.model.layers.39.self_attn.v_proj.lora_A.weight": ([8, 2048], a_v),
+                "base_model.model.model.layers.39.self_attn.v_proj.lora_B.weight": ([512, 8], b_v),
+            }, alpha=16.0)
+            out = Path(td) / "pi.gguf"
+            report = conv.convert(src, out, "qwen4exp", None, None, False)
+            self.assertEqual(report["pairs"], 2)
+            kv, tensors, _ = read_gguf(out)
+            self.assertEqual(kv["general.architecture"], "qwen4exp")
+            names = {t[0]: t[1] for t in tensors}
+            self.assertEqual(names["blk.39.attn_q.weight.lora_a"], [2048, 8])
+            self.assertEqual(names["blk.39.attn_q.weight.lora_b"], [8, 8192])
+            self.assertEqual(names["blk.39.attn_v.weight.lora_a"], [2048, 8])
+            self.assertEqual(names["blk.39.attn_v.weight.lora_b"], [8, 512])
+
+
 if __name__ == "__main__":
     unittest.main()
