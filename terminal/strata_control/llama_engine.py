@@ -74,6 +74,35 @@ def effective_pin() -> tuple:
     if live_ref:
         return live_ref.strip(), True
     return LLAMA_PIN.get("ref"), bool(LLAMA_PIN.get("live"))
+
+
+#: The vendored moe-cache plugin (github.com/IbrahimSiddiqui007/moe-cache, MIT): an out-of-tree
+#: ggml backend ("ACCEL" device) that keeps hot MoE experts in RAM and streams the rest O_DIRECT
+#: from disk.  Plugin source only — the author's patch series, launcher and planner are NOT
+#: integrated; provenance lives in tools/moe_cache_plugin/UPSTREAM.sha256 (tag + per-file hashes).
+MOE_CACHE_SRC_DIR = Path(__file__).resolve().parents[1] / "tools" / "moe_cache_plugin"
+
+
+def moe_cache_pin_ok() -> bool:
+    """True when the vendored plugin's BUILD_COMMIT equals the tag commit recorded in UPSTREAM.sha256.
+
+    The plugin stamps BUILD_COMMIT into its start-up log line; matching it to the pinned tag is
+    what proves a running server carries the source we reviewed — the same identity discipline as
+    the llama pack's --version check."""
+    pin_file = MOE_CACHE_SRC_DIR / "UPSTREAM.sha256"
+    build_commit = MOE_CACHE_SRC_DIR / "BUILD_COMMIT"
+    if not (pin_file.is_file() and build_commit.is_file()):
+        return False
+    tag_sha = None
+    for line in pin_file.read_text().splitlines():
+        m = re.search(r"commit ([0-9a-f]{40})", line)
+        if m:
+            tag_sha = m.group(1)
+            break
+    if not tag_sha:
+        return False
+    return build_commit.read_text().strip() == tag_sha[:9]
+
 #: The archs a pinned source build compiles for when this PC's cards cannot be read (nvidia-smi silent).
 DEFAULT_COMMIT_ARCHS = ("86",)
 

@@ -1,0 +1,922 @@
+// moe-cache plugin part: graph compute (executor graphs, GPU block, CPU).
+// Included by moe_cache_plugin.cpp (one translation unit); not compiled on its own.
+
+namespace {
+
+// MOE_CACHE_GPU_CATCH (audit A2-03, AUD-002; default ON since 0.3.6, =0 opts out; the guard is in mc_guard.h, tests/gpu_guard_test.cpp; it has not met a real
+// Vulkan failure yet: to verify on the PC by taking VRAM away between the free-memory read and the upload): ggml-vulkan reports a failed allocation or a lost
+// device by throwing a C++ exception, and nothing in the GPU block caught it, so llama_decode ended the process. Now a throw out of the block is caught:
+// the block stays on the CPU (its nodes were not silenced yet), GPU blocks wait a growing number of graphs before the next try (PLUGIN-1404: 64, 128 ... 512; off with the 5th throw), one line says why. It only helps when the GPU is still
+// usable (an allocation that failed); after a lost device llama.cpp's own GPU layers throw too, outside this code. MOE_CACHE_GPU_CATCH=2 throws once at
+// the first block (fault injection for a test run: the prompt must finish on the CPU with the same text).
+// PATCH-086: free the long-prompt block's GPU buffer. Kept graphs (MOE_CACHE_GPU_TMPL) were allocated from it, so they go too; held uploads (GPU_KEEP) are
+// their own buffers and stay. Does not throw: a failure leaves the buffer where it was.
+void gpu_release_block_buffer(moe_cache_backend_ctx * c) {
+    try {
+        for (auto & t : c->tmpls) {
+            ggml_free(t.ctx);
+        }
+        c->tmpls.clear();
+        ggml_backend_synchronize(c->gpu);
+        ggml_gallocr_free(c->galloc);
+        c->galloc = ggml_gallocr_new(ggml_backend_get_default_buffer_type(c->gpu));
+        c->blocks_ran = false;
+    } catch (...) {
+        c->blocks_ran = false;
+    }
+}
+
+// TRAPS-A: one long-prompt block ran on the CPU instead of the GPU: count it, and say so at 1, 2, 4, 8 ... (mc_fallback_note.h), without MOE_CACHE_STATS
+void note_gpu_fallback(state_t & s, const char * why) {
+    const uint64_t n = ++s.gpu_fallbacks;
+    if (mcfb::should_print(n)) {
+        fprintf(stderr, "%s\n", mcfb::running_line(n, why).c_str());
+    }
+}
+
+// After a GPU call threw: no more GPU blocks or hybrid groups, and wait (without throwing) for anything the GPU may still be doing with our buffers.
+// PLUGIN-1404: the GPU blocks are not off for good: they wait a growing number of graphs (mcguard::throw_backoff_graphs) and are tried again; the hybrid
+// bank (its allocator may be in an unknown state) stays off. After too many throws the GPU blocks stay off.
+void gpu_failed_cleanup(moe_cache_backend_ctx * c, state_t & s) {
+    unsigned long long wait = mcguard::throw_backoff_graphs(++c->gpu_throw_fails);
+    if (c->galloc_in_alloc) {
+        wait = 0;                       // an allocation-time throw ends the GPU blocks (see below)
+    }
+    if (wait == 0) {
+        c->gpu_failed = true;
+        fprintf(stderr, "moe-cache: the GPU block threw %d times: GPU blocks stay off for the rest of this run\n", c->gpu_throw_fails);
+    } else {
+        c->gpu_retry_at = s.graphs.load() + wait;
+        fprintf(stderr, "moe-cache: GPU block throw %d: blocks stay on the CPU for %llu graphs, then the GPU is tried again\n", c->gpu_throw_fails, wait);
+    }
+    c->hybrid_failed = true;
+    for (auto & h : c->held) {          // PLUGIN-1404: the keeper marks an upload filled before the copy runs; after a throw it may be half done
+        h.filled = false;
+    }
+    for (auto & h : c->alt.held) {
+        h.filled = false;
+    }
+    if (c->alt.gpu) {                   // a throw on the second card: the card guard has put the first card back, the second may still be working with our buffers
+        try {
+            ggml_backend_synchronize(c->alt.gpu);
+        } catch (...) {
+        }
+    }
+    if (c->gpu) {
+        try {
+            ggml_backend_synchronize(c->gpu);
+        } catch (...) {
+        }
+        if (c->galloc_in_alloc) {       // the throw came out of the allocator's buffer growth: its old buffer is already freed, so that allocator is not freed or reused
+            // The old allocator is leaked on purpose (its freed buffer must not be freed again). If the throw came after an earlier chunk of the same growth
+            // was allocated, that chunk is lost too (ggml drops the pointer): VRAM leak, not repairable here, not tested (needs a host allocation failure
+            // inside the Vulkan buffer allocator). So an allocation-time throw ends the GPU blocks for the run: the leak can happen once.
+            c->gpu_failed = true;
+            // The card guard has put the first card back by now: find the card the allocator belongs to.
+            ggml_gallocr_t bad = c->galloc_in_alloc;
+            c->galloc_in_alloc = nullptr;
+            if (bad == c->galloc) {
+                c->galloc = nullptr;        // no replacement: GPU blocks are off now, and ggml_gallocr_new asserts when the host is out of memory
+                for (auto & tm : c->tmpls) {    // kept graphs were allocated from the freed buffer
+                    ggml_free(tm.ctx);
+                }
+                c->tmpls.clear();
+                c->blocks_ran = false;
+            } else if (bad == c->alt.galloc && c->alt.gpu) {
+                c->alt.galloc = nullptr;
+                for (auto & tm : c->alt.tmpls) {
+                    ggml_free(tm.ctx);
+                }
+                c->alt.tmpls.clear();
+            }
+        }
+    }
+    for (ggml_context * x : c->inflight) {      // PREFILL-622: the contexts the throw left behind (after the sync: the GPU graphs that used them are done)
+        ggml_free(x);
+    }
+    c->inflight.clear();
+}
+
+bool gpu_segment_guarded(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int first, int last, std::vector<ggml_tensor *> & seg) {
+    static const int catch_mode = mcguard::catch_mode(getenv("MOE_CACHE_GPU_CATCH"));
+    static bool injected = false;
+    return mcguard::guarded(catch_mode, injected, [&] {
+        const bool ok = gpu_segment(c, s, cg, first, last, seg);
+        shared_gpu_account(c, s);       // CACHE-149: no-op unless the GPU shares system RAM
+        return ok;
+    }, [&](const char * what) {
+        fprintf(stderr, "moe-cache: the GPU block threw (%s): this block runs on the CPU (MOE_CACHE_GPU_CATCH=0 turns this guard off)\n", what);
+        gpu_failed_cleanup(c, s);
+        seg.clear();
+        c->seg_why = "the GPU block threw an error";
+    });
+}
+
+// hybrid_group with the same guard (PREFILL-172). The group's inputs and outputs are only written after the GPU graph finished (the CPU part writes the
+// miss rows, the copy-back writes the hit rows), and a group that returns false is computed again completely by the executor / stock path, so a throw
+// at any point leaves nothing the CPU path does not overwrite. MOE_CACHE_GPU_CATCH=2 injects one fault here too (its own once-flag).
+bool hybrid_group_guarded(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg, int first, int & last_out) {
+    static const int catch_mode = mcguard::catch_mode(getenv("MOE_CACHE_GPU_CATCH"));
+    static bool injected = false;
+    int last = last_out;
+    const bool ok = mcguard::guarded(catch_mode, injected, [&] { return hybrid_group(c, s, cg, first, last); }, [&](const char * what) {
+        fprintf(stderr, "moe-cache: the hybrid GPU block threw (%s): this and later groups run on the CPU (MOE_CACHE_GPU_CATCH=0 turns this guard off)\n", what);
+        gpu_failed_cleanup(c, s);
+    });
+    if (ok) {
+        last_out = last;
+    }
+    return ok;
+}
+
+// Last check before llama.cpp's own kernels read the experts: every expert a MUL_MAT_ID of this graph uses must be complete and in RAM. Waits for
+// experts still being read; an expert that is not in RAM at all (should never happen: eviction protects the whole graph) is loaded again with a
+// one-time message instead of being read as decommitted memory (Windows: access violation, PC 2026-10-27) or zeros (Linux: wrong output).
+void cpu_path_check(state_t & s, ggml_cgraph * cg) {
+    const int n_all = ggml_graph_n_nodes(cg);
+    for (int i = 0; i < n_all; i++) {
+        ggml_tensor * nd = ggml_graph_node(cg, i);
+        if (nd->op != GGML_OP_MUL_MAT_ID) {
+            continue;            // also the ops the GPU block took over (switched to NONE)
+        }
+        const auto it = s.by_tensor.find(nd->src[0]);
+        if (it == s.by_tensor.end()) {
+            continue;
+        }
+#ifndef MOE_CACHE_TEST_MUTANT_NO_STEPASIDE_WAIT     // CI only: the mutant drops every wait before llama.cpp's CPU path, this one too (else it masks the missing step-aside wait)
+        exec_wait_loaded(s, nd);
+#endif
+        const tinfo_t & ti = *s.tensors[(size_t) it->second];
+        const ggml_tensor * ids = nd->src[2];
+        std::vector<int> cnt((size_t) ti.n_expert, 0);
+        int missing = 0;
+        {
+            std::lock_guard<std::mutex> lk(s.mu);
+            for (int64_t t = 0; t < ids->ne[1]; t++) {
+                for (int64_t k = 0; k < ids->ne[0]; k++) {
+                    const int32_t e = *(const int32_t *) ((const char *) ids->data + k * ids->nb[0] + t * ids->nb[1]);
+                    if (e < 0 || e >= ti.n_expert) {
+                        continue;
+                    }
+                    cnt[(size_t) e] = 1;
+                    const node_t & n = s.nodes[(size_t) (ti.node0 + e)];
+                    missing += (n.resident || n.mapped) ? 0 : 1;
+                }
+            }
+        }
+        if (missing) {
+            static std::atomic<int> said{0};
+            if (said++ == 0) {
+                fprintf(stderr, "moe-cache: internal: %d expert(s) of %s (%lld tokens) were not in RAM when llama.cpp was about to read them; loaded again "
+                        "(output stays correct; please report this line)\n", missing, nd->src[0]->name, (long long) ids->ne[1]);
+            }
+            s.cpu_check_reloads++;
+            s.prepare_group(std::vector<int>{ it->second }, cnt, false);
+        }
+    }
+}
+
+enum ggml_status exec_run_graph(moe_cache_backend_ctx * c, state_t & s, ggml_cgraph * cg) {
+    g_tiled_cache = s.tiled_cache;
+    g_tiled_run++;
+    if (!s.pool) {
+        const int n = s.exec_threads > 0 ? s.exec_threads : (c->n_threads > 0 ? c->n_threads : 1);
+        s.exec_pool_n = n;
+        static const std::vector<int> pins = pin_cpus();
+        std::vector<int> cpus;
+        for (int i = 1; i < n; i++) {
+            cpus.push_back(pins.size() >= (size_t) n ? pins[(size_t) i] : -1);
+        }
+        int extra = 0;
+#ifdef __linux__
+        if (s.exec_ecores > 0) {
+            std::ifstream f("/sys/devices/cpu_atom/cpus");
+            std::string txt;
+            if (f && std::getline(f, txt)) {
+                size_t i = 0;
+                while (i < txt.size() && extra < s.exec_ecores) {
+                    int a = atoi(txt.c_str() + i), b = a;
+                    while (i < txt.size() && isdigit((unsigned char) txt[i])) { i++; }
+                    if (i < txt.size() && txt[i] == '-') {
+                        i++;
+                        b = atoi(txt.c_str() + i);
+                        while (i < txt.size() && isdigit((unsigned char) txt[i])) { i++; }
+                    }
+                    for (int cpu = a; cpu <= b && extra < s.exec_ecores; cpu++) { cpus.push_back(cpu); extra++; }
+                    while (i < txt.size() && !isdigit((unsigned char) txt[i])) { i++; }
+                }
+            }
+        }
+#else
+        // no sysfs: the launcher passes the efficiency cores as a mask (Windows: GetLogicalProcessorInformationEx, lowest efficiency class)
+        if (s.exec_ecores > 0) {
+            if (const char * m = getenv("MOE_CACHE_ECORE_MASK"); m && !mcenv::is_off(m)) {     // TRAPS-D: "off" was read as hex digits
+                for (int cpu : mask_cpus(m)) {
+                    if (extra >= s.exec_ecores) {
+                        break;
+                    }
+                    cpus.push_back(cpu);
+                    extra++;
+                }
+            }
+        }
+#endif
+        s.pool.reset(new exec_pool_t());
+        if (s.exec_ccd) {      // DECODE-923: an explicit CPU pin, efficiency cores or CPU_PIN=off keep today's placement
+            const char * off = getenv("MOE_CACHE_CPU_PIN");
+            const bool try_read = pins.empty() && extra == 0 && !mcenv::is_off(off);
+            const char * why = mcccd::setup(try_read ? mcccd::read_topology() : mcccd::topo_t(), !pins.empty(), extra, off, n, s.pool->ccd, cpus);
+            if (why) {
+                fprintf(stderr, "moe-cache: CCD split not used: %s\n", why);
+            } else {
+                fprintf(stderr, "moe-cache: CCD split on: %d L3 groups, %s\n", s.pool->ccd.n_groups(), mcccd::describe(s.pool->ccd).c_str());
+            }
+        }
+        s.pool->start(cpus, (int) cpus.size());
+        fprintf(stderr, "moe-cache: executor pool: %d compute threads (%d on efficiency cores)\n", (int) cpus.size() + 1, extra);
+    }
+    mcccd::thread_mask_t ccd_caller;      // DECODE-923: the calling thread stays on its own core of group 0 during this graph; its old mask comes back at the end
+    if (s.pool->ccd.n_groups()) {
+        ccd_caller.bind(s.pool->ccd.caller_cpus);
+    }
+    if (CPU().set_n_threads) {
+        CPU().set_n_threads(c->cpu, 1);       // the small nodes between the matrix products need no pool
+    }
+    const int n = ggml_graph_n_nodes(cg);
+    std::vector<int> batch;
+    enum ggml_status st = GGML_STATUS_SUCCESS;
+    for (int i = 0; i < n && st == GGML_STATUS_SUCCESS; i++) {
+        if (mcabort::stop_requested(mcabort::global())) {      // SERVER-012: a cancelled request does not finish the micro-batch
+            st = GGML_STATUS_ABORTED;
+            break;
+        }
+        ggml_tensor * nd = ggml_graph_node(cg, i);
+        if (nd->op == GGML_OP_MUL_MAT_ID && s.by_tensor.find(nd->src[0]) != s.by_tensor.end() && !c->hybrid_failed && hybrid_init(c, s)) {
+            st = exec_run_nodes(c, cg, batch);
+            batch.clear();
+            if (st != GGML_STATUS_SUCCESS) {
+                break;                 // AUD-007: a real ABORTED / ALLOC_FAILED must not be overwritten by the next (empty, successful) exec_run_nodes below
+            }
+            int last = i;
+            if (st == GGML_STATUS_SUCCESS && hybrid_group_guarded(c, s, cg, i, last)) {
+                i = last;
+                continue;
+            }
+        }
+        if (nd->op == GGML_OP_MUL_MAT_ID && s.by_tensor.find(nd->src[0]) != s.by_tensor.end() && !stock_uses_tiled(nd)) {
+            st = exec_run_nodes(c, cg, batch);
+            batch.clear();
+            if (st != GGML_STATUS_SUCCESS) {
+                break;
+            }
+            const int j2 = s.exec_fuse && !s.exec_check && s.pool ? exec_fuse_partner(s, cg, i, n) : -1;
+            if (j2 >= 0) {
+                exec_prep_t two[2];
+                exec_prep_op(s, nd, nullptr, 0, two[0]);
+                exec_prep_op(s, ggml_graph_node(cg, j2), nullptr, 1, two[1], &two[0]);
+                static const bool fuse_any = mcenv::env_on("MOE_CACHE_EXEC_FUSE_ANY");
+                const bool same = fuse_any || two[0].dot == two[1].dot;
+                exec_run_prepared(s, two, same ? 2 : 1);
+                if (!same) {
+                    exec_run_prepared(s, two + 1, 1);
+                }
+                for (int k = i + 1; k < j2; k++) {
+                    batch.push_back(k);        // views in between: no work, kept in graph order
+                }
+                i = j2;
+                continue;
+            }
+            exec_one_op(s, nd);
+            if (s.exec_check) {
+                const size_t nb = ggml_nbytes(nd);
+                std::vector<char> mine((const char *) nd->data, (const char *) nd->data + nb);
+                memset(nd->data, 0, nb);
+                exec_run_nodes(c, cg, std::vector<int>{ i });
+                s.exec_checked++;
+                if (memcmp(mine.data(), nd->data, nb) != 0) {
+                    if (++s.exec_mismatch <= 8) {   // say where: weight type, tokens in the batch, first differing value
+                        const float * x = (const float *) mine.data(), * y = (const float *) nd->data;
+                        size_t k = 0;
+                        while (k + 1 < nb / sizeof(float) && x[k] == y[k]) { k++; }
+                        fprintf(stderr, "moe-cache: executor mismatch %s: type %s, %lld tokens, %lld picks, first at float %zu: %.9g vs %.9g\n", nd->name,
+                                ggml_type_name(nd->src[0]->type), (long long) nd->ne[2], (long long) nd->src[2]->ne[0], k, x[k], y[k]);
+                        // recompute that one value by hand with llama.cpp's kernel: which side is the odd one out, and for which expert
+                        const ggml_tensor * w = nd->src[0], * a = nd->src[1], * idt = nd->src[2];
+                        const int64_t r = (int64_t) k % nd->ne[0], slot = ((int64_t) k / nd->ne[0]) % nd->ne[1], t = (int64_t) k / (nd->ne[0] * nd->ne[1]);
+                        const int32_t e = *(const int32_t *) ((const char *) idt->data + slot * idt->nb[0] + t * idt->nb[1]);
+                        const ggml_type_traits_cpu * tt = cpu_traits(w->type);
+                        std::vector<uint8_t> col(ggml_row_size(tt->vec_dot_type, a->ne[0]) + 64);
+                        const float * af = (const float *) ((const char *) a->data + (slot % a->ne[1]) * a->nb[1] + t * a->nb[2]);
+                        cpu_traits(tt->vec_dot_type)->from_float(af, col.data(), a->ne[0]);
+                        float v = 0;
+                        tt->vec_dot((int) w->ne[0], &v, 0, (const char *) w->data + (size_t) e * w->nb[2] + (size_t) r * w->nb[1], 0, col.data(), 0, 1);
+                        int same_e = 0;
+                        for (int64_t tt2 = 0; tt2 < idt->ne[1]; tt2++) for (int64_t s2 = 0; s2 < idt->ne[0]; s2++)
+                            same_e += *(const int32_t *) ((const char *) idt->data + s2 * idt->nb[0] + tt2 * idt->nb[1]) == e;
+                        fprintf(stderr, "moe-cache:   row %lld, pick %lld, token %lld, expert %d (picked %d times in this batch); by hand %.9g -> %s; activation type %s, ne1 %lld\n",
+                                (long long) r, (long long) slot, (long long) t, e, same_e, v, v == x[k] ? "matches the executor" : v == y[k] ? "matches stock" : "matches neither",
+                                ggml_type_name(a->type), (long long) a->ne[1]);
+                        if (g_exec_last.nd == nd) {
+                            // the executor's own input column for this value (still in its buffer) and its kernel, run now on this thread
+                            const char * ec = g_exec_last.base + (size_t) (slot % a->ne[1]) * g_exec_last.stride_i11 + (size_t) t * g_exec_last.stride_tok;
+                            const size_t rs = ggml_row_size(tt->vec_dot_type, a->ne[0]);
+                            const bool same = memcmp(ec, col.data(), rs) == 0;
+                            float v2 = 0;
+                            g_exec_last.dot((int) w->ne[0], &v2, 0, (const char *) w->data + (size_t) e * w->nb[2] + (size_t) r * w->nb[1], 0, ec, 0, 1);
+                            const bool was_late = std::find(g_exec_last.late.begin(), g_exec_last.late.end(), e) != g_exec_last.late.end();
+                            fprintf(stderr, "moe-cache:   executor's column %s a fresh conversion%s; executor's kernel on it now %.9g -> %s; expert %d %s when the op "
+                                    "started (%zu of the op's experts were)\n", same ? "equals" : "DIFFERS FROM", g_exec_last.dot == tt->vec_dot ? "" : " (other kernel)",
+                                    v2, v2 == x[k] ? "matches the executor" : v2 == y[k] ? "matches stock" : "matches neither", e,
+                                    was_late ? "was STILL LOADING" : "was complete", g_exec_last.late.size());
+                        }
+                    }
+                    memcpy(nd->data, mine.data(), nb);
+                }
+            }
+        } else {
+#ifndef MOE_CACHE_TEST_MUTANT_NO_TILED_WAIT    // CI only: a build without this wait must fail the delayed-read batch-8 KL step (T39)
+            if (nd->op == GGML_OP_MUL_MAT_ID && s.by_tensor.find(nd->src[0]) != s.by_tensor.end()) {
+                exec_wait_loaded(s, nd);   // left to llama.cpp (tiled): its experts may still be filling (reads are asynchronous in executor graphs)
+            }
+#endif
+            batch.push_back(i);
+        }
+    }
+    if (st == GGML_STATUS_SUCCESS) {
+        st = exec_run_nodes(c, cg, batch);
+    }
+    if (st == GGML_STATUS_SUCCESS && mcabort::stop_requested(mcabort::global())) {   // the last op may have been cut short: its output is not valid
+        st = GGML_STATUS_ABORTED;
+    }
+    s.route_ids.clear();
+    return st;
+}
+
+void be_sync(ggml_backend_t backend);
+void be_forward_abort(moe_cache_backend_ctx * c);
+
+enum ggml_status be_compute_run(ggml_backend_t backend, ggml_cgraph * cg) {
+    auto * c = (moe_cache_backend_ctx *) backend->context;
+    state_t & s = S();
+    static const bool seg_times = mcenv::env_on("MOE_CACHE_SEG_TIMES");
+    static const bool e1 = seg_times && mcenv::env_on("MOE_CACHE_E1_TIMES");
+    auto now_ns = [] { return (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    if (seg_times) {
+        const uint64_t t = now_ns(), last = s.last_exit_ns.load();
+        if (last && t - last < 5000000000ull) {       // longer: the server was idle between two requests
+            const uint64_t d = t - last;
+            const int b = d < 200000 ? 0 : d < 1000000 ? 1 : d < 5000000 ? 2 : 3;
+            s.ns_gap += d; s.n_gap++; s.gap_b_ns[b] += d; s.gap_b_n[b]++;
+            const uint64_t f = state_t::process_faults(), df = f - s.last_exit_faults.load();
+            s.gap_faults += df;
+            s.entry_faults = f;
+            if (e1) {
+                const uint64_t cp = state_t::cpu_ns(false), ct = state_t::cpu_ns(true);
+                s.e1_gap_cpu_ns += cp - s.e1_last_cpu.load(); s.e1_gap_tcpu_ns += ct - s.e1_last_tcpu.load();
+                s.e1_ent_cpu = cp; s.e1_ent_tcpu = ct;
+                e1s::enter();
+            }
+            int lo = 0;
+            for (int k = 1; k < 4; k++) { if (s.top_gap_ns[k] < s.top_gap_ns[lo]) lo = k; }
+            if (d > s.top_gap_ns[lo]) { s.top_gap_ns[lo] = d; s.top_gap_graph[lo] = s.graphs.load(); s.top_gap_faults[lo] = df; }
+        }
+    }
+    const uint64_t sy0 = seg_times ? now_ns() : 0;
+    be_sync(backend);   // N15: inputs read asynchronously from the GPU (be_cpy_tensor_async) must have arrived
+    if (seg_times) {
+        s.ns_sync += now_ns() - sy0;
+    }
+    const auto t_in = std::chrono::steady_clock::now();
+    struct total_t { state_t & s; std::chrono::steady_clock::time_point t; bool times; bool e1;
+                     ~total_t() { s.ns_total += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t).count();
+                                  if (times) { e1s::exit_graph(); s.last_exit_ns = (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); const uint64_t f = state_t::process_faults(); s.last_exit_faults = f; if (s.entry_faults) s.in_faults += f - s.entry_faults; if (e1) { const uint64_t cp = state_t::cpu_ns(false), ct = state_t::cpu_ns(true); s.e1_last_cpu = cp; s.e1_last_tcpu = ct; if (s.e1_ent_cpu) { s.e1_in_cpu_ns += cp - s.e1_ent_cpu.load(); s.e1_in_tcpu_ns += ct - s.e1_ent_tcpu.load(); } } } } } total_guard{ s, t_in, seg_times, e1 };
+    struct graph_scope_t { state_t & s; bool on;
+                           graph_scope_t(state_t & st) : s(st), on(st.rb_on) { if (on) { s.graph_enter(); } }
+                           ~graph_scope_t() { if (on) { s.graph_leave(); } } } graph_scope{ s };   // the idle rebalance stops while a graph runs
+    if (!c->cpu) {
+        c->cpu = ggml_backend_dev_init(CPU().dev, nullptr);
+    }
+    mcabort::begin_graph(mcabort::global());
+    be_forward_abort(c);
+    if (c->tp_n != c->n_threads && c->tp2 && c->tp2_n == c->n_threads && CPU().set_tp) {
+        // back to the other thread count (-t for decode, -tb for prompts): reuse its threadpool instead of joining and starting all threads again
+        std::swap(c->tp, c->tp2);
+        std::swap(c->tp_n, c->tp2_n);
+        CPU().set_tp(c->cpu, c->tp);    // pauses the other one
+    }
+    if (c->tp_n != c->n_threads && CPU().tp_new && CPU().set_tp) {
+        if (c->tp2 && CPU().tp_free) {
+            CPU().tp_free(c->tp2);         // not the one the backend holds
+        }
+        c->tp2 = c->tp;                    // keep the current one for the next switch back
+        c->tp2_n = c->tp_n;
+        ggml_threadpool_params tpp;
+        memset(&tpp, 0, sizeof(tpp));
+        tpp.n_threads = c->n_threads;
+        {   // LAUNCHER-1464 follow-up (R22): the expert threads follow llama.cpp's thread settings of the pool this thread count belongs to (decode: -C -Cr
+            // --cpu-strict --prio --poll; prompt batches with their own -tb: the -batch forms; mc_args.h role_params). They were fixed at normal / 50 / auto pin.
+            const mcargs::server_args & sa = server_args();
+            bool same_count = false;
+            const mcargs::server_args::cpu_params_t & cp = mcargs::role_params(sa, c->n_threads, &same_count);
+            const bool batch = &cp == &sa.cpu_batch;
+            tpp.prio = cp.prio_set ? (enum ggml_sched_priority) cp.prio : GGML_SCHED_PRIO_NORMAL;
+            tpp.poll = cp.poll_set ? cp.poll : 50;
+            static const std::vector<int> pins = pin_cpus();        // MOE_CACHE_CPU_MASK or the automatic performance-core pin; g_pin_off: MOE_CACHE_CPU_PIN=off
+            const std::vector<int> llama_cpus = (g_pin_off || g_pin_env) ? std::vector<int>() : mcargs::cpus_from_llama(cp.mask, cp.range, GGML_MAX_N_THREADS);
+            std::string how;
+            if (!llama_cpus.empty()) {
+                // llama.cpp's own mask with its own --cpu-strict: ggml spreads the threads over the mask (strict: one CPU each, in turn), as for llama.cpp's threads
+                for (int p : llama_cpus) {
+                    tpp.cpumask[p] = true;
+                }
+                tpp.strict_cpu = cp.strict;
+                how = "on the " + std::to_string(llama_cpus.size()) + " CPUs of llama.cpp's " + (batch ? "-Cb / -Crb" : "-C / -Cr") +
+                      (cp.strict ? ", one CPU per thread (--cpu-strict 1)" : ", any of them per thread");
+            } else if (!pins.empty() && (size_t) c->n_threads <= pins.size()) {
+                for (int i = 0; i < c->n_threads; i++) {
+                    if (pins[(size_t) i] >= 0 && pins[(size_t) i] < GGML_MAX_N_THREADS) {
+                        tpp.cpumask[pins[(size_t) i]] = true;
+                    }
+                }
+                tpp.strict_cpu = true;
+                how = std::string("pinned to ") + std::to_string(c->n_threads) + " " + g_pin_src;
+            }
+            // said once per pool (at most a decode and a batch pool)
+            static int said_n[2] = { -1, -1 };
+            if (said_n[batch] != c->n_threads) {
+                said_n[batch] = c->n_threads;
+                fprintf(stderr, "moe-cache: %s expert threads (%d)%s%s%s; MOE_CACHE_CPU_MASK / MOE_CACHE_POLL / MOE_CACHE_CPU_PIN=off override\n",
+                        batch ? "prompt-batch" : "compute", c->n_threads, how.empty() ? " not pinned" : (" " + how).c_str(),
+                        cp.prio_set ? (", priority " + std::to_string(cp.prio) + " (--prio" + (batch ? "-batch)" : ")")).c_str() : "",
+                        cp.poll_set ? (", poll " + std::to_string(cp.poll) + " (--poll" + (batch ? "-batch)" : ")")).c_str() : "");
+                if (same_count && (sa.cpu_batch.has_mask() || sa.cpu_batch.prio_set || sa.cpu_batch.poll_set || sa.cpu_batch.strict_set)) {
+                    fprintf(stderr, "moe-cache: -t and -tb are the same number, so the expert threads cannot tell prompt batches from decode: they follow the "
+                                    "decode settings (-C / --prio / --poll), not the -batch ones\n");
+                }
+            }
+        }
+        if (const char * v = getenv("MOE_CACHE_POLL")) {
+            tpp.poll = (uint32_t) atoi(v);
+        }
+        c->tp = CPU().tp_new(&tpp);
+        c->tp_n = c->n_threads;
+        CPU().set_tp(c->cpu, c->tp);
+    }
+    if (CPU().set_n_threads) {
+        CPU().set_n_threads(c->cpu, c->n_threads);
+    }
+
+    s.graphs++;
+    s.route_ids.clear();     // AUD-008: nothing from an earlier graph (the ids tensor's address is reused) may route this one
+    {
+        static bool reported = false;
+        if (!reported) {
+            reported = true;
+            print_capabilities(s);
+        }
+    }
+    if (!s.cache_on) {
+        for (int i = 0; i < ggml_graph_n_nodes(cg); i++) {
+            if (ggml_graph_node(cg, i)->op == GGML_OP_MUL_MAT_ID) {
+                s.ops++;
+            }
+        }
+    }
+    struct group_t { int first; int last; int n_tok; };
+    std::vector<group_t> groups_found;
+    bool exec_graph = s.cache_on && exec_eligible(s, cg);
+    // --fast (routing) and --hybrid live in the executor path: when asked for explicitly they keep it, whatever the weight type
+    static const bool hybrid_asked = hybrid_requested();
+    if (exec_graph && !s.exec_force && !(s.route_mode || s.fewer > 0) && !hybrid_asked) {
+        // the executor only pays for weights whose dot product is compute-bound (IQ types, Q2_0: our kernels and parallel reads win); for K-quants
+        // and legacy types llama.cpp's own (repacked) kernels are faster even while some experts still have to be read
+        // (Qwen3.6-35B Q4_K_M at 12 GB: 7.8 tok/s with the executor, 17.2 without)
+        bool heavy = false;
+        const int n_all = ggml_graph_n_nodes(cg);
+        for (int i = 0; i < n_all && !heavy; i++) {
+            const ggml_tensor * nd = ggml_graph_node(cg, i);
+            if (nd->op == GGML_OP_MUL_MAT_ID && s.by_tensor.find(nd->src[0]) != s.by_tensor.end()) {
+                const ggml_type wt = nd->src[0]->type;
+                heavy = wt == GGML_TYPE_IQ1_S || wt == GGML_TYPE_IQ1_M || wt == GGML_TYPE_IQ2_XXS || wt == GGML_TYPE_IQ2_XS || wt == GGML_TYPE_IQ2_S ||
+                        wt == GGML_TYPE_IQ3_XXS || wt == GGML_TYPE_IQ3_S || wt == GGML_TYPE_Q2_0;
+            }
+        }
+        if (!heavy) {
+            exec_graph = false;
+        }
+    }
+    size_t exec_jobs = 0;          // reads queued for this graph
+    bool piped = false;            // N23-F3: some group's reads were queued for the reader threads (long-prompt block)
+    bool exec_heavy = false;       // weights whose dot product is compute-bound (IQ types, Q2_0)
+    if (s.cache_on) {
+        if (!s.preload_done) {
+#ifdef _WIN32
+            s.release_model_pages();
+#endif
+            s.preload();
+            s.drop_readahead();      // CACHE-058 (MOE_CACHE_DROP_READAHEAD=1, default off)
+        }
+        s.begin_graph();       // the experts of every group below stay protected until the next graph
+        const int n_nodes = ggml_graph_n_nodes(cg);
+        std::vector<char> done((size_t) n_nodes, 0);
+        for (int i = 0; i < n_nodes; i++) {
+            ggml_tensor * node = ggml_graph_node(cg, i);
+            if (done[i] || node->op != GGML_OP_MUL_MAT_ID || s.by_tensor.find(node->src[0]) == s.by_tensor.end()) {
+                continue;
+            }
+            ggml_tensor * ids = node->src[2];
+            for (int k = 0; k < i; k++) {
+                if (ggml_graph_node(cg, k) == ids) {
+                    fprintf(stderr, "moe-cache: ids tensor is computed inside the same split, not supported\n");
+                    abort();
+                }
+            }
+            // test switch: picks 1..N-1 of every token repeat pick 0, as a GPU top-k fed NaN router scores does (CPU runners never produce it).
+            // Stock and the executor (and MOE_CACHE_EXEC_CHECK) then see the same repeated ids; CI checks that nothing crashes or differs.
+            static const int test_dup = [] { const char * v = getenv("MOE_CACHE_TEST_DUP_IDS"); return v ? atoi(v) : 0; }();
+            if (test_dup > 1 && ids->type == GGML_TYPE_I32) {
+                for (int64_t t = 0; t < ids->ne[1]; t++) {
+                    const char * row = (const char *) ids->data + t * ids->nb[1];
+                    for (int64_t u = 1; u < std::min<int64_t>(test_dup, ids->ne[0]); u++) {
+                        *(int32_t *) (row + u * ids->nb[0]) = *(const int32_t *) row;
+                    }
+                }
+            }
+            std::vector<int> tidx;
+            std::vector<int> used((size_t) node->src[0]->ne[2], 0);
+            for (int j = i; j < n_nodes; j++) {
+                ggml_tensor * n2 = ggml_graph_node(cg, j);
+                if (n2->op != GGML_OP_MUL_MAT_ID || n2->src[2] != ids) {
+                    continue;
+                }
+                auto it2 = s.by_tensor.find(n2->src[0]);
+                if (it2 == s.by_tensor.end()) {
+                    continue;
+                }
+                if (std::find(tidx.begin(), tidx.end(), it2->second) == tidx.end()) {
+                    tidx.push_back(it2->second);
+                }
+                done[j] = 1;
+                s.ops++;
+            }
+            const int64_t n_used = ids->ne[0];
+            const int64_t n_tok = ids->ne[1];
+            for (int64_t t = 0; t < n_tok; t++) {
+                for (int64_t u = 0; u < n_used; u++) {
+                    const int32_t e = *(const int32_t *) ((const char *) ids->data + u * ids->nb[0] + t * ids->nb[1]);
+                    if (e >= 0 && e < (int32_t) used.size()) {
+                        used[(size_t) e]++;
+                    }
+                }
+            }
+            groups_found.push_back({ i, 0, (int) n_tok });
+            for (int j = 0; j < n_nodes; j++) {
+                if (done[j] && ggml_graph_node(cg, j)->src[2] == ids) {
+                    groups_found.back().last = j;
+                }
+            }
+            const auto p0 = std::chrono::steady_clock::now();
+            s.cur_decode = n_tok == 1;
+            s.cur_ntok = n_tok;
+            if (n_tok == 1 && g_vram_watch.on) {
+                g_vram_watch.end_prompt();
+            }
+            s.cur_scan = mclru::is_scan_batch(n_tok, s.scan_tokens);
+            if (s.trace_f && n_tok == 1) {
+                int16_t hdr[2] = { (int16_t) s.tensors[tidx[0]]->layer, (int16_t) n_used };
+                bool bad = fwrite(hdr, sizeof(int16_t), 2, s.trace_f) != 2;     // (int16 ids: expert counts per layer stay far below 32767 in real models)
+                for (int64_t u = 0; u < n_used && !bad; u++) {
+                    const int16_t e = (int16_t) *(const int32_t *) ((const char *) ids->data + u * ids->nb[0]);
+                    bad = fwrite(&e, sizeof(int16_t), 1, s.trace_f) != 1;
+                }
+                if (bad) {      // the trace is analysis data only: stop writing rather than leave a half-written record; the handle is closed here, so finish() finds none
+                    fprintf(stderr, "moe-cache: expert-id trace: a write failed; the trace stops here, what was written is kept\n");
+                    std::fclose(s.trace_f);     // close before clearing the pointer, or the handle would leak for the rest of the run
+                    s.trace_f = nullptr;
+                }
+            }
+            {
+                const ggml_type wt = s.tensors[(size_t) tidx[0]]->tensor->type;
+                exec_heavy = exec_heavy || wt == GGML_TYPE_IQ1_S || wt == GGML_TYPE_IQ1_M || wt == GGML_TYPE_IQ2_XXS || wt == GGML_TYPE_IQ2_XS ||
+                             wt == GGML_TYPE_IQ2_S || wt == GGML_TYPE_IQ3_XXS || wt == GGML_TYPE_IQ3_S || wt == GGML_TYPE_Q2_0;
+            }
+            if ((s.route_mode || s.fewer > 0) && exec_graph && n_tok <= s.exec_maxcol && !tidx.empty() && n_used >= 3) {
+                const tinfo_t & t0 = *s.tensors[(size_t) tidx[0]];
+                // MOE_CACHE_ROUTE_DROP (default 2; --fast=2 sets 4, RESULTS 53): the lowest-ranked picks that may be skipped; at least half are always honoured
+                const int keep = s.route_keep >= 0 ? (int) std::min<int64_t>(s.route_keep, n_used) : (int) std::max<int64_t>(n_used - s.route_drop, (n_used + 1) / 2);
+                s.step_touch(n_tok, t0.layer);
+                int64_t blk_changed = 0;                // picks this block changed: added to the current decode step below
+                std::vector<int32_t> eff((size_t) (n_used * n_tok));
+                for (int64_t t = 0; t < n_tok; t++) {
+                    for (int64_t u = 0; u < n_used; u++) {
+                        const int32_t e = *(const int32_t *) ((const char *) ids->data + u * ids->nb[0] + t * ids->nb[1]);
+                        eff[(size_t) (t * n_used + u)] = e;
+                    }
+                    // B3: the lowest-ranked picks are given up whether or not they are in RAM (at least half of the picks always stay)
+                    const int keep_fewer = s.fewer > 0 ? (int) std::max<int64_t>(n_used - s.fewer, (n_used + 1) / 2) : (int) n_used;
+                    for (int64_t u = keep_fewer; u < n_used; u++) {
+                        const int32_t e = eff[(size_t) (t * n_used + u)];
+                        if (e < 0 || e >= (int32_t) t0.n_expert) continue;
+                        s.fewer_considered++;
+                        if (e < (int32_t) used.size() && used[(size_t) e] > 0) used[(size_t) e]--;
+                        eff[(size_t) (t * n_used + u)] = -1;
+                        s.fewer_dropped++;
+                        blk_changed++;
+                    }
+                    for (int64_t u = keep; s.route_mode && u < n_used; u++) {
+                        const int32_t e = eff[(size_t) (t * n_used + u)];
+                        if (e < 0 || e >= (int32_t) t0.n_expert) continue;
+                        s.route_considered++;
+                        if (s.nodes[(size_t) (t0.node0 + e)].resident) continue;     // in RAM (or already being read): use it
+                        // skip only: the "subst" mode (a different resident expert in its place: wrong weights, no gate) was removed (owner 2026-11-20)
+                        if (e < (int32_t) used.size() && used[(size_t) e] > 0) used[(size_t) e]--;
+                        eff[(size_t) (t * n_used + u)] = -1;
+                        s.route_skipped++;
+                        blk_changed++;
+                    }
+                }
+                s.step_add((uint32_t) blk_changed);
+                s.route_ids[ids] = std::move(eff);
+            }
+            // N23-F3: a long-prompt block's misses are read by the reader threads while gpu_segment uploads the experts already in RAM (it waits for
+            // each expert's flag before copying it); before this the whole fill finished first (34k prompt, PC: fill 32 s, then upload 22 s, serial).
+            // MOE_CACHE_GPU_PIPE=0: off. A block that ends up on the CPU waits for all of its experts first (below).
+            static const bool pipe_env = mcenv::env_flag("MOE_CACHE_GPU_PIPE", true);
+            const bool pipe = pipe_env && !exec_graph && s.gpu_dev && !c->gpu_failed && s.gpu_min_tokens > 0 && n_tok >= s.gpu_min_tokens &&
+                              s.graphs.load() >= c->gpu_retry_at && !(s.route_mode || s.fewer > 0);
+            exec_jobs += s.prepare_group(tidx, used, exec_graph || pipe);
+            piped = piped || pipe;
+            if (!s.profile_path.empty() && ++s.groups_since_save >= 100000) {
+                s.groups_since_save = 0;
+                s.save_profile();
+            }
+            s.ns_prep += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - p0).count();
+        }
+    }
+
+    // everything is resident and the weights are bandwidth-bound (K-quants, legacy types): llama.cpp's own path is as fast and has less overhead
+    if (exec_graph && exec_jobs == 0 && !exec_heavy && !s.exec_force) {
+        exec_graph = false;
+        if (CPU().set_n_threads) {
+            CPU().set_n_threads(c->cpu, c->n_threads);
+        }
+        // no reads were queued for this graph, but an earlier graph may still be filling these experts in the background (gate/up/down loaded together
+        // when they come in separate calls, e.g. gpt-oss): llama.cpp's own path must not read them before they are complete
+        s.stepaside_graphs++;
+        s.route_ids.clear();      // AUD-008: entries are keyed by the ids tensor's address, which llama.cpp reuses; a stale vector must not meet a later executor graph
+        const int n_all = ggml_graph_n_nodes(cg);
+        for (int i = 0; i < n_all; i++) {
+            const ggml_tensor * nd = ggml_graph_node(cg, i);
+            if (nd->op == GGML_OP_MUL_MAT_ID && s.by_tensor.find(nd->src[0]) != s.by_tensor.end()) {
+#ifndef MOE_CACHE_TEST_MUTANT_NO_STEPASIDE_WAIT     // CI only: a build without this wait must fail the delayed-read gpt-oss step (proves the step covers it)
+                if (exec_wait_loaded(s, nd)) {
+                    s.stepaside_waits++;
+                }
+#endif
+            }
+        }
+    }
+    // PATCH-086 (MOE_CACHE_GPU_FREE_AFTER_PROMPT=1, default off): the prompt is over (no group of this graph is long enough for the GPU block): give the
+    // block's GPU buffer back (up to about one layer of experts) so decoding and other programs have that VRAM. The next long prompt allocates it again.
+    {
+        static const bool free_after = mcenv::env_on("MOE_CACHE_GPU_FREE_AFTER_PROMPT");
+        bool any_long = false;
+        for (const auto & gr : groups_found) {
+            any_long = any_long || gr.n_tok >= s.gpu_min_tokens;
+        }
+        if (mcrelease::should_release(free_after, c->blocks_ran, any_long) && c->gpu && c->galloc) {
+            gpu_release_block_buffer(c);
+        }
+    }
+    if (exec_graph) {
+        const auto e0 = std::chrono::steady_clock::now();
+        const enum ggml_status est = exec_run_graph(c, s, cg);
+        s.ns_cpu += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - e0).count();
+        return est;
+    }
+
+    // long prompts: run the expert block on the GPU (what llama.cpp's own offload does for batches of 32+ tokens)
+    std::vector<std::pair<ggml_tensor *, ggml_op>> silenced;
+    // PREFILL-172: whatever leaves this function (a throw out of the CPU path included), the nodes the GPU block took over get their op back
+    auto silenced_undo = mcguard::make_undo([&] {
+        for (auto & sl : silenced) {
+            sl.first->op = sl.second;
+        }
+        silenced.clear();
+    });
+    if (mcabort::stop_requested(mcabort::global())) {
+        return GGML_STATUS_ABORTED;
+    }
+    be_forward_abort(c);          // the GPU backend may have been started by an earlier graph
+    if (s.cache_on && s.gpu_dev && s.gpu_min_tokens > 0) {
+        for (const auto & gr : groups_found) {
+            if (gr.n_tok < s.gpu_min_tokens) {
+                continue;
+            }
+            if (c->gpu_failed || s.gpu_blocks_off || s.graphs.load() < c->gpu_retry_at) {
+                // PREFILL-622: a throw in an earlier group of this graph ended the GPU blocks: the rest go to the CPU without another try (and another log line).
+                // TRAPS-A: such blocks (and those while the GPU waits after a failure) count as fallbacks too: they run on the CPU instead of the GPU.
+                // LAUNCHER-1462: after the second NaN/inf block result (mc_backend.inl) GPU blocks are off for the process (s.gpu_blocks_off)
+                note_gpu_fallback(s, s.gpu_blocks_off ? "GPU blocks are off for the rest of this run after bad (NaN/inf) GPU block results"
+                                     : c->gpu_failed ? "GPU blocks are off for the rest of this run after an earlier GPU failure" : "GPU blocks pause after an earlier GPU failure");
+                continue;
+            }
+            std::vector<ggml_tensor *> seg;
+            c->seg_nomem = false;
+            c->seg_why = nullptr;
+            const uint64_t gs0 = seg_times ? now_ns() : 0;
+            bool ok = gpu_segment_guarded(c, s, cg, gr.first, gr.last, seg);
+            if (!ok && c->seg_nomem && c->hb_buf) {
+                hybrid_drop(c, s);         // the hybrid bank holds the memory the long-prompt block needs: free it now, load it again at the next decode step
+                seg.clear();
+                c->seg_nomem = false;      // DeepSeek 3a8fce84 note 2: a second failure names its own reason (seg_fail keeps a reason already set)
+                c->seg_why = nullptr;
+                ok = gpu_segment_guarded(c, s, cg, gr.first, gr.last, seg);
+            }
+            if (seg_times) {
+                s.ns_gpu_seg += now_ns() - gs0;
+            }
+            if (ok) {
+                c->blocks_ran = true;
+                for (ggml_tensor * n : seg) {
+                    silenced.emplace_back(n, n->op);
+                    n->op = GGML_OP_NONE;
+                }
+            } else {
+                note_gpu_fallback(s, c->seg_why);
+            }
+        }
+    }
+
+    // repacked experts: tag the weight as living in llama.cpp's repack buffer type while the kernel runs, so it picks the repacked code path
+    std::vector<std::pair<ggml_tensor *, ggml_backend_buffer_t>> tagged;
+    auto tagged_undo = mcguard::make_undo([&] {
+        for (auto & tg : tagged) {
+            tg.first->buffer = tg.second;
+        }
+        tagged.clear();
+    });
+    if (s.cache_on && s.repack_tag) {
+        const int n_all = ggml_graph_n_nodes(cg);
+        for (int i = 0; i < n_all; i++) {
+            ggml_tensor * node = ggml_graph_node(cg, i);
+            if (node->op != GGML_OP_MUL_MAT_ID) {
+                continue;
+            }
+            auto it = s.by_tensor.find(node->src[0]);
+            if (it != s.by_tensor.end() && s.tensors[it->second]->repack && node->src[0]->buffer != s.repack_tag) {
+                tagged.emplace_back(node->src[0], node->src[0]->buffer);
+                node->src[0]->buffer = s.repack_tag;
+            }
+        }
+    }
+    if (piped) {
+        // N23-F3: a block that stayed on the CPU (or a group that was not a block) must not read experts the reader threads are still filling
+        const int n_all = ggml_graph_n_nodes(cg);
+        for (int i = 0; i < n_all; i++) {
+            const ggml_tensor * nd = ggml_graph_node(cg, i);
+            if (nd->op == GGML_OP_MUL_MAT_ID && s.by_tensor.find(nd->src[0]) != s.by_tensor.end()) {
+                exec_wait_loaded(s, nd);
+            }
+        }
+    }
+    if (s.cache_on) {
+        cpu_path_check(s, cg);
+    }
+    const auto c0 = std::chrono::steady_clock::now();
+#ifdef _WIN32
+    g_cpu_graph = cg;
+#endif
+    const enum ggml_status st = ggml_backend_graph_compute(c->cpu, cg);
+#ifdef _WIN32
+    g_cpu_graph = nullptr;
+#endif
+    tagged_undo.run();
+    silenced_undo.run();
+    s.ns_cpu += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - c0).count();
+
+    return st;
+}
+
+// CACHE-271 / audit row 10: a read that failed for good (after the retries) no longer ends the server. The experts it could not fill are evicted (they must
+// never be served as resident) and this graph returns GGML_STATUS_FAILED: llama.cpp fails the request, the next request reads the experts again.
+enum ggml_status be_compute(ggml_backend_t backend, ggml_cgraph * cg) {
+    const enum ggml_status st = be_compute_run(backend, cg);
+    state_t & s = S();
+    std::vector<mcreadfail::registry_t::range_t> bad;
+    if (!s.read_fails.take(bad)) {
+        return st;
+    }
+    s.evict_failed_reads(bad);
+    // GPU copies made from the bytes that did not arrive: the hybrid bank is dropped (it loads again at the next decode step) and held block uploads are marked empty
+    auto * c = (moe_cache_backend_ctx *) backend->context;
+    if (c->hb_buf) {
+        hybrid_drop(c, s);
+    }
+    for (auto & h : c->held) {
+        h.filled = false;
+    }
+    for (auto & h : c->alt.held) {      // the other card's held uploads (card guard)
+        h.filled = false;
+    }
+    fprintf(stderr, "moe-cache: %zu read range(s) failed for good: this graph is failed (llama.cpp answers every request being processed with an error), the server keeps running; the experts are read again next time\n", bad.size());
+    return GGML_STATUS_FAILED;
+}
+
+// N15: without cpy_tensor_async the scheduler copies each input of our split from the GPU with its own blocking read (one GPU round trip per tensor,
+// ~3 per expert layer). Here the reads are queued on the GPU backend and waited for once, at the start of our compute (or in be_sync).
+// MOE_CACHE_ASYNC_IN=1 on, 0 off, unset: on for AMD GPUs on Vulkan only (PC microbench: 210 -> 137 us per layer; no gain on NVIDIA / Intel).
+bool async_in_on(ggml_backend_t src) {
+    static const int mode = [] {
+        const char * e = getenv("MOE_CACHE_ASYNC_IN");
+        return (e && *e) ? (mcenv::flag_value(e, true) ? 1 : 0) : -1;     // unset or empty: by GPU
+    }();
+    if (mode >= 0) {
+        return mode == 1;
+    }
+    ggml_backend_dev_t dev = ggml_backend_get_device(src);
+    const char * desc = dev ? ggml_backend_dev_description(dev) : nullptr;
+    return strncmp(ggml_backend_name(src), "Vulkan", 6) == 0 && desc && (strstr(desc, "AMD") || strstr(desc, "Radeon"));
+}
+
+void be_sync(ggml_backend_t backend) {
+    auto * c = (moe_cache_backend_ctx *) backend->context;
+    for (ggml_backend_t b : c->async_src) {
+        ggml_backend_synchronize(b);
+    }
+    c->async_src.clear();
+}
+
+bool be_cpy_tensor_async(ggml_backend_t backend_src, ggml_backend_t backend_dst, const ggml_tensor * src, ggml_tensor * dst) {
+    auto * c = (moe_cache_backend_ctx *) backend_dst->context;
+    if (!src->buffer || !dst->buffer || ggml_backend_buffer_is_host(src->buffer) || !is_our_buft(ggml_backend_buffer_get_type(dst->buffer)) ||
+        ggml_backend_buffer_get_type(src->buffer) != ggml_backend_get_default_buffer_type(backend_src) || !async_in_on(backend_src)) {
+        return false;
+    }
+    const size_t n = ggml_nbytes(src);
+    if (n != ggml_nbytes(dst) || !ggml_is_contiguous(src) || !ggml_is_contiguous(dst) || mcname::is_expert_tensor(dst->name, dst->ne[2])) {
+        return false;   // expert weights go through buf_set (cache registration)
+    }
+    if (n == 0) {
+        return true;
+    }
+    if (!plat::mem_commit(dst->data, n)) {   // same as buf_set: the compute buffer is reserved address space on Windows in cache mode
+        commit_fatal(dst->name, n);
+    }
+    ggml_backend_tensor_get_async(backend_src, src, dst->data, 0, n);
+    S().async_in++;
+    if (std::find(c->async_src.begin(), c->async_src.end(), backend_src) == c->async_src.end()) {
+        c->async_src.push_back(backend_src);
+    }
+    return true;
+}
+
+const ggml_backend_i g_backend_i = {
+    /* .get_name           = */ be_name,
+    /* .free               = */ be_free,
+    /* .set_tensor_async   = */ nullptr,
+    /* .get_tensor_async   = */ nullptr,
+    /* .set_tensor_2d_async= */ nullptr,
+    /* .get_tensor_2d_async= */ nullptr,
+    /* .cpy_tensor_async   = */ be_cpy_tensor_async,
+    /* .synchronize        = */ be_sync,
+    /* .graph_plan_create  = */ nullptr,
+    /* .graph_plan_free    = */ nullptr,
+    /* .graph_plan_update  = */ nullptr,
+    /* .graph_plan_compute = */ nullptr,
+    /* .graph_compute      = */ be_compute,
+    /* .event_record       = */ nullptr,
+    /* .event_wait         = */ nullptr,
+    /* .graph_optimize     = */ nullptr,
+};
+
+// SERVER-012: llama.cpp (llama_set_abort_callback; the server sets it for a cancelled request) hands the callback over through the registry. The plugin keeps
+// it for its own executor and forwards it to the stock CPU backend and the GPU backend (be_forward_abort) so their graphs stop too.
+void set_abort_callback(ggml_backend_t, ggml_abort_callback cb, void * data) {
+    mcabort::set(mcabort::global(), (mcabort::callback_t) cb, data);
+}
+
+void be_forward_abort(moe_cache_backend_ctx * c) {
+    const unsigned g = mcabort::global().gen.load();
+    mcabort::state_t & a = mcabort::global();
+    if (c->cpu && c->abort_sent_cpu != g && CPU().set_abort) {
+        // stock CPU graphs ask the callback between nodes; ours is the same function, so a cancel is seen by both
+        CPU().set_abort(c->cpu, a.cb.load(), a.data.load());
+        c->abort_sent_cpu = g;
+    }
+    if (c->gpu && c->abort_sent_gpu != g) {
+        ggml_backend_dev_t gd = ggml_backend_get_device(c->gpu);
+        ggml_backend_reg_t gr = gd ? ggml_backend_dev_backend_reg(gd) : nullptr;
+        auto fn = gr ? (void (*)(ggml_backend_t, ggml_abort_callback, void *)) ggml_backend_reg_get_proc_address(gr, "ggml_backend_set_abort_callback") : nullptr;
+        if (fn) {
+            fn(c->gpu, a.cb.load(), a.data.load());
+        }
+        c->abort_sent_gpu = g;
+    }
+}
+
+void set_n_threads(ggml_backend_t backend, int n) {
+    ((moe_cache_backend_ctx *) backend->context)->n_threads = n;
+}
+
+}  // namespace
