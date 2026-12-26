@@ -103,6 +103,50 @@ def moe_cache_pin_ok() -> bool:
         return False
     return build_commit.read_text().strip() == tag_sha[:9]
 
+
+class MoeCacheBuildError(OSError):
+    """The plugin build failed (compiler, headers or g++ itself). Loud, with the compiler's own tail."""
+
+
+def ensure_moe_cache_plugin(llama_src: Path, *, work: Path | None = None, say=None) -> Path:
+    """Compile the vendored moe-cache plugin against the ggml headers of `llama_src` (the pinned checkout).
+
+    Never against the author's vendored third_party headers: op numbers moved at ggml 1.0 and his
+    API4 headers sit on b12969, while the pin is hundreds of commits newer — compiling against the
+    pin's own headers turns any API drift into a compile error instead of silent misrouting.
+    Portable build (no link to libggml-base; the loading llama-server resolves the symbols).
+    Cache key (plugin BUILD_COMMIT, pin ref[:9]): moving LLAMA_PIN forces a rebuild, the same
+    identity discipline as the wrapper's hash re-stage. Missing pieces raise; nothing falls back.
+    """
+    say = say or (lambda msg: print(msg, flush=True))
+    if not moe_cache_pin_ok():
+        raise MoeCacheBuildError("moe-cache vendor pin is broken (test tools.test_moe_cache_pin first)")
+    commit = (MOE_CACHE_SRC_DIR / "BUILD_COMMIT").read_text().strip()
+    ref, _ = effective_pin()
+    if not ref:
+        raise MoeCacheBuildError("no LLAMA_PIN ref set — the plugin must name the pin it was built against")
+    out_dir = (work or Path(os.path.expanduser("~/.cache/strata/llama_commit_build")) / "moe_cache") / f"{commit}-{ref[:9]}"
+    so = out_dir / "libggml-moe-cache.so"
+    if so.is_file():
+        return so
+    ggml = Path(llama_src) / "ggml"
+    if not (ggml / "include" / "ggml.h").is_file() or not (ggml / "src" / "ggml-backend-impl.h").is_file():
+        raise MoeCacheBuildError(f"{llama_src} is not a llama.cpp checkout: ggml/include/ggml.h or "
+                                 f"ggml/src/ggml-backend-impl.h missing — build the pin source first")
+    cxx = os.environ.get("CXX", "g++")
+    cmd = [cxx, "-O2", "-fPIC", "-shared", "-std=c++17", "-Wall", "-Wno-unused-function",
+           "-DMC_API_TAG=4", f"-DMC_BUILD_COMMIT={commit}",
+           "-I", str(ggml / "include"), "-I", str(ggml / "src"),
+           str(MOE_CACHE_SRC_DIR / "src" / "moe_cache_plugin.cpp"),
+           "-o", str(so), "-lpthread", "-ldl", "-Wl,-z,undefs"]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    say(f"building moe-cache plugin {commit} against pin {ref[:9]} ggml headers")
+    proc = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    if proc.returncode != 0:
+        tail = ((proc.stderr or proc.stdout or "").strip().splitlines() or [f"exit {proc.returncode}"])[-8:]
+        raise MoeCacheBuildError(f"{cxx} failed (exit {proc.returncode}): " + " | ".join(tail))
+    return so
+
 #: The archs a pinned source build compiles for when this PC's cards cannot be read (nvidia-smi silent).
 DEFAULT_COMMIT_ARCHS = ("86",)
 
