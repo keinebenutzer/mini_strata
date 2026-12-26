@@ -40,11 +40,14 @@ class ThePinIsHonest(unittest.TestCase):
         src = llama_engine.MOE_CACHE_SRC_DIR
         pin_file = src / "UPSTREAM.sha256"
         self.assertTrue(pin_file.is_file())
+        patched = set(re.findall(r"`(src/[^`]+)`", (src / "PATCHES.md").read_text())) if (src / "PATCHES.md").is_file() else set()
         checked = 0
         for line in pin_file.read_text().splitlines():
             if not line.strip() or line.startswith("#"):
                 continue
             want, rel = line.split()
+            if rel in patched:
+                continue  # documented patch: the sha is checked against PATCHES.md, see the patched-file test
             got = hashlib.sha256((src / rel).read_bytes()).hexdigest()
             self.assertEqual(want, got, f"drift in vendored {rel}")
             checked += 1
@@ -53,7 +56,30 @@ class ThePinIsHonest(unittest.TestCase):
     def test_build_commit_names_the_pinned_tag_commit(self):
         self.assertTrue(llama_engine.moe_cache_pin_ok(),
                         "BUILD_COMMIT must equal the first 9 hex chars of the tag commit "
-                        "recorded in UPSTREAM.sha256's header")
+                        "recorded in UPSTREAM.sha256's header (a documented patch suffix is allowed)")
+
+    def test_split_sum_fix_is_vendored(self):
+        # CUDA first-token divergence (known-issues): a split block summed on the CPU. Upstream fix
+        # c012f1dd (split_tail_on_gpu) lives on NO release tag - we carry it as a documented patch.
+        src = llama_engine.MOE_CACHE_SRC_DIR
+        self.assertIn("split_tail_on_gpu", (src / "src" / "mc_backend.inl").read_text(),
+                      "the SPLIT-SUM fix must be in the vendored source")
+        self.assertEqual((src / "BUILD_COMMIT").read_text().strip(), "639b03b7d+ss1",
+                         "a patched vendor must say so in its identity")
+
+    def test_patched_files_are_recorded_not_blindly_hashed(self):
+        # UPSTREAM.sha256 records the pristine tag; a patched file must match the sha recorded in
+        # PATCHES.md instead - drift is still caught, the patch is still visible
+        src = llama_engine.MOE_CACHE_SRC_DIR
+        patches_md = (src / "PATCHES.md").read_text()
+        patched = re.findall(r"`(src/[^`]+)`", patches_md)
+        self.assertIn("src/mc_backend.inl", patched)
+        for rel in patched:
+            want = re.search(rf"`{re.escape(rel)}`[^0-9a-f]*([0-9a-f]{{64}})", patches_md)
+            self.assertTrue(want, f"PATCHES.md must record the post-patch sha256 of {rel}")
+            got = hashlib.sha256((src / rel).read_bytes()).hexdigest()
+            self.assertEqual(want.group(1), got, f"drift in patched {rel}")
+        self.assertIn("c012f1dd", patches_md)
 
 
 if __name__ == "__main__":

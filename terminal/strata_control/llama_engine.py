@@ -104,7 +104,13 @@ def moe_cache_pin_ok() -> bool:
             break
     if not tag_sha:
         return False
-    return build_commit.read_text().strip() == tag_sha[:9]
+    commit = build_commit.read_text().strip()
+    if commit == tag_sha[:9]:
+        return True
+    # documented patch on the tag (PATCHES.md + patch file must exist): identity is <tag9>+<patch id>
+    if commit.startswith(tag_sha[:9] + "+"):
+        return (MOE_CACHE_SRC_DIR / "PATCHES.md").is_file() and (MOE_CACHE_SRC_DIR / "dev_fixes").is_dir()
+    return False
 
 
 class MoeCacheBuildError(OSError):
