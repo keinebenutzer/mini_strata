@@ -147,6 +147,55 @@ def ensure_moe_cache_plugin(llama_src: Path, *, work: Path | None = None, say=No
         raise MoeCacheBuildError(f"{cxx} failed (exit {proc.returncode}): " + " | ".join(tail))
     return so
 
+
+def plugin_load_mode(llama_server: Path) -> str:
+    """How the plugin can enter THIS llama-server build — probed, never assumed.
+
+    'preload': the build links its backends directly (libggml-cpu/cuda are NEEDED); the registry
+    then never runs its dlopen pass at start-up, so the plugin enters via LD_PRELOAD and its
+    constructor calls ggml_backend_register (our pack — proven by --list-devices showing MOE_CACHE).
+    'backend_path': a GGML_BACKEND_DL build (no linked backends) reads GGML_BACKEND_PATH itself.
+    'unsupported': ggml_backend_register resolves nowhere in the process — the plugin cannot enter;
+    setup must say so loudly, not try the other mode (no hidden fallback chains)."""
+    server = Path(llama_server)
+    if not server.is_file():
+        raise FileNotFoundError(f"plugin_load_mode: no llama-server binary at {server}")
+    ldd = subprocess.run(["ldd", str(server)], capture_output=True, text=True, errors="replace")
+    libs = [server]
+    linked_backends = False
+    for line in ldd.stdout.splitlines():
+        w = line.split()
+        if len(w) >= 3 and w[0].startswith("libggml") and w[2].startswith("/"):
+            libs.append(Path(w[2]))
+            if re.search(r"libggml-(cpu|cuda|hip|vulkan|metal|sycl|opencl)\.so", w[0]):
+                linked_backends = True
+    syms = "".join(subprocess.run(["nm", "-D", str(p)], capture_output=True, text=True,
+                                  errors="replace").stdout for p in libs)
+    if linked_backends and "ggml_backend_register" in syms:
+        return "preload"
+    if "ggml_backend_load_all_from_path" in syms and not linked_backends:
+        return "backend_path"
+    if "ggml_backend_register" in syms:
+        return "preload"
+    return "unsupported"
+
+
+def plugin_env(plugin_path: Path, mode: str, *, enabled: bool = True) -> dict:
+    """The environment the generated start script must carry for the plugin (mode from plugin_load_mode).
+
+    enabled=False adds MOE_CACHE_DISABLE=1: the .so still loads (proving symbol resolution) but the
+    constructor registers nothing — the inertness arm of the load gate."""
+    if mode == "backend_path":
+        env = {"GGML_BACKEND_PATH": str(plugin_path)}
+    elif mode == "preload":
+        env = {"LD_PRELOAD": str(plugin_path), "MOE_CACHE_PRELOAD": "1"}
+    else:
+        raise MoeCacheBuildError(f"plugin_env: load mode '{mode}' cannot carry the plugin — "
+                                 "refusing to guess another one")
+    if not enabled:
+        env["MOE_CACHE_DISABLE"] = "1"
+    return env
+
 #: The archs a pinned source build compiles for when this PC's cards cannot be read (nvidia-smi silent).
 DEFAULT_COMMIT_ARCHS = ("86",)
 
