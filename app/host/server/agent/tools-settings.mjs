@@ -248,12 +248,16 @@ export function createAgentTools({ read, write, dataDir, browser = () => ({ foun
         if (!requested || typeof requested !== 'object' || Array.isArray(requested)) throw new Error('Choose the Wissensguertel switches.');
         if (requested.sql !== undefined) {
           if (typeof requested.sql !== 'boolean') throw new Error('Choose whether the Wissensguertel SQL server is on.');
+          if (s.custom.some(t => t.id === GUERTEL_ID && t.kind !== 'server')) {
+            throw new Error('Choose a different tool id: guertel belongs to an instruction or command tool.');
+          }
+          const isGuertelServer = t => t.id === GUERTEL_ID && t.kind === 'server';
           if (requested.sql) {
-            const others = s.custom.filter(t => t.id !== GUERTEL_ID);
+            const others = s.custom.filter(t => !isGuertelServer(t));
             if (others.length >= MAX_CUSTOM) throw new Error(`You can have up to ${MAX_CUSTOM} tools of your own.`);
             s.custom = [...others, guertelTool()];
           } else {
-            s.custom = s.custom.filter(t => t.id !== GUERTEL_ID);
+            s.custom = s.custom.filter(t => !isGuertelServer(t));
           }
         }
         if (requested.mem0 !== undefined) {

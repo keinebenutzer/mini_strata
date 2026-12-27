@@ -17,8 +17,8 @@ const recipeArgs = [
   '--config', join(belt, 'belt_config.json'),
 ];
 
-function make(dir, beltConfigPath) {
-  let saved = { custom: [] };
+function make(dir, beltConfigPath, initial = { custom: [] }) {
+  let saved = initial;
   const tools = createAgentTools({
     read: () => saved,
     write: value => { saved = value; },
@@ -96,6 +96,30 @@ test('mem0 is exposed only when the config file contains a mem0 object', () => {
 
     writeFileSync(config, JSON.stringify({ mem0: { url: 'https://mem0.example.invalid', user_id: 'test' } }));
     assert.equal(tools.view().guertel.mem0, true, 'a configured mem0 object exposes the row without a restart');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('SQL switch refuses a non-server guertel id and preserves that tool', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'strata-belt-toggle-'));
+  try {
+    const initial = {
+      custom: [{
+        id: 'guertel',
+        name: 'guertel',
+        about: 'Keep this instruction tool.',
+        kind: 'instructions',
+        enabled: true,
+        instructions: 'keep me',
+      }],
+    };
+    const { tools, saved } = make(dir, join(dir, 'missing-config.json'), initial);
+    assert.throws(() => tools.update({ guertel: { sql: true } }), /Choose a different tool id/);
+    assert.throws(() => tools.update({ guertel: { sql: false } }), /Choose a different tool id/);
+    assert.equal(saved().custom.length, 1);
+    assert.equal(saved().custom[0].kind, 'instructions');
+    assert.equal(saved().custom[0].instructions, 'keep me');
   } finally {
     cleanup(dir);
   }

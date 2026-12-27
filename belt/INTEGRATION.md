@@ -113,6 +113,8 @@ Die Standard-Config liegt in **`belt/belt_config.json`**; das UI-Rezept oben ver
 
 macht `dienstjournal` sichtbar. Ohne dieses Objekt werden nur `wissen_suchen` und `guertel_status` gelistet; der SQL-Suchkanal benötigt keinen mem0-Endpunkt.
 
+Die Schalter wirken ab der nächsten Nachricht: Bei Tools-Änderungen startet der Harness sein Agent-Profil automatisch neu (Beleg `app/host/server/agent/agent-bridge.mjs:414-421`); ein von Hand ausgelöster Neustart ist nicht nötig.
+
 ## Belegkommentar: App- und Client-Verhalten
 
 <!--
