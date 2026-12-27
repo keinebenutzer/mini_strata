@@ -402,6 +402,10 @@ Follow the prompts to download and start a model. [Terminal guide](docs/TERMINAL
 
 Run **`strata connect`** to see setup instructions for your tool. [Connection guide](docs/TERMINAL_LAUNCH.md#connect-your-apps-strata-connect).
 
+### Optional: Wissensguertel
+
+The optional MCP sidecar in `belt/` provides named lookup facts and an optional mem0 service journal. See the [concept](belt/README.md) and the [registration and switching guide](belt/INTEGRATION.md).
+
 <a id="guides"></a>
 <a id="how-fast-is-it"></a>
 <a id="how-does-it-work"></a>

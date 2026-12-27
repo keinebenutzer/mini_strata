@@ -127,6 +127,10 @@ waren die Antworten vorher kollabiert) — der Modus ist seither wieder brauchba
 die Parity deckt die V-Seite ab. Produktivstandard bleibt `q4_0`; turbo3 wählt man
 für Kontextbreite.
 
+## Optional: Wissensguertel
+
+Der optionale MCP-Beiwagen in `belt/` liefert benannte Nachschlage-Fakten; Konzept: [`belt/README.md`](belt/README.md), Registrierung und Schalter: [`belt/INTEGRATION.md`](belt/INTEGRATION.md).
+
 ## Upstream-Update
 
 `git fetch <upstream> && git merge <upstream-tag>` — danach die Fork-Stellen
