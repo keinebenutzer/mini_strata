@@ -10,7 +10,6 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BELT_DIR = REPO_ROOT / "belt"
 SERVER = BELT_DIR / "mcp_server.py"
-DEFAULT_DB = BELT_DIR / "sql" / "belt.db"
 
 
 def _request(cfg, state, method: str, params: dict | None = None, request_id=1):
@@ -149,7 +148,48 @@ def test_call_reaches_sql_belt(tmp_path: Path) -> None:
     assert "(via sql:pin_zu_modell)" in text
 
 
-def test_stdio_smoke_with_real_database() -> None:
+def test_tools_list_rejects_invalid_params(tmp_path: Path) -> None:
+    from mcp_server import BeltConfig, ServerState
+
+    cfg = BeltConfig()
+    state = ServerState(
+        db_path=tmp_path / "missing.db",
+        registry_path=tmp_path / "missing.yaml",
+    )
+    response = _request(cfg, state, "tools/list", params=[], request_id=7)
+    assert response["id"] == 7
+    assert response.get("error", {}).get("code") == -32602
+    assert "result" not in response
+
+
+def test_tools_call_rejects_invalid_arguments(tmp_path: Path) -> None:
+    from mcp_server import BeltConfig, ServerState
+
+    cfg = BeltConfig()
+    state = ServerState(
+        db_path=tmp_path / "missing.db",
+        registry_path=tmp_path / "missing.yaml",
+    )
+    response = _request(
+        cfg,
+        state,
+        "tools/call",
+        {"name": "guertel_status", "arguments": []},
+        request_id=8,
+    )
+    assert response["id"] == 8
+    assert response.get("error", {}).get("code") == -32602
+    assert "result" not in response
+
+
+def test_stdio_smoke_with_real_database(tmp_path: Path) -> None:
+    db_path = tmp_path / "isolated.db"
+    registry_path = tmp_path / "isolated-registry.yaml"
+    registry_path.write_text(
+        (BELT_DIR / "sql" / "lookups.yaml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    config_path = tmp_path / "missing-config.json"
     build = subprocess.run(
         [
             sys.executable,
@@ -157,7 +197,7 @@ def test_stdio_smoke_with_real_database() -> None:
             "--repo",
             str(REPO_ROOT),
             "--out",
-            str(DEFAULT_DB),
+            str(db_path),
         ],
         cwd=str(REPO_ROOT),
         text=True,
@@ -179,9 +219,18 @@ def test_stdio_smoke_with_real_database() -> None:
         },
     ]
     completed = subprocess.run(
-        [sys.executable, str(SERVER)],
+        [
+            sys.executable,
+            str(SERVER),
+            "--db",
+            str(db_path),
+            "--registry",
+            str(registry_path),
+            "--config",
+            str(config_path),
+        ],
         input="\n".join(json.dumps(message) for message in messages) + "\n",
-        cwd=str(REPO_ROOT),
+        cwd=str(tmp_path),
         text=True,
         capture_output=True,
         check=False,
@@ -195,5 +244,8 @@ def test_stdio_smoke_with_real_database() -> None:
     assert _tool_names(responses[1]) == ["wissen_suchen", "guertel_status"]
     status = responses[2]["result"]
     assert status["isError"] is False
-    assert "DB" in status["content"][0]["text"]
-    assert "pin" in status["content"][0]["text"]
+    status_text = status["content"][0]["text"]
+    assert db_path.name in status_text
+    assert registry_path.name in status_text
+    assert "pin" in status_text
+    assert "mem0: nicht konfiguriert" in status_text

@@ -1,6 +1,7 @@
 """Read-only MCP server for the SQL and mem0 belts over newline JSON-RPC."""
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import sqlite3
@@ -217,9 +218,9 @@ def handle_line(line: str, cfg: BeltConfig, state: ServerState) -> str:
         return ""
     request_id = message.get("id")
     method = message.get("method")
-    params = message.get("params") or {}
+    params = message.get("params", {})
     if not isinstance(params, dict):
-        return _rpc_error(request_id, -32602, "params muss ein Objekt sein")
+        return _rpc_error(request_id, -32602, "Invalid params")
     try:
         if method == "initialize":
             result = {
@@ -233,9 +234,9 @@ def handle_line(line: str, cfg: BeltConfig, state: ServerState) -> str:
             result = {"tools": list_tools(cfg)}
         elif method == "tools/call":
             name = params.get("name", "")
-            arguments = params.get("arguments") or {}
+            arguments = params.get("arguments", {})
             if not isinstance(arguments, dict):
-                return _rpc_error(request_id, -32602, "arguments muss ein Objekt sein")
+                return _rpc_error(request_id, -32602, "Invalid params")
             result = _call_tool(str(name), arguments, cfg, state)
         else:
             return _rpc_error(request_id, -32601, f"Method not found: {method}")
@@ -244,9 +245,14 @@ def handle_line(line: str, cfg: BeltConfig, state: ServerState) -> str:
     return json.dumps({"jsonrpc": "2.0", "id": request_id, "result": result}, ensure_ascii=False)
 
 
-def main() -> None:
-    cfg = BeltConfig.load(DEFAULT_CONFIG)
-    state = ServerState()
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db", type=Path, default=SQL_DIR / "belt.db")
+    parser.add_argument("--registry", type=Path, default=SQL_DIR / "lookups.yaml")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    args = parser.parse_args(argv)
+    cfg = BeltConfig.load(args.config)
+    state = ServerState(db_path=args.db, registry_path=args.registry)
     for line in sys.stdin:
         response = handle_line(line, cfg, state)
         if response:
