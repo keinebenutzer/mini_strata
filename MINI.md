@@ -4,7 +4,7 @@ Ein Fork von [Strata](https://github.com/Niko1221/Strata) (MIT), geschnitten auf
 **v0.2.44 (Engine 0.1.96)**, für Rechner mit kleiner VRAM-Karte und viel Arbeitsspeicher:
 ein 35-Milliarden-MoE-Modell läuft lokal auf einer 4-GB-Grafikkarte.
 
-Optionaler Wissensguertel: [concept](belt/README.md) · [registration and switching](belt/INTEGRATION.md).
+Optionaler Wissensguertel: [Konzept](belt/README.md) · [Registrierung und Schalter](belt/INTEGRATION.md).
 
 ## Die Familien des Setups (interaktives Menü und `--family`)
 
