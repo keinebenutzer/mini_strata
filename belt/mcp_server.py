@@ -108,7 +108,7 @@ def _fact_text(facts: list[BeltFact]) -> str:
     lines = []
     for fact in facts:
         suffix = f" (via {fact.source})"
-        room = max(0, BELT_CAP - len(suffix))
+        room = max(0, BELT_CAP - 2 - len(suffix))
         text = str(fact.text)[:room]
         lines.append(f"- {text}{suffix}")
     return "\n".join(lines)

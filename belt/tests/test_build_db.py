@@ -146,6 +146,30 @@ UNKNOWN_FAMILIES = {
     assert "UNKNOWN_FAMILIES" in captured.err, captured.err
 
 
+def test_annotated_family_constants_are_processed_or_loud(tmp_path: Path, capsys) -> None:
+    from sql.build_db import read_families
+
+    (tmp_path / "terminal").mkdir()
+    (tmp_path / "terminal" / "setup.py").write_text(
+        """FAMILIES = {
+    "known": {"title": "Known", "by": "Tester", "name": "known"},
+}
+FEED_FAMILIES: dict = {
+    "feed": {"title": "Feed", "by": "Tester", "name": "feed"},
+}
+UNKNOWN_FAMILIES: dict = {
+    dynamic_key: {"title": dynamic_title, "by": dynamic_by},
+}
+""",
+        encoding="utf-8",
+    )
+    facts = read_families(tmp_path)
+    assert len(facts) == 2
+    assert {fact[1] for fact in facts} == {"known", "feed"}
+    captured = capsys.readouterr()
+    assert "UNKNOWN_FAMILIES" in captured.err, captured.err
+
+
 def test_dynamic_pins_are_loud(tmp_path: Path) -> None:
     setup_text = (REPO_ROOT / "terminal" / "setup.py").read_text(encoding="utf-8")
     assignment = re.search(

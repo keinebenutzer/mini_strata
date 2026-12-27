@@ -339,6 +339,16 @@ def test_fact_text_preserves_long_source_suffix() -> None:
     assert text.endswith(suffix)
 
 
+def test_fact_text_cap_includes_prefix() -> None:
+    from belts.config import BELT_CAP
+    from belts.types import BeltFact
+    from mcp_server import _fact_text
+
+    line = _fact_text([BeltFact(text="x" * (BELT_CAP + 10), source="source.py", kind="sql")])
+    assert len(line) <= BELT_CAP, len(line)
+    assert line.endswith(" (via source.py)")
+
+
 def test_stdio_smoke_with_real_database(tmp_path: Path) -> None:
     db_path = tmp_path / "isolated.db"
     registry_path = tmp_path / "isolated-registry.yaml"

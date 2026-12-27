@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -99,3 +100,29 @@ def test_unbekanntes_stichwort_laut(belt: SqlBelt) -> None:
 def test_kein_freies_sql(belt: SqlBelt) -> None:
     with pytest.raises(ValueError):
         belt.run("DROP TABLE guertel_fakten", {})
+
+
+def test_same_basename_pin_lookup_keeps_full_repo_names(tmp_path: Path) -> None:
+    db_path = tmp_path / "same-basename.db"
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            "CREATE TABLE guertel_fakten (art TEXT, name TEXT, wert TEXT, quelle TEXT)"
+        )
+        connection.executemany(
+            "INSERT INTO guertel_fakten (art, name, wert, quelle) VALUES (?, ?, ?, ?)",
+            [
+                ("pin", "owner-a/Same-GGUF", "a" * 40, "terminal/setup.py"),
+                ("pin", "owner-b/Same-GGUF", "b" * 40, "terminal/setup.py"),
+            ],
+        )
+    belt = SqlBelt(db_path, registry=REGISTRY)
+    rows = belt.run("pin_zu_modell", {"name_like": "Same-GGUF"})
+    assert len(rows) == 2
+    texts = [row.text for row in rows]
+    assert any("owner-a/Same-GGUF" in text for text in texts)
+    assert any("owner-b/Same-GGUF" in text for text in texts)
+
+    selected = belt.search("Welchen Pin hat owner-a/Same-GGUF?")
+    assert len(selected) == 1, [row.text for row in selected]
+    assert "owner-a/Same-GGUF" in selected[0].text
+    assert "owner-b/Same-GGUF" not in selected[0].text

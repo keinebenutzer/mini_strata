@@ -16,11 +16,11 @@ familie_details:
   extraktion: longest
 
 pin_zu_modell:
-  beschreibung: "vollstaendiger HF-Repo-Name, sha8 und groesse"
+  beschreibung: "vollstaendiger HF-Repo-Name (owner/name), sha8 und groesse"
   keywords: [pin, sha, sha8, groesse, quant, gguf, dateigroesse, byte, modell]
   select: "SELECT art, name, wert, quelle FROM guertel_fakten WHERE art = 'pin' AND (name LIKE '%' || :name_like || '%' ESCAPE '\\' OR wert LIKE '%' || :name_like || '%' ESCAPE '\\') ORDER BY name LIMIT 10"
   params:
-    name_like: '[A-Za-z0-9._-]{4,}'
+    name_like: '[A-Za-z0-9._/-]{4,}'
   extraktion: longest
 
 rezept_fuer:

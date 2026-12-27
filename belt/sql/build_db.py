@@ -40,32 +40,37 @@ def capped_value(name: str, detail: str) -> str:
 
 
 def read_families(repo: Path) -> list[tuple[str, str, str, str]]:
-    """Read literal entries from every top-level constant ending in FAMILIES."""
+    """Read literal entries from top-level Assign or AnnAssign constants ending in FAMILIES."""
     path = require_file(repo, SETUP_SOURCE)
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=SETUP_SOURCE)
     facts: list[tuple[str, str, str, str]] = []
     for node in tree.body:
-        if not isinstance(node, ast.Assign):
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        else:
             continue
-        for target in node.targets:
+        block_value = node.value
+        for target in targets:
             if not isinstance(target, ast.Name):
                 continue
             constant = target.id
             if constant != "FAMILIES" and not constant.endswith("FAMILIES"):
                 continue
-            if not isinstance(node.value, ast.Dict):
+            if not isinstance(block_value, ast.Dict):
                 unclassified(f"{SETUP_SOURCE}: {constant} is not a literal family block")
                 continue
             constant_facts = 0
             reported = False
-            for key, value in zip(node.value.keys, node.value.values):
+            for key, entry_value in zip(block_value.keys, block_value.values):
                 block_key = key.value if isinstance(key, ast.Constant) and isinstance(key.value, str) else None
-                if block_key is None or not isinstance(value, ast.Dict):
+                if block_key is None or not isinstance(entry_value, ast.Dict):
                     unclassified(f"{SETUP_SOURCE}: {constant} has a non-literal family entry")
                     reported = True
                     continue
                 fields: dict[str, str] = {}
-                for field_key, field_value in zip(value.keys, value.values):
+                for field_key, field_value in zip(entry_value.keys, entry_value.values):
                     if (
                         isinstance(field_key, ast.Constant)
                         and isinstance(field_key.value, str)
