@@ -67,17 +67,32 @@ test('mem0 switch adds and removes --no-mem0 without replacing the SQL registrat
     writeFileSync(config, JSON.stringify({ mem0: { url: 'https://mem0.example.invalid', user_id: 'test' } }));
     const { tools, saved } = make(dir, config);
     let view = tools.update({ guertel: { sql: true } });
-    assert.deepEqual(view.guertel, { sql: true, mem0: true });
+    assert.deepEqual(view.guertel, { sql: true, mem0: true, belt_available: true, mem0_config_error: false });
 
     view = tools.update({ guertel: { mem0: false } });
     const row = saved().custom.find(tool => tool.id === 'guertel');
     assert.ok(row.args.includes('--no-mem0'));
     assert.equal(row.args.filter(arg => arg === '--no-mem0').length, 1);
-    assert.deepEqual(view.guertel, { sql: true, mem0: false });
+    assert.deepEqual(view.guertel, { sql: true, mem0: false, belt_available: true, mem0_config_error: false });
 
     view = tools.update({ guertel: { mem0: true } });
     assert.ok(!saved().custom.find(tool => tool.id === 'guertel').args.includes('--no-mem0'));
-    assert.deepEqual(view.guertel, { sql: true, mem0: true });
+    assert.deepEqual(view.guertel, { sql: true, mem0: true, belt_available: true, mem0_config_error: false });
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('canonical guertel server with --no-mem0 remains replaceable', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'strata-belt-toggle-'));
+  try {
+    const { tools, saved } = make(dir, join(dir, 'missing-config.json'));
+    tools.update({ guertel: { sql: true } });
+    tools.update({ guertel: { mem0: false } });
+    tools.update({ guertel: { sql: true } });
+    const rows = saved().custom.filter(tool => tool.id === 'guertel');
+    assert.equal(rows.length, 1);
+    assert.deepEqual(rows[0].args, recipeArgs);
   } finally {
     cleanup(dir);
   }
@@ -96,6 +111,58 @@ test('mem0 is exposed only when the config file contains a mem0 object', () => {
 
     writeFileSync(config, JSON.stringify({ mem0: { url: 'https://mem0.example.invalid', user_id: 'test' } }));
     assert.equal(tools.view().guertel.mem0, true, 'a configured mem0 object exposes the row without a restart');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('invalid mem0 config exposes an error flag', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'strata-belt-toggle-'));
+  try {
+    const config = join(dir, 'belt_config.json');
+    const { tools } = make(dir, config);
+    writeFileSync(config, '{not json');
+    let view = tools.view();
+    assert.equal(view.guertel.mem0_config_error, true);
+    assert.equal(view.guertel.mem0, null);
+
+    writeFileSync(config, JSON.stringify({ mem0: {} }));
+    view = tools.view();
+    assert.equal(view.guertel.mem0_config_error, true);
+    assert.equal(view.guertel.mem0, null);
+
+    writeFileSync(config, JSON.stringify({ mem0: { url: 'https://mem0.example.invalid' } }));
+    view = tools.view();
+    assert.equal(view.guertel.mem0_config_error, true);
+    assert.equal(view.guertel.mem0, null);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('view exposes belt availability in a source clone', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'strata-belt-toggle-'));
+  try {
+    const { tools } = make(dir, join(dir, 'missing-config.json'));
+    assert.equal(tools.view().guertel.belt_available, true);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('SQL switch refuses a foreign server guertel entry', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'strata-belt-toggle-'));
+  try {
+    const initial = {
+      custom: [{
+        id: 'guertel', name: 'guertel', about: 'Foreign server.', kind: 'server', enabled: true,
+        instructions: '', command: '', address: 'python', args: ['other.py'], cwd: '', shell: 'auto', timeoutSec: 120,
+      }],
+    };
+    const { tools, saved } = make(dir, join(dir, 'missing-config.json'), initial);
+    assert.throws(() => tools.update({ guertel: { sql: true } }), /That name is taken by another tool/);
+    assert.equal(saved().custom[0].address, 'python');
+    assert.deepEqual(saved().custom[0].args, ['other.py']);
   } finally {
     cleanup(dir);
   }

@@ -11,7 +11,19 @@ from belts.config import BELT_CAP
 BELT_ROOT = Path(__file__).resolve().parents[1]
 BELTS_DIR = BELT_ROOT / "belts"
 PIN_FILE = BELT_ROOT / "UPSTREAM.sha256"
-MARKER_RE = re.compile(r"klapp|pott|2gb|8gb|16gb|hermes|opencode|gitea|/workspace|/work/")
+MARKER_PARTS = (
+    "kl" + "app",
+    "po" + "tt",
+    "2" + "gb",
+    "8" + "gb",
+    "16" + "gb",
+    "her" + "mes",
+    "open" + "code",
+    "git" + "ea",
+    "/" + "workspace",
+    "/" + "work/",
+)
+MARKER_RE = re.compile("|".join(re.escape(marker) for marker in MARKER_PARTS))
 
 
 def _pin_entries() -> dict[str, str]:
@@ -58,6 +70,12 @@ def test_no_internal_markers() -> None:
         for marker in MARKER_RE.findall(text):
             hits.append(f"{path.relative_to(BELT_ROOT)}: {marker}")
     assert not hits, "internal markers in vendored tree:\n" + "\n".join(hits)
+
+
+def test_marker_list_is_complete() -> None:
+    assert len(MARKER_PARTS) == 10
+    for marker in MARKER_PARTS:
+        assert MARKER_RE.search(marker), marker
 
 
 def test_generated_pycache_is_ignored(tmp_path: Path) -> None:

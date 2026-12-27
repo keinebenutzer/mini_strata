@@ -1,7 +1,7 @@
 # source denker1_umgebung (companion project) commit 2b73c756ebc93bfd9e766169dd4cd16e4dba4b32; copied 2026-12-27; post-patch hashes
-# tree-sha256 5ca2cfa11eaf4b0a7d58dd40a9440423337acddc91a686d5cb282ec0bbdb7011 (SHA-256 of the concatenated, sorted per-file hex digests)
+# tree-sha256 c86db633c4b44b5b4e19a9c7137a23c6d3f89a492cd11dc5efb9ef9d81aeea08 (SHA-256 of the concatenated, sorted per-file hex digests)
 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  belts/__init__.py
 77b8087c00bf47a7c9446720fb02d127883e03676c27f5711e0323828e5c0a2d  belts/config.py
-8a245f134176d6bdb68aa0aef31e558b7161de721785ec350bf1342ee47d4938  belts/mem0belt.py
+f18326576bf417b93f4f80d2bf100d0b5edcd074d127c5e5fee1047485622f52  belts/mem0belt.py
 a55d8b5c23101d1046984a5b1fe165eaabbce928fb5acdc53319fc357ed78b8c  belts/sqlbelt.py
 738c4902c361e312a2ee6533257fcdf7c4ab71a546acc3de70b016e2291f441f  belts/types.py

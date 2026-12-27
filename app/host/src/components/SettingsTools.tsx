@@ -44,7 +44,7 @@ export interface ToolsState {
   /** #5737: the folders the assistant may not touch, as the person entered them (the server cleans them). */
   blockedFolders?: string[];
   custom: CustomTool[];
-  guertel?: { sql: boolean; mem0: boolean | null };
+  guertel?: { sql: boolean; mem0: boolean | null; belt_available: boolean; mem0_config_error: boolean };
 }
 
 const AREAS: { id: ToolGroup['area']; title: string }[] = [
@@ -128,7 +128,7 @@ export function SettingsTools({ preview }: { preview?: ToolsState }) {
 
   if (!state) return <div className="stack stack--lg settings-models">{error ? <ErrorNotice message={tr(error)} onRetry={() => void load()} /> : <p className="small muted">{tr('Loading the tool list…')}</p>}</div>;
   const keyed = state.search.provider !== 'builtin';
-  const belt = state.guertel ?? { sql: false, mem0: null };
+  const belt = state.guertel ?? { sql: false, mem0: null, belt_available: false, mem0_config_error: false };
   // #5737: blocked folders. A full path only (a drive, a folder on one, a network share; from / elsewhere): the server checks it again.
   const blockedList = state.blockedFolders ?? [];
   const isWindowsPath = state.runAsAdmin?.available === true;
@@ -151,11 +151,12 @@ export function SettingsTools({ preview }: { preview?: ToolsState }) {
     <section className="settings-section">
       <h2 className="h4" style={{ marginBottom: 10 }}>{tr('Knowledge belt')}</h2>
       <div className="st-card st-card--flush">
-        <Field label={tr('Knowledge belt (SQL)')}>
-          <button className="st-toggle" role="switch" aria-checked={belt.sql} aria-label={tr('Knowledge belt (SQL)')} disabled={busy} onClick={() => void save({ guertel: { sql: !belt.sql } })} />
+        {belt.mem0_config_error ? <p className="small inline-error" role="alert">{tr('belt_config.json is invalid')}</p> : null}
+        <Field label={tr('Knowledge belt (SQL)')} hint={!belt.belt_available ? tr('Only available in an installation from the source clone') : undefined}>
+          <button className="st-toggle" role="switch" aria-checked={belt.sql} aria-label={tr('Knowledge belt (SQL)')} disabled={busy || !belt.belt_available} onClick={() => void save({ guertel: { sql: !belt.sql } })} />
         </Field>
         {belt.sql && belt.mem0 !== null ? <Field label={tr('Service journal (mem0)')}>
-          <button className="st-toggle" role="switch" aria-checked={belt.mem0} aria-label={tr('Service journal (mem0)')} disabled={busy} onClick={() => void save({ guertel: { mem0: !belt.mem0 } })} />
+          <button className="st-toggle" role="switch" aria-checked={belt.mem0} aria-label={tr('Service journal (mem0)')} disabled={busy || !belt.belt_available} onClick={() => void save({ guertel: { mem0: !belt.mem0 } })} />
         </Field> : null}
       </div>
     </section>

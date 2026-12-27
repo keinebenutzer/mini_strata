@@ -1,11 +1,12 @@
 """Build a small SQLite registry from repository artifacts.
 
-Only the literal HF_REVISIONS block is covered. Dynamic assignments are reported
-on stderr and are neither imported nor evaluated.
+Literal top-level family, HF_REVISIONS and file-size blocks are covered. Dynamic
+assignments are reported on stderr and are neither imported nor evaluated.
 """
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import sqlite3
@@ -39,44 +40,49 @@ def capped_value(name: str, detail: str) -> str:
 
 
 def read_families(repo: Path) -> list[tuple[str, str, str, str]]:
-    """Read literal top-level entries from the two family constant blocks."""
+    """Read literal entries from every top-level constant ending in FAMILIES."""
     path = require_file(repo, SETUP_SOURCE)
-    text = path.read_text(encoding="utf-8")
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=SETUP_SOURCE)
     facts: list[tuple[str, str, str, str]] = []
-    for constant in ("FAMILIES", "OWN_PATH_FAMILIES"):
-        block = re.search(
-            rf"^{constant}\s*=\s*\{{(.*?)^\}}",
-            text,
-            re.MULTILINE | re.DOTALL,
-        )
-        if block is None:
-            raise ValueError(f"invalid artifact: {SETUP_SOURCE}: {constant} not found")
-
-        entries: list[tuple[str, str]] = []
-        key: str | None = None
-        lines: list[str] = []
-        for line in block.group(1).splitlines():
-            start = re.match(r'^    "([^"]+)":\s*\{', line)
-            if start is not None:
-                if key is not None:
-                    entries.append((key, "\n".join(lines)))
-                key = start.group(1)
-                lines = [line]
-            elif key is not None:
-                lines.append(line)
-        if key is not None:
-            entries.append((key, "\n".join(lines)))
-
-        for block_key, body in entries:
-            title = re.search(r'"title"\s*:\s*"([^"]+)"', body)
-            by = re.search(r'"by"\s*:\s*"([^"]+)"', body)
-            if title is None or by is None:
-                unclassified(f"{SETUP_SOURCE}: {constant} {block_key} lacks literal title/by")
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        for target in node.targets:
+            if not isinstance(target, ast.Name):
                 continue
-            name_match = re.search(r'"name"\s*:\s*"([^"]+)"', body)
-            name = name_match.group(1) if name_match is not None else block_key
-            detail = f"{title.group(1)} — {by.group(1)}"
-            facts.append(("familie", name, capped_value(name, detail), SETUP_SOURCE))
+            constant = target.id
+            if constant != "FAMILIES" and not constant.endswith("FAMILIES"):
+                continue
+            if not isinstance(node.value, ast.Dict):
+                unclassified(f"{SETUP_SOURCE}: {constant} is not a literal family block")
+                continue
+            constant_facts = 0
+            reported = False
+            for key, value in zip(node.value.keys, node.value.values):
+                block_key = key.value if isinstance(key, ast.Constant) and isinstance(key.value, str) else None
+                if block_key is None or not isinstance(value, ast.Dict):
+                    unclassified(f"{SETUP_SOURCE}: {constant} has a non-literal family entry")
+                    reported = True
+                    continue
+                fields: dict[str, str] = {}
+                for field_key, field_value in zip(value.keys, value.values):
+                    if (
+                        isinstance(field_key, ast.Constant)
+                        and isinstance(field_key.value, str)
+                        and isinstance(field_value, ast.Constant)
+                        and isinstance(field_value.value, str)
+                    ):
+                        fields[field_key.value] = field_value.value
+                if "title" not in fields or "by" not in fields:
+                    unclassified(f"{SETUP_SOURCE}: {constant} {block_key} lacks literal title/by")
+                    reported = True
+                    continue
+                name = fields.get("name", block_key)
+                detail = f"{fields['title']} — {fields['by']}"
+                facts.append(("familie", name, capped_value(name, detail), SETUP_SOURCE))
+                constant_facts += 1
+            if constant_facts == 0 and not reported:
+                unclassified(f"{SETUP_SOURCE}: {constant} has no literal family entries")
     if not facts:
         raise ValueError(f"invalid artifact: {SETUP_SOURCE}: no literal families found")
     return facts
@@ -120,11 +126,10 @@ def read_pins(repo: Path) -> list[tuple[str, str, str, str]]:
             unclassified(f"{SETUP_SOURCE}: {line.strip()}")
             continue
         repository, revision = entry.groups()
-        model = repository.rsplit("/", 1)[-1]
-        if not model:
+        if not repository:
             unclassified(f"{SETUP_SOURCE}: {repository}")
             continue
-        facts.append(("pin", model, capped_value(model, revision[:8]), SETUP_SOURCE))
+        facts.append(("pin", repository, capped_value(repository, revision[:8]), SETUP_SOURCE))
 
     for line in text.splitlines():
         assignment = re.match(
@@ -138,6 +143,44 @@ def read_pins(repo: Path) -> list[tuple[str, str, str, str]]:
             )
     if not facts:
         raise ValueError(f"invalid artifact: {SETUP_SOURCE}: no pins found")
+    return facts
+
+
+def read_size_pins(repo: Path) -> list[tuple[str, str, str, str]]:
+    """Read literal file sizes from setup.py without evaluating dynamic values."""
+    path = require_file(repo, SETUP_SOURCE)
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=SETUP_SOURCE)
+    facts: list[tuple[str, str, str, str]] = []
+    for node in tree.body:
+        if not isinstance(node, ast.Assign):
+            continue
+        for target in node.targets:
+            if not isinstance(target, ast.Name):
+                continue
+            constant = target.id
+            if not constant.endswith(("FILES", "SHARDS", "GGUF_BUILDS")):
+                continue
+            if not isinstance(node.value, ast.Dict):
+                unclassified(f"{SETUP_SOURCE}: {constant} is not a literal size block")
+                continue
+            for key, value in zip(node.value.keys, node.value.values):
+                file_name = key.value if isinstance(key, ast.Constant) and isinstance(key.value, str) else None
+                if (
+                    file_name is None
+                    or not isinstance(value, ast.Tuple)
+                    or len(value.elts) != 2
+                    or not isinstance(value.elts[0], ast.Constant)
+                    or not isinstance(value.elts[0].value, int)
+                    or not isinstance(value.elts[1], ast.Constant)
+                    or not isinstance(value.elts[1].value, str)
+                ):
+                    unclassified(f"{SETUP_SOURCE}: {constant} has a non-literal size entry")
+                    continue
+                size = value.elts[0].value
+                sha256 = value.elts[1].value
+                name = f"{constant}:{file_name}"
+                detail = f"groesse {size} Bytes; sha8 {sha256[:8]}"
+                facts.append(("pin", name, capped_value(name, detail), SETUP_SOURCE))
     return facts
 
 
@@ -162,7 +205,7 @@ def read_versions(repo: Path) -> list[tuple[str, str, str, str]]:
 
 def collect_facts(repo: Path) -> list[tuple[str, str, str, str]]:
     require_file(repo, SETUP_SOURCE)
-    return read_families(repo) + read_recipes(repo) + read_pins(repo) + read_versions(repo)
+    return read_families(repo) + read_recipes(repo) + read_pins(repo) + read_size_pins(repo) + read_versions(repo)
 
 
 def build_database(repo: Path, out: Path) -> int:

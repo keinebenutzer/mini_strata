@@ -17,12 +17,13 @@ Base: denker1_umgebung (companion project), commit `2b73c756ebc93bfd9e766169dd4c
 - `belts/config.py`, source line 16: before `SQL_DB = <database path expression, removed>`; after: removed. Reason: marker-neutral config reduction; database paths are supplied by callers.
 - `belts/config.py`, source line 17: before `SQL_REGISTRY = <registry path expression, removed>`; after: removed. Reason: marker-neutral config reduction; registry paths are supplied by callers.
 - `belts/mem0belt.py`, source lines 3-4: before `API-Form abgelesen am roten Plugin-Quelltext` and `<absolute plugin source path with line references>`; after `API-Form aus dem mem0-Plugin des Quellprojekts:`. Reason: marker-neutral; the API description remains unchanged.
+- `belts/mem0belt.py`, response validation: require a JSON object with a list-valued `results` field; invalid JSON or a missing/non-list field raises `BeltUnavailableError('mem0 answer has no results list')`. Reason: an HTTP 200 empty object or non-list field must not look like an empty journal. Post-patch SHA-256: `f18326576bf417b93f4f80d2bf100d0b5edcd074d127c5e5fee1047485622f52`.
 
 The `BELT_CAP` comment block and assignment are unchanged. No vendored module imports any removed constant; only `BELT_CAP` is imported.
 
 ## Post-patch tree pin
 
-Per-file SHA-256 values are in `UPSTREAM.sha256`. The tree SHA-256 is `5ca2cfa11eaf4b0a7d58dd40a9440423337acddc91a686d5cb282ec0bbdb7011`, computed as SHA-256 of the concatenated, sorted per-file hexadecimal digests.
+Per-file SHA-256 values are in `UPSTREAM.sha256`. The tree SHA-256 is `c86db633c4b44b5b4e19a9c7137a23c6d3f89a492cd11dc5efb9ef9d81aeea08`, computed as SHA-256 of the concatenated, sorted per-file hexadecimal digests.
 
 ## eigener mem0 anhaengen
 

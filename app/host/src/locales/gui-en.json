@@ -8,5 +8,7 @@
  "gf07": "Knowledge belt",
  "gf08": "Knowledge belt (SQL)",
  "gf09": "Service journal (mem0)",
- "gf10": "Knowledge belt settings saved"
+ "gf10": "Knowledge belt settings saved",
+ "gf11": "Only available in an installation from the source clone",
+ "gf12": "belt_config.json is invalid"
 }

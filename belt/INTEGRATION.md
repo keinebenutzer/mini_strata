@@ -10,6 +10,8 @@ uv run --project <abs>/belt python <abs>/belt/sql/build_db.py --repo <abs> --out
 
 Die Registry bleibt in `belt/sql/lookups.yaml`. Für einen isolierten Test können `--db` und `--registry` auf temporäre Dateien zeigen; `--config` zeigt auf eine nicht vorhandene Datei.
 
+Die Beispiel-DB enthält **144 Fakten**: 13 Familien, 124 Pins (davon 105 mit `groesse`), 5 Rezepte und 2 Versionen.
+
 ## 2. Server in den Tools registrieren
 
 1. **Settings → Tools → "Connect a tool server (MCP)"** öffnen.
@@ -114,6 +116,8 @@ Die Standard-Config liegt in **`belt/belt_config.json`**; das UI-Rezept oben ver
 macht `dienstjournal` sichtbar. Ohne dieses Objekt werden nur `wissen_suchen` und `guertel_status` gelistet; der SQL-Suchkanal benötigt keinen mem0-Endpunkt.
 
 Die Schalter wirken ab der nächsten Nachricht: Bei Tools-Änderungen startet der Harness sein Agent-Profil automatisch neu (Beleg `app/host/server/agent/agent-bridge.mjs:414-421`); ein von Hand ausgelöster Neustart ist nicht nötig.
+
+Config-Aenderungen wirken nach dem Toggle-Zyklus oder dem naechsten Harness-Neustart.
 
 ## Belegkommentar: App- und Client-Verhalten
 

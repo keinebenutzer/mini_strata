@@ -60,6 +60,12 @@ def test_pin_lookup_exakt(belt: SqlBelt) -> None:
     assert any(expected in fact.text for fact in facts)
 
 
+def test_size_pin_lookup(belt: SqlBelt) -> None:
+    facts = belt.run("pin_zu_modell", {"name_like": "groesse"})
+    assert facts
+    assert any("groesse" in fact.text for fact in facts)
+
+
 def test_fact_keyword_lookup(belt: SqlBelt) -> None:
     facts = belt.run("fakten_zu_stichwort", {"name_like": "nanbeige"})
     assert facts

@@ -6,13 +6,15 @@ Der stdio-MCP-Server stellt `wissen_suchen`, optional `dienstjournal` und `guert
 
 ## Beispiel: eigene Registry und mem0-Config
 
+Die Beispiel-DB enthält **144 Fakten**: 13 Familien, 124 Pins (davon 105 mit `groesse`), 5 Rezepte und 2 Versionen.
+
 Die Zeile in `sql/lookups.yaml` definiert `pin_zu_modell`:
 
 ```yaml
 pin_zu_modell:
-  beschreibung: "sha8-Pin eines Modells oder quantisierten GGUF"
+  beschreibung: "vollstaendiger HF-Repo-Name, sha8 und groesse"
   keywords: [pin, sha, sha8, groesse, quant, gguf, dateigroesse, byte, modell]
-  select: "SELECT art, name, wert, quelle FROM guertel_fakten WHERE art = 'pin' AND name LIKE '%' || :name_like || '%' ESCAPE '\\' ORDER BY name LIMIT 10"
+  select: "SELECT art, name, wert, quelle FROM guertel_fakten WHERE art = 'pin' AND (name LIKE '%' || :name_like || '%' ESCAPE '\\' OR wert LIKE '%' || :name_like || '%' ESCAPE '\\') ORDER BY name LIMIT 10"
   params:
     name_like: '[A-Za-z0-9._-]{4,}'
   extraktion: longest

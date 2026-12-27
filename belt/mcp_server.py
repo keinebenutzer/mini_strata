@@ -32,9 +32,15 @@ class BeltConfig:
         data = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError(f"Config {path} muss ein JSON-Objekt sein")
-        mem0 = data.get("mem0")
-        if mem0 is not None and not isinstance(mem0, dict):
-            raise ValueError(f"Config-Feld mem0 muss ein Objekt oder fehlen")
+        if "mem0" not in data:
+            return cls()
+        mem0 = data["mem0"]
+        if not isinstance(mem0, dict):
+            raise ValueError(f"Config-Feld mem0 muss ein Objekt mit url und user_id sein")
+        url = mem0.get("url")
+        user_id = mem0.get("user_id")
+        if not isinstance(url, str) or not url.strip() or not isinstance(user_id, str) or not user_id.strip():
+            raise ValueError(f"Config-Feld mem0 muss nicht-leere url und user_id enthalten")
         return cls(mem0=mem0)
 
 
@@ -42,6 +48,7 @@ class BeltConfig:
 class ServerState:
     db_path: Path = SQL_DIR / "belt.db"
     registry_path: Path = SQL_DIR / "lookups.yaml"
+    no_mem0: bool = False
 
 
 def _query_schema() -> dict:
@@ -101,10 +108,9 @@ def _fact_text(facts: list[BeltFact]) -> str:
     lines = []
     for fact in facts:
         suffix = f" (via {fact.source})"
-        room = max(0, BELT_CAP - 2 - len(suffix))
+        room = max(0, BELT_CAP - len(suffix))
         text = str(fact.text)[:room]
-        line = f"- {text}{suffix}"
-        lines.append(line[:BELT_CAP])
+        lines.append(f"- {text}{suffix}")
     return "\n".join(lines)
 
 
@@ -169,7 +175,7 @@ def _status_result(cfg: BeltConfig, state: ServerState) -> dict:
         )
         lines.append(f"DB-Dateistand: {_file_date(belt.db)}")
         if cfg.mem0 is None:
-            lines.append("mem0: nicht konfiguriert")
+            lines.append("mem0: deaktiviert (--no-mem0)" if state.no_mem0 else "mem0: nicht konfiguriert")
         else:
             try:
                 Mem0Belt(cfg.mem0["url"], cfg.mem0["user_id"]).search("guertel_status", limit=1)
@@ -259,7 +265,7 @@ def main(argv: list[str] | None = None) -> None:
     cfg = BeltConfig.load(args.config)
     if args.no_mem0:
         cfg.mem0 = None
-    state = ServerState(db_path=args.db, registry_path=args.registry)
+    state = ServerState(db_path=args.db, registry_path=args.registry, no_mem0=args.no_mem0)
     for line in sys.stdin:
         response = handle_line(line, cfg, state)
         if response:

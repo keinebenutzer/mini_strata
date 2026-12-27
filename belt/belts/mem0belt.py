@@ -34,8 +34,13 @@ class Mem0Belt:
             raise BeltUnavailableError(f"mem0-Kanal {self._url} nicht erreichbar: {exc}") from exc
         if resp.status_code >= 400:
             raise BeltUnavailableError(f"mem0-Kanal {self._url} antwortete HTTP {resp.status_code}")
-        data = resp.json()
-        results = data.get("results") if isinstance(data, dict) else data
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise BeltUnavailableError("mem0 answer has no results list") from exc
+        if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+            raise BeltUnavailableError("mem0 answer has no results list")
+        results = data["results"]
         facts: list[BeltFact] = []
         for item in results or []:
             if not isinstance(item, dict):

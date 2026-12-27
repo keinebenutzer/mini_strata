@@ -8,5 +8,7 @@
  "gf07": "Wissensguertel",
  "gf08": "Wissensguertel (SQL)",
  "gf09": "Dienstjournal (mem0)",
- "gf10": "Wissensguertel gespeichert"
+ "gf10": "Wissensguertel gespeichert",
+ "gf11": "nur in der Installation aus dem Quell-Clone",
+ "gf12": "belt_config.json ist ungueltig"
 }

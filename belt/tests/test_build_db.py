@@ -29,7 +29,7 @@ def test_finds_known_pin(tmp_path: Path) -> None:
         re.MULTILINE,
     )
     assert match is not None, "known pin missing from setup.py"
-    model = "Bienenelfe-Mini-GGUF"
+    model = "Aleph-Alpha/Bienenelfe-Mini-GGUF"
     expected = match.group(1)[:8]
 
     db_path = tmp_path / "registry.db"
@@ -92,6 +92,58 @@ def test_familie_aus_setup_constanten(tmp_path: Path) -> None:
         ).fetchone()
     assert count >= 5, f"expected at least 5 setup families, got {count}"
     assert row == (expected, "terminal/setup.py"), row
+
+
+def test_same_basename_pins_are_distinct(tmp_path: Path) -> None:
+    from sql.build_db import read_pins
+
+    (tmp_path / "terminal").mkdir()
+    (tmp_path / "terminal" / "setup.py").write_text(
+        """HF_REVISIONS = {
+    "owner-a/Same-GGUF": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "owner-b/Same-GGUF": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+}
+""",
+        encoding="utf-8",
+    )
+    facts = read_pins(tmp_path)
+    assert len(facts) == 2
+    assert {fact[1] for fact in facts} == {"owner-a/Same-GGUF", "owner-b/Same-GGUF"}
+    assert all(fact[1] in fact[2] for fact in facts)
+
+
+def test_size_pins_are_registered(tmp_path: Path) -> None:
+    db_path = tmp_path / "registry.db"
+    result = _build(REPO_ROOT, db_path)
+    assert result.returncode == 0, result.stderr
+    with sqlite3.connect(db_path) as connection:
+        rows = connection.execute(
+            "SELECT name, wert FROM guertel_fakten WHERE art='pin' AND wert LIKE '%groesse%'"
+        ).fetchall()
+    assert rows, "no literal size pin was registered"
+    assert any("Bytes" in row[1] for row in rows)
+
+
+def test_unknown_family_constant_is_loud(tmp_path: Path, capsys) -> None:
+    from sql.build_db import read_families
+
+    (tmp_path / "terminal").mkdir()
+    (tmp_path / "terminal" / "setup.py").write_text(
+        """FAMILIES = {
+    "known": {"title": "Known", "by": "Tester", "name": "known"},
+}
+OWN_PATH_FAMILIES = {
+    "own": {"title": "Own", "by": "Tester", "name": "own"},
+}
+UNKNOWN_FAMILIES = {
+    dynamic_key: {"title": dynamic_title, "by": dynamic_by},
+}
+""",
+        encoding="utf-8",
+    )
+    assert len(read_families(tmp_path)) == 2
+    captured = capsys.readouterr()
+    assert "UNKNOWN_FAMILIES" in captured.err, captured.err
 
 
 def test_dynamic_pins_are_loud(tmp_path: Path) -> None:

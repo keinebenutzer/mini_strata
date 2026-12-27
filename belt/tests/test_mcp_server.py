@@ -26,15 +26,34 @@ def _tool_names(response) -> list[str]:
 
 
 def test_no_mem0_flag_hides_dienstjournal(tmp_path: Path) -> None:
+    db_path = tmp_path / "status.db"
+    registry_path = tmp_path / "status-registry.yaml"
+    registry_path.write_text((BELT_DIR / "sql" / "lookups.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+    build = subprocess.run(
+        [sys.executable, str(BELT_DIR / "sql" / "build_db.py"), "--repo", str(REPO_ROOT), "--out", str(db_path)],
+        cwd=str(REPO_ROOT),
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    assert build.returncode == 0, build.stderr
     config_path = tmp_path / "belt_config.json"
     config_path.write_text(
         json.dumps({"mem0": {"url": "https://mem0.example.invalid", "user_id": "test"}}),
         encoding="utf-8",
     )
-    message = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    messages = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "guertel_status", "arguments": {}}},
+    ]
     completed = subprocess.run(
-        [sys.executable, str(SERVER), "--config", str(config_path), "--no-mem0"],
-        input=json.dumps(message) + "\n",
+        [
+            sys.executable, str(SERVER),
+            "--db", str(db_path), "--registry", str(registry_path),
+            "--config", str(config_path), "--no-mem0",
+        ],
+        input="\n".join(json.dumps(message) for message in messages) + "\n",
         cwd=str(tmp_path),
         text=True,
         capture_output=True,
@@ -42,8 +61,27 @@ def test_no_mem0_flag_hides_dienstjournal(tmp_path: Path) -> None:
         timeout=30,
     )
     assert completed.returncode == 0, completed.stderr
-    response = json.loads(completed.stdout)
-    assert _tool_names(response) == ["wissen_suchen", "guertel_status"]
+    responses = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
+    assert _tool_names(responses[0]) == ["wissen_suchen", "guertel_status"]
+    status_text = responses[1]["result"]["content"][0]["text"]
+    assert "mem0: deaktiviert (--no-mem0)" in status_text
+
+
+def test_invalid_mem0_config_is_loud_on_start(tmp_path: Path) -> None:
+    config_path = tmp_path / "belt_config.json"
+    config_path.write_text(json.dumps({"mem0": {}}), encoding="utf-8")
+    completed = subprocess.run(
+        [sys.executable, str(SERVER), "--config", str(config_path)],
+        input="",
+        cwd=str(tmp_path),
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    assert completed.returncode != 0, completed.stdout
+    assert "url" in completed.stderr
+    assert "user_id" in completed.stderr
 
 
 def test_tools_list_without_config(tmp_path: Path) -> None:
@@ -126,6 +164,91 @@ def test_mem0_down_is_loud_no_fallback(tmp_path: Path, monkeypatch) -> None:
     assert "(via sql:" not in text
 
 
+def test_mem0_empty_results_is_not_error(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    import httpx
+
+    from mcp_server import BeltConfig, ServerState
+
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda *args, **kwargs: SimpleNamespace(status_code=200, json=lambda: {"results": []}),
+    )
+    cfg = BeltConfig(mem0={"url": "https://mem0.example.invalid", "user_id": "test"})
+    state = ServerState(
+        db_path=tmp_path / "missing.db",
+        registry_path=tmp_path / "missing.yaml",
+    )
+    response = _request(
+        cfg,
+        state,
+        "tools/call",
+        {"name": "dienstjournal", "arguments": {"query": "Was weißt du?"}},
+    )
+    result = response["result"]
+    assert result["isError"] is False
+    assert result["content"][0]["text"] == "Keine Fakten gefunden."
+
+
+def test_mem0_http_error_is_loud(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    import httpx
+
+    from mcp_server import BeltConfig, ServerState
+
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda *args, **kwargs: SimpleNamespace(status_code=500, json=lambda: {"results": []}),
+    )
+    cfg = BeltConfig(mem0={"url": "https://mem0.example.invalid", "user_id": "test"})
+    state = ServerState(
+        db_path=tmp_path / "missing.db",
+        registry_path=tmp_path / "missing.yaml",
+    )
+    response = _request(
+        cfg,
+        state,
+        "tools/call",
+        {"name": "dienstjournal", "arguments": {"query": "Was weißt du?"}},
+    )
+    result = response["result"]
+    assert result["isError"] is True
+    assert "HTTP 500" in result["content"][0]["text"]
+
+
+def test_mem0_invalid_results_schema_is_loud(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    import httpx
+
+    from mcp_server import BeltConfig, ServerState
+
+    cfg = BeltConfig(mem0={"url": "https://mem0.example.invalid", "user_id": "test"})
+    state = ServerState(
+        db_path=tmp_path / "missing.db",
+        registry_path=tmp_path / "missing.yaml",
+    )
+    for payload in ({}, {"results": {}}, {"results": "not-a-list"}):
+        monkeypatch.setattr(
+            httpx,
+            "post",
+            lambda *args, **kwargs: SimpleNamespace(status_code=200, json=lambda: payload),
+        )
+        response = _request(
+            cfg,
+            state,
+            "tools/call",
+            {"name": "dienstjournal", "arguments": {"query": "Was weißt du?"}},
+        )
+        result = response["result"]
+        assert result["isError"] is True
+        assert result["content"][0]["text"] == "mem0 answer has no results list"
+
+
 def test_call_reaches_sql_belt(tmp_path: Path) -> None:
     from mcp_server import BeltConfig, ServerState
 
@@ -201,6 +324,19 @@ def test_tools_call_rejects_invalid_arguments(tmp_path: Path) -> None:
     assert response["id"] == 8
     assert response.get("error", {}).get("code") == -32602
     assert "result" not in response
+
+
+def test_fact_text_preserves_long_source_suffix() -> None:
+    from belts.config import BELT_CAP
+    from belts.types import BeltFact
+    from mcp_server import _fact_text
+
+    source = "s" * 700
+    suffix = f" (via {source})"
+    assert len(suffix) > BELT_CAP
+    text = _fact_text([BeltFact(text="x" * 700, source=source, kind="sql")])
+    assert text == "- " + suffix
+    assert text.endswith(suffix)
 
 
 def test_stdio_smoke_with_real_database(tmp_path: Path) -> None:

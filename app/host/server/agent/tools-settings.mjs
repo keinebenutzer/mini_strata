@@ -50,6 +50,15 @@ const guertelTool = () => ({
 export const INSTRUCTIONS_SERVER = 'strata-instructions';
 export const COMMANDS_SERVER = 'strata-commands';
 
+const isCanonicalGuertel = tool => {
+  const expected = guertelTool();
+  const withoutFlag = tool.args.filter(arg => arg !== NO_MEM0);
+  const flagCount = tool.args.length - withoutFlag.length;
+  return flagCount <= 1 && tool.address === expected.address
+    && withoutFlag.length === expected.args.length
+    && withoutFlag.every((arg, index) => arg === expected.args[index]);
+};
+
 const slug = value => String(value).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'tool';
 const clean = (value, max) => String(value ?? '').replace(/\0/g, '').slice(0, max);
 
@@ -130,13 +139,26 @@ export function createAgentTools({ read, write, dataDir, browser = () => ({ foun
   const state = () => normalize(read(), platform);
   const filePath = join(dataDir, 'agent', 'custom-tools.json');
 
-  function hasMem0Config() {
+  function mem0Config() {
+    if (!existsSync(beltConfigPath)) return { configured: false, error: false };
     try {
-      if (!existsSync(beltConfigPath)) return false;
       const config = JSON.parse(readFileSync(beltConfigPath, 'utf8'));
-      return config && typeof config === 'object' && config.mem0 !== null && typeof config.mem0 === 'object' && !Array.isArray(config.mem0);
+      if (!config || typeof config !== 'object' || Array.isArray(config)) {
+        return { configured: false, error: true };
+      }
+      if (!Object.prototype.hasOwnProperty.call(config, 'mem0')) {
+        return { configured: false, error: false };
+      }
+      const mem0 = config.mem0;
+      if (!mem0 || typeof mem0 !== 'object' || Array.isArray(mem0)) {
+        return { configured: false, error: true };
+      }
+      const url = typeof mem0.url === 'string' ? mem0.url.trim() : '';
+      const userId = typeof mem0.user_id === 'string' ? mem0.user_id.trim() : '';
+      if (!url || !userId) return { configured: false, error: true };
+      return { configured: true, error: false };
     } catch {
-      return false;
+      return { configured: false, error: true };
     }
   }
 
@@ -162,8 +184,14 @@ export function createAgentTools({ read, write, dataDir, browser = () => ({ foun
     const probe = browser();
     const guertel = s.custom.find(t => t.id === GUERTEL_ID && t.kind === 'server');
     const sql = guertel?.enabled === true;
+    const mem0 = mem0Config();
     return {
-      guertel: { sql, mem0: hasMem0Config() ? sql && !guertel.args.includes(NO_MEM0) : null },
+      guertel: {
+        sql,
+        mem0: mem0.configured ? sql && !guertel.args.includes(NO_MEM0) : null,
+        belt_available: existsSync(join(BELT_DIR, 'mcp_server.py')),
+        mem0_config_error: mem0.error,
+      },
       groups: TOOL_GROUPS.map(g => ({ id: g.id, name: g.name, about: g.about, area: g.area, asks: g.asks, enabled: !s.off.includes(g.id) })),
       search: { provider: s.search.provider, keySet: !!s.search.key },
       webWithoutAsking: s.webWithoutAsking,
@@ -253,6 +281,10 @@ export function createAgentTools({ read, write, dataDir, browser = () => ({ foun
           }
           const isGuertelServer = t => t.id === GUERTEL_ID && t.kind === 'server';
           if (requested.sql) {
+            const existing = s.custom.find(isGuertelServer);
+            if (existing && !isCanonicalGuertel(existing)) {
+              throw new Error('That name is taken by another tool.');
+            }
             const others = s.custom.filter(t => !isGuertelServer(t));
             if (others.length >= MAX_CUSTOM) throw new Error(`You can have up to ${MAX_CUSTOM} tools of your own.`);
             s.custom = [...others, guertelTool()];
