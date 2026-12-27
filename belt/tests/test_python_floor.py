@@ -1,4 +1,7 @@
-"""Check that every Belt source file uses Python 3.10 syntax."""
+"""Prüfe alle Projektquelldateien unter `belt/` mit Python-3.10-Syntax.
+
+Generierte Artefaktverzeichnisse wie `.venv` sind ausgenommen; sie existieren nicht im Frisch-Klon.
+"""
 import ast
 from pathlib import Path
 
