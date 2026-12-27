@@ -129,3 +129,7 @@ node_modules/
 # scratch folder of local audit scripts (never committed)
 _tmp_audit/
 app/host/node_modules
+
+# Local Denker belt state; __pycache__/ is already ignored above.
+belt.db
+belt/belt_config.json
