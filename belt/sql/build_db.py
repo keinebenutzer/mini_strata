@@ -1,4 +1,8 @@
-"""Build a small SQLite registry from repository artifacts."""
+"""Build a small SQLite registry from repository artifacts.
+
+Only the literal HF_REVISIONS block is covered. Dynamic assignments are reported
+on stderr and are neither imported nor evaluated.
+"""
 from __future__ import annotations
 
 import argparse
@@ -34,6 +38,50 @@ def capped_value(name: str, detail: str) -> str:
     return value
 
 
+def read_families(repo: Path) -> list[tuple[str, str, str, str]]:
+    """Read literal top-level entries from the two family constant blocks."""
+    path = require_file(repo, SETUP_SOURCE)
+    text = path.read_text(encoding="utf-8")
+    facts: list[tuple[str, str, str, str]] = []
+    for constant in ("FAMILIES", "OWN_PATH_FAMILIES"):
+        block = re.search(
+            rf"^{constant}\s*=\s*\{{(.*?)^\}}",
+            text,
+            re.MULTILINE | re.DOTALL,
+        )
+        if block is None:
+            raise ValueError(f"invalid artifact: {SETUP_SOURCE}: {constant} not found")
+
+        entries: list[tuple[str, str]] = []
+        key: str | None = None
+        lines: list[str] = []
+        for line in block.group(1).splitlines():
+            start = re.match(r'^    "([^"]+)":\s*\{', line)
+            if start is not None:
+                if key is not None:
+                    entries.append((key, "\n".join(lines)))
+                key = start.group(1)
+                lines = [line]
+            elif key is not None:
+                lines.append(line)
+        if key is not None:
+            entries.append((key, "\n".join(lines)))
+
+        for block_key, body in entries:
+            title = re.search(r'"title"\s*:\s*"([^"]+)"', body)
+            by = re.search(r'"by"\s*:\s*"([^"]+)"', body)
+            if title is None or by is None:
+                unclassified(f"{SETUP_SOURCE}: {constant} {block_key} lacks literal title/by")
+                continue
+            name_match = re.search(r'"name"\s*:\s*"([^"]+)"', body)
+            name = name_match.group(1) if name_match is not None else block_key
+            detail = f"{title.group(1)} — {by.group(1)}"
+            facts.append(("familie", name, capped_value(name, detail), SETUP_SOURCE))
+    if not facts:
+        raise ValueError(f"invalid artifact: {SETUP_SOURCE}: no literal families found")
+    return facts
+
+
 def read_recipes(repo: Path) -> list[tuple[str, str, str, str]]:
     directory = repo / RECIPE_DIR
     paths = sorted(directory.glob("*.json")) if directory.is_dir() else []
@@ -51,7 +99,6 @@ def read_recipes(repo: Path) -> list[tuple[str, str, str, str]]:
             raise ValueError(f"invalid artifact: {relative}: {exc}") from exc
         if not isinstance(family, str) or not family or not isinstance(args, list):
             raise ValueError(f"invalid artifact: {relative}: family and args are required")
-        facts.append(("familie", family, capped_value(family, "model family"), relative))
         encoded_args = json.dumps(args, ensure_ascii=False, separators=(",", ":"))
         facts.append(("rezept", family, capped_value(family, encoded_args), relative))
     return facts
@@ -78,6 +125,17 @@ def read_pins(repo: Path) -> list[tuple[str, str, str, str]]:
             unclassified(f"{SETUP_SOURCE}: {repository}")
             continue
         facts.append(("pin", model, capped_value(model, revision[:8]), SETUP_SOURCE))
+
+    for line in text.splitlines():
+        assignment = re.match(
+            r"^HF_REVISIONS\[([^\]]+)\]\s*=\s*([A-Za-z_][A-Za-z0-9_.]*)",
+            line,
+        )
+        if assignment is not None:
+            target, source = assignment.groups()
+            unclassified(
+                f"dynamische HF-Pin-Zuweisung {target} = {source} nicht ausgewertet"
+            )
     if not facts:
         raise ValueError(f"invalid artifact: {SETUP_SOURCE}: no pins found")
     return facts
@@ -104,7 +162,7 @@ def read_versions(repo: Path) -> list[tuple[str, str, str, str]]:
 
 def collect_facts(repo: Path) -> list[tuple[str, str, str, str]]:
     require_file(repo, SETUP_SOURCE)
-    return read_recipes(repo) + read_pins(repo) + read_versions(repo)
+    return read_families(repo) + read_recipes(repo) + read_pins(repo) + read_versions(repo)
 
 
 def build_database(repo: Path, out: Path) -> int:

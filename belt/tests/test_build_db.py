@@ -60,3 +60,52 @@ def test_row_count_floor(tmp_path: Path) -> None:
     with sqlite3.connect(db_path) as connection:
         count = connection.execute("SELECT COUNT(*) FROM guertel_fakten").fetchone()[0]
     assert count >= 20, f"expected at least 20 facts, got {count}"
+
+
+def test_familie_aus_setup_constanten(tmp_path: Path) -> None:
+    setup_text = (REPO_ROOT / "terminal" / "setup.py").read_text(encoding="utf-8")
+    entry = re.search(
+        r'^    "qwen36":\s*\{(.*?)^    "ornith":\s*\{',
+        setup_text,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert entry is not None, "qwen36 constant entry missing"
+    body = entry.group(1)
+
+    def field(name: str) -> str:
+        match = re.search(rf'"{name}"\s*:\s*"([^"]+)"', body)
+        assert match is not None, f"{name} missing from qwen36 entry"
+        return match.group(1)
+
+    family_name = field("name")
+    expected = f"{family_name}: {field('title')} — {field('by')}"
+    db_path = tmp_path / "registry.db"
+    result = _build(REPO_ROOT, db_path)
+    assert result.returncode == 0, result.stderr
+    with sqlite3.connect(db_path) as connection:
+        count = connection.execute(
+            "SELECT COUNT(*) FROM guertel_fakten WHERE art='familie'"
+        ).fetchone()[0]
+        row = connection.execute(
+            "SELECT wert, quelle FROM guertel_fakten WHERE art='familie' AND name=?",
+            (family_name,),
+        ).fetchone()
+    assert count >= 5, f"expected at least 5 setup families, got {count}"
+    assert row == (expected, "terminal/setup.py"), row
+
+
+def test_dynamic_pins_are_loud(tmp_path: Path) -> None:
+    setup_text = (REPO_ROOT / "terminal" / "setup.py").read_text(encoding="utf-8")
+    assignment = re.search(
+        r"^HF_REVISIONS\[([^\]]+)\]\s*=\s*([A-Za-z_][A-Za-z0-9_.]*)",
+        setup_text,
+        re.MULTILINE,
+    )
+    assert assignment is not None, "dynamic pin assignment missing"
+    target, source = assignment.groups()
+
+    db_path = tmp_path / "registry.db"
+    result = _build(REPO_ROOT, db_path)
+    assert result.returncode == 0, result.stderr
+    expected = f"dynamische HF-Pin-Zuweisung {target} = {source} nicht ausgewertet"
+    assert expected in result.stderr, result.stderr
