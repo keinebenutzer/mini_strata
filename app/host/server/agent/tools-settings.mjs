@@ -10,8 +10,9 @@
  * (runs the person's command; asks first in Manual and is refused in Plan). A person's own tool server (a web address or a program)
  * is added as `mcp__custom-<name>__...` and asks first in Manual like any connected tool.
  */
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { GROUP_IDS, TOOL_GROUPS } from './tools-catalog.mjs';
 import { SHELLS, clampTimeoutSec } from './custom-command-run.mjs';
 import { MAX_BLOCKED, blockedForms, checkFolder } from './blocked-folders.mjs';
@@ -20,6 +21,31 @@ export const SEARCH_PROVIDERS = ['builtin', 'exa', 'perplexity', 'deepseek'];
 const KINDS = ['instructions', 'command', 'server'];
 const NAME = /^[A-Za-z][A-Za-z0-9 _-]{0,39}$/;
 const MAX_CUSTOM = 40;
+const GUERTEL_ID = 'guertel';
+const NO_MEM0 = '--no-mem0';
+const BELT_DIR = fileURLToPath(new URL('../../../../belt', import.meta.url));
+const DEFAULT_BELT_CONFIG = join(BELT_DIR, 'belt_config.json');
+
+const guertelTool = () => ({
+  id: GUERTEL_ID,
+  name: 'guertel',
+  about: 'Search facts in the local SQL knowledge registry.',
+  kind: 'server',
+  enabled: true,
+  instructions: '',
+  command: '',
+  address: 'uv',
+  args: [
+    'run', '--project', BELT_DIR,
+    'python', join(BELT_DIR, 'mcp_server.py'),
+    '--db', join(BELT_DIR, 'sql', 'belt.db'),
+    '--registry', join(BELT_DIR, 'sql', 'lookups.yaml'),
+    '--config', DEFAULT_BELT_CONFIG,
+  ],
+  cwd: '',
+  shell: 'auto',
+  timeoutSec: clampTimeoutSec(undefined),
+});
 
 export const INSTRUCTIONS_SERVER = 'strata-instructions';
 export const COMMANDS_SERVER = 'strata-commands';
@@ -98,11 +124,21 @@ const idFor = (name, existing) => {
 };
 
 /**
- * @param {{read: () => object|undefined, write: (value: object) => void, dataDir: string, browser?: () => {found: boolean, name: string|null, path?: string|null, cli?: string|null}}} deps
+ * @param {{read: () => object|undefined, write: (value: object) => void, dataDir: string, browser?: () => {found: boolean, name: string|null, path?: string|null, cli?: string|null}, beltConfigPath?: string}} deps
  */
-export function createAgentTools({ read, write, dataDir, browser = () => ({ found: false, name: null }), platform = process.platform }) {
+export function createAgentTools({ read, write, dataDir, browser = () => ({ found: false, name: null }), platform = process.platform, beltConfigPath = DEFAULT_BELT_CONFIG }) {
   const state = () => normalize(read(), platform);
   const filePath = join(dataDir, 'agent', 'custom-tools.json');
+
+  function hasMem0Config() {
+    try {
+      if (!existsSync(beltConfigPath)) return false;
+      const config = JSON.parse(readFileSync(beltConfigPath, 'utf8'));
+      return config && typeof config === 'object' && config.mem0 !== null && typeof config.mem0 === 'object' && !Array.isArray(config.mem0);
+    } catch {
+      return false;
+    }
+  }
 
   /** The file the app's own tool server reads: instruction tools and command tools that are on. */
   function writeToolFile(s) {
@@ -124,7 +160,10 @@ export function createAgentTools({ read, write, dataDir, browser = () => ({ foun
   function view() {
     const s = state();
     const probe = browser();
+    const guertel = s.custom.find(t => t.id === GUERTEL_ID && t.kind === 'server');
+    const sql = guertel?.enabled === true;
     return {
+      guertel: { sql, mem0: hasMem0Config() ? sql && !guertel.args.includes(NO_MEM0) : null },
       groups: TOOL_GROUPS.map(g => ({ id: g.id, name: g.name, about: g.about, area: g.area, asks: g.asks, enabled: !s.off.includes(g.id) })),
       search: { provider: s.search.provider, keySet: !!s.search.key },
       webWithoutAsking: s.webWithoutAsking,
@@ -204,6 +243,27 @@ export function createAgentTools({ read, write, dataDir, browser = () => ({ foun
       }
       if (typeof change?.blockedFolders?.remove === 'string') s.blockedFolders = s.blockedFolders.filter(f => f !== change.blockedFolders.remove);
       if (change?.browser && typeof change.browser.enabled === 'boolean') s.browser = { enabled: change.browser.enabled };
+      if (change?.guertel !== undefined) {
+        const requested = change.guertel;
+        if (!requested || typeof requested !== 'object' || Array.isArray(requested)) throw new Error('Choose the Wissensguertel switches.');
+        if (requested.sql !== undefined) {
+          if (typeof requested.sql !== 'boolean') throw new Error('Choose whether the Wissensguertel SQL server is on.');
+          if (requested.sql) {
+            const others = s.custom.filter(t => t.id !== GUERTEL_ID);
+            if (others.length >= MAX_CUSTOM) throw new Error(`You can have up to ${MAX_CUSTOM} tools of your own.`);
+            s.custom = [...others, guertelTool()];
+          } else {
+            s.custom = s.custom.filter(t => t.id !== GUERTEL_ID);
+          }
+        }
+        if (requested.mem0 !== undefined) {
+          if (typeof requested.mem0 !== 'boolean') throw new Error('Choose whether the mem0 service journal is on.');
+          const tool = s.custom.find(t => t.id === GUERTEL_ID && t.kind === 'server' && t.enabled);
+          if (!tool) throw new Error('Register the Wissensguertel SQL server first.');
+          if (requested.mem0) tool.args = tool.args.filter(arg => arg !== NO_MEM0);
+          else if (!tool.args.includes(NO_MEM0)) tool.args.push(NO_MEM0);
+        }
+      }
       if (change?.custom) {
         for (const [id, on] of Object.entries(change.custom)) {
           const t = s.custom.find(x => x.id === id);

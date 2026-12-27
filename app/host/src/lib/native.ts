@@ -11,6 +11,7 @@ export interface NativeInstance {id:string;/** #10762: resolved version of the s
 export interface NativeState {
   /** The host has not had an answer from Control yet (it is still starting): not "nothing installed". */
   checking?: boolean;
+  ctk_options?: {kv_choices:string[];kv_words:Record<string,string>}|null;
   /** The picture reader (strata-vision) is installed with the engine, so models marked for pictures can read them here. */
   /** Strata Control's view of the engine for this computer (the app): usable false = none found or recognised; `notice` says why in plain words. */
   engine?:{usable:boolean;notice?:string|null;wrongMake?:boolean;version?:string|null;/** Installed shape engines (e.g. strata-inkling, strata-hy4) reported by Control. */shapes?:{shape:string;component:string;usable:boolean;version?:string|null;backend?:string|null;notice?:string|null}[];/** What the last update check found newer (kept on this PC, read without the network): the engine, the app. */updateAvailable?:{engine?:string|null;app?:string|null}|null};

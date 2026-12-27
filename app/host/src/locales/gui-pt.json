@@ -4,5 +4,9 @@
  "gf03": "Feche outros programas e tente novamente, ou escolha “Deixar espaço para o meu trabalho”. No modo especialista, você também pode ativar a opção de pouca RAM, para que parte do modelo seja lida do SSD.",
  "gf04": "Entregue em",
  "gf05": "Pasta de trabalho",
- "gf06": "{0} arquivos"
+ "gf06": "{0} arquivos",
+ "gf07": "Guertel de conhecimento",
+ "gf08": "Guertel de conhecimento (SQL)",
+ "gf09": "Diário do serviço (mem0)",
+ "gf10": "Configuração do Guertel salva"
 }

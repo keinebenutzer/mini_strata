@@ -250,8 +250,15 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--db", type=Path, default=SQL_DIR / "belt.db")
     parser.add_argument("--registry", type=Path, default=SQL_DIR / "lookups.yaml")
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    parser.add_argument(
+        "--no-mem0",
+        action="store_true",
+        help="Dienstjournal deaktivieren, auch wenn die Config mem0 enthaelt",
+    )
     args = parser.parse_args(argv)
     cfg = BeltConfig.load(args.config)
+    if args.no_mem0:
+        cfg.mem0 = None
     state = ServerState(db_path=args.db, registry_path=args.registry)
     for line in sys.stdin:
         response = handle_line(line, cfg, state)

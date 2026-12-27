@@ -4,5 +4,9 @@
  "gf03": "Close other programs and try again, or choose “Leave room for my work”. In Expert mode you can also turn on the low-RAM option, so part of the model is read from the SSD.",
  "gf04": "Delivered to",
  "gf05": "Working folder",
- "gf06": "{0} files"
+ "gf06": "{0} files",
+ "gf07": "Knowledge belt",
+ "gf08": "Knowledge belt (SQL)",
+ "gf09": "Service journal (mem0)",
+ "gf10": "Knowledge belt settings saved"
 }

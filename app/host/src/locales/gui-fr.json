@@ -4,5 +4,9 @@
  "gf03": "Fermez les autres programmes et réessayez, ou choisissez « Garder de la place pour mon travail ». En mode expert, vous pouvez aussi activer l’option de faible RAM : une partie du modèle est alors lue depuis le SSD.",
  "gf04": "Livré dans",
  "gf05": "Dossier de travail",
- "gf06": "{0} fichiers"
+ "gf06": "{0} fichiers",
+ "gf07": "Guertel de connaissance",
+ "gf08": "Guertel de connaissance (SQL)",
+ "gf09": "Journal du service (mem0)",
+ "gf10": "Paramètres de Guertel enregistrés"
 }

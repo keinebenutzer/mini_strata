@@ -25,6 +25,27 @@ def _tool_names(response) -> list[str]:
     return [tool["name"] for tool in response["result"]["tools"]]
 
 
+def test_no_mem0_flag_hides_dienstjournal(tmp_path: Path) -> None:
+    config_path = tmp_path / "belt_config.json"
+    config_path.write_text(
+        json.dumps({"mem0": {"url": "https://mem0.example.invalid", "user_id": "test"}}),
+        encoding="utf-8",
+    )
+    message = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    completed = subprocess.run(
+        [sys.executable, str(SERVER), "--config", str(config_path), "--no-mem0"],
+        input=json.dumps(message) + "\n",
+        cwd=str(tmp_path),
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    assert completed.returncode == 0, completed.stderr
+    response = json.loads(completed.stdout)
+    assert _tool_names(response) == ["wissen_suchen", "guertel_status"]
+
+
 def test_tools_list_without_config(tmp_path: Path) -> None:
     from mcp_server import BeltConfig, ServerState
 
