@@ -23,3 +23,9 @@ The `BELT_CAP` comment block and assignment are unchanged. No vendored module im
 ## Post-patch tree pin
 
 Per-file SHA-256 values are in `UPSTREAM.sha256`. The tree SHA-256 is `5ca2cfa11eaf4b0a7d58dd40a9440423337acddc91a686d5cb282ec0bbdb7011`, computed as SHA-256 of the concatenated, sorted per-file hexadecimal digests.
+
+## eigener mem0 anhaengen
+
+Kopiere `belt/belt_config.example.json` nach `belt/belt_config.json` und trage dort deinen eigenen mem0-Endpunkt als `url` und `user_id` ein. Fehlt die Datei oder das Feld `mem0`, ist `dienstjournal` nicht registriert. Bei konfiguriertem, aber nicht erreichbarem mem0 liefert der Tool-Aufruf einen `isError`-Text mit Grund; es gibt keinen stillen Rueckfall auf SQL oder leere Fakten.
+
+Die SQL-DB wird mit `python belt/sql/build_db.py --repo <repo-root> --out belt/sql/belt.db` gebaut. DB und Registry werden relativ zur Position von `belt/mcp_server.py` geloest, nicht relativ zum Arbeitsverzeichnis.
