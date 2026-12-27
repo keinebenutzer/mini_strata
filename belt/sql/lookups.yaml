@@ -1,0 +1,40 @@
+# Named SELECT registry for the example fact table.
+fakten_zu_stichwort:
+  beschreibung: "Fakten zu einem Stichwort aus Name oder Wert"
+  keywords: [fakte, stichwort, suche, findet, name, wert]
+  select: "SELECT art, name, wert, quelle FROM guertel_fakten WHERE name LIKE '%' || :name_like || '%' ESCAPE '\\' OR wert LIKE '%' || :name_like || '%' ESCAPE '\\' ORDER BY art, name LIMIT 10"
+  params:
+    name_like: '[A-Za-z0-9._-]{4,}'
+  extraktion: alle
+
+familie_details:
+  beschreibung: "Details zu einer Modellfamilie"
+  keywords: [familie, details]
+  select: "SELECT art, name, wert, quelle FROM guertel_fakten WHERE art = 'familie' AND name COLLATE NOCASE = :name"
+  params:
+    name: '[A-Za-z0-9._-]+'
+  extraktion: longest
+
+pin_zu_modell:
+  beschreibung: "sha8-Pin eines Modells oder quantisierten GGUF"
+  keywords: [pin, sha, sha8, groesse, quant, gguf, dateigroesse, byte, modell]
+  select: "SELECT art, name, wert, quelle FROM guertel_fakten WHERE art = 'pin' AND name LIKE '%' || :name_like || '%' ESCAPE '\\' ORDER BY name LIMIT 10"
+  params:
+    name_like: '[A-Za-z0-9._-]{4,}'
+  extraktion: longest
+
+rezept_fuer:
+  beschreibung: "Startrezept fuer ein Modell oder eine Familie"
+  keywords: [rezept, start, args, aufruf, modell, familie]
+  select: "SELECT art, name, wert, quelle FROM guertel_fakten WHERE art = 'rezept' AND name COLLATE NOCASE = :name"
+  params:
+    name: '[A-Za-z0-9._-]+'
+  extraktion: longest
+
+version_von:
+  beschreibung: "Version von Strata Engine oder Terminal"
+  keywords: [version, engine, terminal, strata]
+  select: "SELECT art, name, wert, quelle FROM guertel_fakten WHERE art = 'version' AND name COLLATE NOCASE = :name"
+  params:
+    name: '\b(strata\s+(?:engine|terminal))\b'
+  extraktion: longest
