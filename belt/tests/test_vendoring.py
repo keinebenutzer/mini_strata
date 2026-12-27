@@ -24,6 +24,10 @@ def _pin_entries() -> dict[str, str]:
     return entries
 
 
+def _source_files(belts_dir: Path) -> list[Path]:
+    return sorted(path for path in belts_dir.rglob("*.py") if path.is_file())
+
+
 def test_package_imports() -> None:
     assert BELT_CAP == 600
 
@@ -40,14 +44,13 @@ def test_pin_lists_every_file() -> None:
     pinned = set(_pin_entries())
     present = {
         path.relative_to(BELT_ROOT).as_posix()
-        for path in BELTS_DIR.rglob("*")
-        if path.is_file()
+        for path in _source_files(BELTS_DIR)
     }
     assert pinned == present, f"pin/tree mismatch: pinned={sorted(pinned)}, present={sorted(present)}"
 
 
 def test_no_internal_markers() -> None:
-    files = [path for path in BELTS_DIR.rglob("*") if path.is_file()]
+    files = _source_files(BELTS_DIR)
     assert files, "vendored tree is empty"
     hits: list[str] = []
     for path in files:
@@ -55,3 +58,21 @@ def test_no_internal_markers() -> None:
         for marker in MARKER_RE.findall(text):
             hits.append(f"{path.relative_to(BELT_ROOT)}: {marker}")
     assert not hits, "internal markers in vendored tree:\n" + "\n".join(hits)
+
+
+def test_generated_pycache_is_ignored(tmp_path: Path) -> None:
+    source = tmp_path / "source.py"
+    source.write_text("", encoding="utf-8")
+    cache = tmp_path / "__pycache__"
+    cache.mkdir()
+    (cache / "generated.pyc").write_bytes(b"\xff\x00")
+    assert _source_files(tmp_path) == [source]
+
+
+def test_public_provenance_is_marker_neutral() -> None:
+    hits: list[str] = []
+    for path in (PIN_FILE, BELT_ROOT / "PATCHES.md"):
+        text = path.read_text(encoding="utf-8")
+        for marker in MARKER_RE.findall(text):
+            hits.append(f"{path.relative_to(BELT_ROOT)}: {marker}")
+    assert not hits, "internal markers in public provenance:\n" + "\n".join(hits)
