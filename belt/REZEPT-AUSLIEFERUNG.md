@@ -32,7 +32,26 @@ git worktree remove --force <temp-dir>
 
 Die MCP-Registrierung steht in [`INTEGRATION.md`](INTEGRATION.md). In **Settings → Tools** werden **Wissensguertel (SQL)** und optional **Dienstjournal (mem0)** aktiviert. Das Dienstjournal ist nur mit einem `mem0`-Objekt in `belt/belt_config.json` sichtbar.
 
-## 5. Versions- und Push-Regel
+## 5. Wirkungsnachweis-Sonde (Vorher/Nachher)
+
+Kopf auf der kleinen Karte (4 GB): Bienenelfe-Mini Q4_K_M (15M, ~100 t/s). Drei
+sha8-Revisions-Pins aus der Beispiel-Registry, die dem Kopf unmoeglich bekannt sein
+koennen. Aus dem Repo-Root, bei laufendem Serve auf `127.0.0.1:11435`:
+
+```sh
+uv run --project belt python belt/sonde_small_card.py
+```
+
+Gemessen 27.12.: nackig (Control) **0/3** — der Kopf antwortet jedes Mal ehrlich
+'keine Ahnung', keine Halluzination. Guertel-Auslieferung uechten MCP-Pfad **3/3** —
+alle drei Pins intakt im Prompt, mit Quellenangabe. Guertel-Wiedergabe durch den
+15M-Kopf **1/3** — der Kopf kopiert den Pin, kappt aber Hex-Zeichen. Das ist eine
+Schwaechung kleiner Koepfe bei wortgetreuer Wiedergabe, kein Guertel-Defekt: der
+Block traegt den vollen Pin. Fuer wortgenaue Pin-Zitate groesseren Kopf waehlen oder
+Antwort formatieren (Tabelle/Feld); fuer den Mehrwert in Chat und Rezepten reicht der
+Block nachweislich.
+
+## 6. Versions- und Push-Regel
 
 Eigene Releases nur als Subnummer auf Upstream-Basis, z. B. `v0.2.44.x`; die Hauptnummer folgt ausschließlich Upstream. Erst nach Wirkungsnachweis und ausdrücklichem Einzelbefehl des Besitzers: Marker-Scan des gesamten Push-Range, Ausschluss von `docs/superpowers/`, dann ein Push-Batch auf Lane-Remote und GitHub. Kein automatischer `main`-Push.
 
