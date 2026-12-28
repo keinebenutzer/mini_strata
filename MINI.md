@@ -5,6 +5,7 @@ Ein Fork von [Strata](https://github.com/Niko1221/Strata) (MIT), geschnitten auf
 ein 35-Milliarden-MoE-Modell läuft lokal auf einer 4-GB-Grafikkarte.
 
 Optionaler Wissensguertel: [Konzept](belt/README.md) · [Registrierung und Schalter](belt/INTEGRATION.md).
+Was dieser Fork gegenüber Upstream mitbringt (27 Punkte, Stand v0.2.44.5): [docs/FORK-GEGEN-UPSTREAM.md](docs/FORK-GEGEN-UPSTREAM.md).
 
 ## Die Familien des Setups (interaktives Menü und `--family`)
 
