@@ -22,6 +22,8 @@
 > [HF](https://huggingface.co/keinebenutzer/Inkling-2-Mini-MINI-IQ2_XXS)).
 > Ornith, Hy4-Flash, Ling-3.2-Air, NemoChonk-Nano-95B-A7B, Muse-Glimmer 1.5 30B und die
 > Flash-Next-Familien sind ebenfalls im Baum enthalten — nicht im Menü, aber über `--family` installierbar.
+>
+> Für die Auslieferung v0.2.45 ist der llama.cpp-Lane-Pin `08a6a337a7979aa632ce4720b2b9c4a7044fa3f1` (Build 13803); PR #35989 und b13802 sind enthalten.
 
 > **Engine-Bau: der CUDA-Compiler muss gefunden werden.** Dieser Fork baut die Engine selbst (nur sein Code
 > nimmt die 2-Bit-Experten). `setup.sh` sucht `nvcc` an vier Stellen: PATH, `$CUDA_HOME`/`$CUDA_PATH`,

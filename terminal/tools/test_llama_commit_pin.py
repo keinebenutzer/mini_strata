@@ -407,6 +407,10 @@ class DeliveryPin(unittest.TestCase):
         self.assertFalse(live, "the shipped pin must not be live: reproducibility per version")
         self.assertRegex(str(ref), r"^[0-9a-f]{40}$")
 
+    def test_the_v0_2_45_delivery_pin_is_the_fresher_fixed_master(self):
+        self.assertEqual(le.LLAMA_PIN["ref"], "08a6a337a7979aa632ce4720b2b9c4a7044fa3f1")
+        self.assertFalse(le.LLAMA_PIN["live"])
+
     def test_the_environment_restores_the_live_lane(self):
         with mock.patch.dict(os.environ, {"STRATA_LLAMA_LIVE": "master"}):
             ref, live = le.effective_pin()

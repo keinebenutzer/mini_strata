@@ -10,6 +10,8 @@ Projekt `llama-builder`.
 
 ## Der feste Basis-Ref pro Auslieferung (Nutzerentscheid 18.12.2026)
 
+Für v0.2.45 ist der Pin `08a6a337a7979aa632ce4720b2b9c4a7044fa3f1` (Build 13803, 29.12.2026); er enthält PR #35989 (Merge `3c13a6e`) und b13802.
+
 `terminal/strata_control/llama_engine.py` hält `LLAMA_PIN`:
 
 - **Der Pin ist ein fester Commit.** Dieselbe mini_strata-Version baut damit immer
@@ -129,9 +131,9 @@ Stock-Bau unterschoben. Verdikte gehen in den Data-Ordner
 Ein CHONK-Pack ist ein eigenes Component-Pack: Ordner-Suffix `-chonk1`
 (z. B. `13235-chonk1-linux-x86_64-cuda12`) und `chonk`-Stempel im `BUILD.json`.
 Ein Stock-Pack desselben Commits beantwortet keine CHONK-Anfrage und umgekehrt —
-gleicher Commit, anderes Binary. Stand 20.12.2026 ist die Serie auf dem
-Lane-Pin konfliktfrei bewiesen (49 Dateien, +3489/−348; `STRATA_CHONK_NET_TEST=1` fährt den
-Beweis als Test).
+gleicher Commit, anderes Binary. Der frühere Pin `50283ac0...` war am 20.12.2026
+konfliktfrei bewiesen (49 Dateien, +3489/−348). Für den neuen Pin `08a6a337...`
+muss das CHONK-Gate erneut geprüft werden; ohne `--chonk` bleibt der Stock-Build.
 
 ## Tests
 

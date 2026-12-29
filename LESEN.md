@@ -139,3 +139,7 @@ Bei **jeder** Aktualisierung gehören die Doku und das Menü mitgezogen:
 README.md (Banner: Upstream-Version, Engine-Version, Familienliste), MINI.md
 (beide Versionszeilen) und LESEN.md (Familienliste); jede integrierte Familie
 muss im interaktiven Menü und per `--family` wählbar bleiben.
+
+## Aktueller llama.cpp-Lane-Pin
+
+Die Auslieferung v0.2.45 nutzt den festen Pin `08a6a337a7979aa632ce4720b2b9c4a7044fa3f1` (Build 13803). PR #35989 und b13802 sind enthalten.
