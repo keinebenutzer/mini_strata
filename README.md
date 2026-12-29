@@ -2,8 +2,8 @@
 > Qwen3.6-35B-A3B (MoE, 35 Mrd.) mit Experten im Arbeitsspeicher — gemessen 35–38 Token/s
 > Decode (q4_0 mit MTP2) auf einer RTX A2000 Laptop 4 GB. Alles dazu: [MINI.md](MINI.md) ·
 > Ablauf: [LESEN.md](LESEN.md).
-> Basis ist Upstream [Niko1221/Strata](https://github.com/Niko1221/Strata) v0.2.44
-> (Engine 0.1.96, MIT). Das Setup-Menü trägt acht Familien: 2-Bit-Expertenunterstützung
+> Basis ist Upstream [Niko1221/Strata](https://github.com/Niko1221/Strata) v0.2.45
+> (Engine 0.1.97, MIT). Das Setup-Menü trägt acht Familien: 2-Bit-Expertenunterstützung
 > für den q36-Pfad (Qwen3.6-35B-A3B), MiniCPM5 als native Engine-Quellinstallation
 > neben der llama.cpp-Engine ([docs/MINICPM5_NATIVE.md](docs/MINICPM5_NATIVE.md)),
 > **Nanbeige4.3-3B** (3B-looped-Modell auf der llama.cpp-Engine, optionaler DFlash2-Drafter,
@@ -158,7 +158,9 @@ Starts on an 8 GiB graphics card with RAM or SSD overflow, and runs faster with 
 | **Strata Balanced** | 22.64 GB | 24 GiB graphics card |
 | **Strata Ultra** | 28.08 GB | 32 GiB graphics card |
 
-**Unsloth:** UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS.
+**ISTA-DASLab GSQ-RCO (recommended GGUF):** Q3_K_XXS (16.4 GB), Q3_K (18.4 GB), Q3_K_XL (20.1 GB), Q4_K_S (22.0 GB), plus IQ2_S, Q2_K_XL, IQ3_XXS, IQ3_S.
+
+**Unsloth:** UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS (plus full Unsloth UD/Q8 catalog).
 
 Every pack starts on a 6 GiB graphics card or a Mac with 16 GiB, and runs faster with more memory.
 
@@ -174,7 +176,7 @@ hf download hf://keinebenutzer/Qwen4-35B-A3B-MINI-IQ2_XXS/loop_adapter_mlx.safet
 
 The setup downloads both by itself and wires the Loop-Adapter into the start arguments.
 
-[Strata packs on Hugging Face](https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata) · [Qwen4-MINI on Hugging Face](https://huggingface.co/keinebenutzer/Qwen4-35B-A3B-MINI-IQ2_XXS)
+[Strata packs on Hugging Face](https://huggingface.co/strata-engine/Qwen4-35B-A3B-Strata) · [Qwen4-MINI on Hugging Face](https://huggingface.co/keinebenutzer/Qwen4-35B-A3B-MINI-IQ2_XXS) · [Model guide](docs/QWEN4_35B.md)
 
 </details>
 
@@ -332,7 +334,13 @@ Not sure what fits? [Choose a model for your computer](docs/MODELS.md#pick-by-me
 Install the app, choose a model, and start chatting. There is one installer for each system. On first start the app
 downloads the engine for your graphics card. [Help with the installer](docs/INSTALL.md#the-app).
 
-<sub>Files: `Strata-0.2.44-windows-x64-setup.exe` · `Strata-0.2.44-linux-x86_64.AppImage` · `Strata-0.2.44-macos-arm64.dmg`</sub>
+**Windows (WinGet):**
+
+```powershell
+winget install Niko1221.Strata
+```
+
+<sub>Files: `Strata-0.2.45-windows-x64-setup.exe` · `Strata-0.2.45-linux-x86_64.AppImage` · `Strata-0.2.45-macos-arm64.dmg`</sub>
 
 <p align="center">
   <img src="docs/media/app-chat.png" width="900" alt="Strata desktop app with a chat and live code preview side by side">

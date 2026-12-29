@@ -10,12 +10,14 @@
  * (runs the person's command; asks first in Manual and is refused in Plan). A person's own tool server (a web address or a program)
  * is added as `mcp__custom-<name>__...` and asks first in Manual like any connected tool.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { saveOrKeep } from '../atomic-file.mjs';
 import { GROUP_IDS, TOOL_GROUPS } from './tools-catalog.mjs';
 import { SHELLS, clampTimeoutSec } from './custom-command-run.mjs';
 import { MAX_BLOCKED, blockedForms, checkFolder } from './blocked-folders.mjs';
+import { blockedFolderIn, closes, idOf, insideFolder } from './closed-places.mjs';
 
 export const SEARCH_PROVIDERS = ['builtin', 'exa', 'perplexity', 'deepseek'];
 const KINDS = ['instructions', 'command', 'server'];
@@ -47,9 +49,6 @@ const guertelTool = () => ({
   timeoutSec: clampTimeoutSec(undefined),
 });
 
-export const INSTRUCTIONS_SERVER = 'strata-instructions';
-export const COMMANDS_SERVER = 'strata-commands';
-
 const isCanonicalGuertel = tool => {
   const expected = guertelTool();
   const withoutFlag = tool.args.filter(arg => arg !== NO_MEM0);
@@ -58,6 +57,8 @@ const isCanonicalGuertel = tool => {
     && withoutFlag.length === expected.args.length
     && withoutFlag.every((arg, index) => arg === expected.args[index]);
 };
+
+export const COMMANDS_SERVER = 'strata-commands';
 
 const slug = value => String(value).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'tool';
 const clean = (value, max) => String(value ?? '').replace(/\0/g, '').slice(0, max);
@@ -71,6 +72,8 @@ function normalize(raw, platform = process.platform) {
     browser: { enabled: r.browser?.enabled === true },
     // Manual mode asks once per chat before the first web search or page. This switch (off unless the person turned it on) skips that question.
     webWithoutAsking: r.webWithoutAsking === true,
+    // A chat on an own model starts no helper on an online model, unless the person turned this on (plugins/strata-models.mjs).
+    paidHelpers: r.paidHelpers === true,
     // #5968: Run as administrator (Windows only). Off unless the person turned it on; Windows asks for every call anyway.
     runAsAdmin: r.runAsAdmin === true,
     // #5737: folders the assistant may not touch, in any mode (blocked-folders.mjs; the approval gate refuses calls that name them)
@@ -132,12 +135,28 @@ const idFor = (name, existing) => {
   return id;
 };
 
+/** The tool servers that are on, by the name the Harness knows them under. */
+function namedServers(custom) {
+  const servers = new Map();
+  for (const t of custom.filter(t => t.enabled && t.kind === 'server')) {
+    const base = `custom-${t.id.replace(/_/g, "-")}`;
+    let name = base.slice(0, 32);
+    for (let n = 2; servers.has(name); n++) name = base.slice(0, 32 - `-${n}`.length) + `-${n}`;
+    servers.set(name, t);
+  }
+  return servers;
+}
+
 /**
- * @param {{read: () => object|undefined, write: (value: object) => void, dataDir: string, browser?: () => {found: boolean, name: string|null, path?: string|null, cli?: string|null}, beltConfigPath?: string}} deps
+ * @param {{read: () => object|undefined, write: (value: object) => void, dataDir: string, serverFaults?: () => Map<string, string>, browser?: () => {found: boolean, name: string|null, path?: string|null, cli?: string|null}, beltConfigPath?: string}} deps
  */
-export function createAgentTools({ read, write, dataDir, browser = () => ({ found: false, name: null }), platform = process.platform, beltConfigPath = DEFAULT_BELT_CONFIG }) {
+export function createAgentTools({ read, write, dataDir, browser = () => ({ found: false, name: null }), serverFaults = () => new Map(), platform = process.platform, beltConfigPath = DEFAULT_BELT_CONFIG }) {
   const state = () => normalize(read(), platform);
   const filePath = join(dataDir, 'agent', 'custom-tools.json');
+  /** The saved API keys, the search key and the login of the Harness. Each is the start of a name: .damaged-…, .new and .bak hold the same keys (closed-places.mjs, closes). */
+  const KEY_FILES = ['model-providers.json', 'state.json', join('agent', 'home', '.credentials')].map(f => join(dataDir, f));
+  const closedPlaces = () => [...state().blockedFolders.map(shown => ({ shown })), ...KEY_FILES.map(shown => ({ shown, keys: true }))];
+  const keyFiles = () => blockedForms(KEY_FILES, { platform }).map(f => ({ ...f, keys: true }));
 
   function mem0Config() {
     if (!existsSync(beltConfigPath)) return { configured: false, error: false };
@@ -162,7 +181,7 @@ export function createAgentTools({ read, write, dataDir, browser = () => ({ foun
     }
   }
 
-  /** The file the app's own tool server reads: instruction tools and command tools that are on. */
+  /** The file the app's own tool server reads: instruction tools and command tools that are on. A running Harness sees in it that the person took paidHelpers or webWithoutAsking back, blocked a folder or (goals only) switched a group of tools off. */
   function writeToolFile(s) {
     const instructions = {}, commands = {};
     for (const t of s.custom.filter(t => t.enabled)) {
@@ -170,17 +189,14 @@ export function createAgentTools({ read, write, dataDir, browser = () => ({ foun
       if (t.kind === 'instructions') instructions[key] = { description: t.about, text: t.instructions };
       else if (t.kind === 'command') commands[key] = { description: t.about, command: t.command, cwd: t.cwd, shell: t.shell, timeoutSec: t.timeoutSec };
     }
-    mkdirSync(join(dataDir, 'agent'), { recursive: true });
-    const tmp = `${filePath}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ instructions, commands }, null, 1));
-    renameSync(tmp, filePath);
-    return { instructions: Object.keys(instructions).length, commands: Object.keys(commands).length };
+    saveOrKeep(filePath, () => JSON.stringify({ instructions, commands, off: s.off, webWithoutAsking: s.webWithoutAsking, paidHelpers: s.paidHelpers, blocked: blockedForms(s.blockedFolders, { platform }) }, null, 1));
   }
 
   const save = s => { write(s); writeToolFile(s); };
 
   function view() {
-    const s = state();
+    const s = state(), named = namedServers(s.custom);
+    const faults = new Map(named.size ? [...serverFaults()].map(([name, why]) => [named.get(name)?.id, why]) : []);
     const probe = browser();
     const guertel = s.custom.find(t => t.id === GUERTEL_ID && t.kind === 'server');
     const sql = guertel?.enabled === true;
@@ -195,6 +211,7 @@ export function createAgentTools({ read, write, dataDir, browser = () => ({ foun
       groups: TOOL_GROUPS.map(g => ({ id: g.id, name: g.name, about: g.about, area: g.area, asks: g.asks, enabled: !s.off.includes(g.id) })),
       search: { provider: s.search.provider, keySet: !!s.search.key },
       webWithoutAsking: s.webWithoutAsking,
+      paidHelpers: s.paidHelpers,
       runAsAdmin: { enabled: s.runAsAdmin, available: platform === 'win32' },
       blockedFolders: s.blockedFolders,
       // `found` means the browser tool can run: a browser on this computer AND the tool server in the agent component.
@@ -205,6 +222,7 @@ export function createAgentTools({ read, write, dataDir, browser = () => ({ foun
         instructions: t.instructions, command: t.command, address: t.address, args: t.args,
         ...(t.kind === 'command' || t.kind === 'server' ? { timeoutSec: t.timeoutSec } : {}),
         ...(t.kind === 'command' ? { cwd: t.cwd, shell: t.shell } : {}),
+        ...(faults.has(t.id) ? { fault: faults.get(t.id) } : {}),
       })),
     };
   }
@@ -212,24 +230,30 @@ export function createAgentTools({ read, write, dataDir, browser = () => ({ foun
   return {
     view,
     filePath,
+    /** Whether no tool may open this path, by the gate's own rule and the settings of this moment. For the pages of the sidebar browser and the change of a goal, which no tool call names. A blocked folder that is not there now counts by its name. */
+    closed: path => closedPlaces().some(entry => closes(entry, path)) || !!blockedFolderIn({ arguments: { file_path: path } }, blockedForms(state().blockedFolders.filter(f => !idOf(f)), { platform })),
+    /** The same question for everything in one folder, from the top down, thousands of times: only what lies in it counts, for a link every place. */
+    closedIn(root) {
+      const places = closedPlaces(), id = idOf(root), inside = places.filter(entry => id && insideFolder(entry.shown, id));
+      const files = inside.filter(entry => { try { return entry.keys || statSync(entry.shown).isFile(); } catch { return false; } });
+      return path => { const it = lstatSync(path); return (it.isSymbolicLink() ? places : it.isFile() ? files : inside).some(entry => closes(entry, path)); };
+    },
     /** For the profile builder: plain values, secrets included. Never sent to the screen. */
     profileView() {
       const s = state();
       const custom = s.custom.filter(t => t.enabled);
-      const servers = {};
-      for (const t of custom.filter(t => t.kind === 'server')) {
-        const name = `custom-${t.id.replace(/_/g, "-")}`.slice(0, 32);
-        servers[name] = {
-          ...(/^https?:\/\//i.test(t.address) ? { url: t.address } : { command: t.address, args: t.args }),
-          timeoutSec: t.timeoutSec,
-        };
-      }
+      const servers = Object.fromEntries([...namedServers(s.custom)].map(([name, t]) => [name, {
+        ...(/^https?:\/\//i.test(t.address) ? { url: t.address } : { command: t.address, args: t.args }),
+        timeoutSec: t.timeoutSec,
+      }]));
       return {
         off: new Set(s.off),
         search: s.search,
         webWithoutAsking: s.webWithoutAsking,
+        paidHelpers: s.paidHelpers,
         runAsAdminEnabled: s.runAsAdmin && platform === 'win32',
-        blockedFolders: blockedForms(s.blockedFolders, { platform }),
+        // The files with saved keys are closed for every tool in every mode, beside the folders the person blocked.
+        blockedFolders: [...blockedForms(s.blockedFolders, { platform }), ...keyFiles()],
         browserEnabled: s.browser.enabled && !!(browser().found && browser().cli),
         browserPath: browser().path ?? null,
         browserCli: browser().cli ?? null,
@@ -260,6 +284,7 @@ export function createAgentTools({ read, write, dataDir, browser = () => ({ foun
         }
       }
       if (typeof change?.webWithoutAsking === 'boolean') s.webWithoutAsking = change.webWithoutAsking;
+      if (typeof change?.paidHelpers === 'boolean') s.paidHelpers = change.paidHelpers;
       if (change?.runAsAdmin && typeof change.runAsAdmin.enabled === 'boolean') s.runAsAdmin = change.runAsAdmin.enabled;
       if (change?.blockedFolders?.add !== undefined) {
         const { folder, error } = checkFolder(change.blockedFolders.add, platform);

@@ -83,6 +83,30 @@ def header_ok(path: Path, arch: str, version: int) -> bool:
     return header_format_version(path, arch, version) is not None
 
 
+def count_tuning_rows(path: Path | str) -> tuple[int, int]:
+    """Return (total_data_rows, qwen4_2048_rows) in a hipBLASLt tuning table (0, 0 on I/O error)."""
+    path = Path(path)
+    total = 0
+    qwen4 = 0
+    try:
+        for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if not line or line.startswith("STRATA_HIPBLASLT_TUNING"):
+                continue
+            parts = line.split()
+            if len(parts) >= 6 and parts[0] in ("f16", "bf16"):
+                total += 1
+                try:
+                    n, k = int(parts[1]), int(parts[2])
+                    if n == 2048 or k == 2048 or (n == 8192 and k in (256, 2048)) or (k == 8192 and n in (4, 256)):
+                        qwen4 += 1
+                except ValueError:
+                    pass
+    except OSError:
+        return (0, 0)
+    return (total, qwen4)
+
+
 def tables_in(folder) -> dict[tuple[str, int], Path]:
     """{(arch, version): path} for every table file in a folder."""
     found = {}
@@ -114,6 +138,9 @@ def stage_tables(stage, archs, version: int | None, source) -> list[str]:
             continue
         if not header_ok(path, arch, version):
             raise SystemExit(f"{path}: the second line does not say '{HEADER} {arch} {version}'")
+        total_rows, _ = count_tuning_rows(path)
+        if total_rows <= 0:
+            raise SystemExit(f"{path}: tuning table has 0 data rows (packaging gate)")
         (stage / TABLE_DIR).mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, stage / TABLE_DIR / path.name)
         copied.append(path.name)
@@ -145,6 +172,8 @@ def check_stage(stage, archs) -> list[str]:
                 problems.append(f"tuning/{path.name} is for hipBLASLt {m.group(2)}, this package carries {version}")
             elif not header_ok(path, m.group(1), int(m.group(2))):
                 problems.append(f"tuning/{path.name}: the header line does not say '{HEADER} {m.group(1)} {m.group(2)}'")
+            elif count_tuning_rows(path)[0] <= 0:
+                problems.append(f"tuning/{path.name}: tuning table has 0 data rows")
     return problems
 
 
