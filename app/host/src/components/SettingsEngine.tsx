@@ -84,12 +84,8 @@ function jobProgressText(job: NativeJob | undefined, fallbackBytes?: number): st
  *  installed + last 3 available versions per engine, and two inline icon buttons (Use/Download & Delete). */
 export function SettingsEngine() {
   const native = useNative();
-<<<<<<< HEAD
   const ctkOptions = native?.ctk_options;
-  const { list, failed, reload } = useEngineList();
-=======
   const { list, failed, failDetail, reload } = useEngineList();
->>>>>>> v0.2.47
   const [review, setReview] = useState<Review | null>(null);
   const [model, setModel] = useState('');
   const [pendingKey, setPendingKey] = useState('');
