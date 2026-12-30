@@ -134,6 +134,7 @@ HF_REVISIONS = {
     "openbmb/MiniCPM5-15B-A2.5B-GGUF": "9f0e57b2c67d789c4d746ea10090653fa37886c9",                   # 2026-12-06 (Q4_K_M / Q8_0)
     "openbmb/MiniCPM5-15B-A2.5B-DSpark-GGUF": "fbb7871fae0a29ca526185497e6aafe15e024e99",            # 2026-12-06 (llama.cpp's DSpark drafter)
     "keinebenutzer/MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf": "5e50db3e507e7f5906d036596357a26a56c62184", # 2026-12-06 (the Q4_K_M DSpark drafter we ship, the size the 4 GB line runs)
+    "keinebenutzer/MiniCPM5-15B-A2.5B": "__Q3XXS_REPO_SHA__",                      # 2026-12-30 (verified via HF API; our MINI-Q3-XXS quant + the DSpark-Q2_K drafter that pairs with it)
     "Nanbeige/Nanbeige4.3-3B-GGUF": "fe50591c889c2beeb957f0bc39a9bec23783846f",           # 2026-12-09 (verified via HF API)
     "aj9o9/Nanbeige4.3-3B-Dflash2-GGUF": "7c3a7c7f0b919f0ee104d08f19c7923c6d032e02",           # 2026-12-09 (verified via HF API, was c7c67e...)
     "ngquocvinh/Nanbeige4.3-3B-GGUF": "d89f90cb776d51fa06e4b56ef2478b3c1f5aa21c",             # 2026-12-10 (community Q3/IQ3 quants; per-file sha256 pins below)
@@ -13176,9 +13177,13 @@ def install_ling32_air(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adop
 MINICPM5_FILES = {
     "MiniCPM5-15B-A2.5B-Q4_K_M.gguf": (9115883936, "658e7b698a9ad0a7bd061b9a676a48c5c6acc0cf8bb98e327d6b3c8b306cf523"),
     "MiniCPM5-15B-A2.5B-Q8_0.gguf": (15971711008, "ae49af3be3980a40dd8761b9674e73b1324ff1e51afe25044ae3480eb2180f03"),
+    # our own 3-bit small-card quant (keinebenutzer/MiniCPM5-15B-A2.5B, 30.12.2026)
+    "MiniCPM5-15B-A2.5B-MINI-Q3-XXS.gguf": (0, ""),  # pins folgen mit dem Upload-Slot (Poller)
 }
 DF_MINICPM5_FILES = {"MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf": (255246240, "05bf547d6b2087ac3db22e15cf1cfcd3fc772d9c6018e382b6816dd527f5ce84"),  # our own Q4_K_M drafter (measured on 8gb), the size the 4 GB line runs
-                     "MiniCPM5-15B-A2.5B-DSpark.gguf": (862445472, "13841d58795d722acfe260b30f8ef2bcd7dfa83709309287d399bb7ecd46df9e")}
+                     "MiniCPM5-15B-A2.5B-DSpark.gguf": (862445472, "13841d58795d722acfe260b30f8ef2bcd7dfa83709309287d399bb7ecd46df9e"),
+                     # the lighter DSpark-Q2_K drafter that pairs with MINI-Q3-XXS (same repo, 30.12.2026)
+                     "MiniCPM5-15B-A2.5B-DSpark-Q2_K.gguf": (159265856, "48a3061e9c907353f5cdc024f8028f4f0831d4b6514cc90fa94b3f348c325e83")}
 NANBEIGE_FILES = {
     "Nanbeige4.3-3B-Q4_K_M.gguf": (2793675360, "13e6af49c47760a4f05cb438ca6d0828ff351f937e9f3fd78ae87a54b23c67d8"),
     # the Q3 class lives in ngquocvinh's community repo (the official repo has no Q3; user request 10.12.2026)
@@ -13199,7 +13204,13 @@ MINICPM5_FAMILIES = {
                  "hf": hf("openbmb/MiniCPM5-15B-A2.5B-GGUF"), "file": "MiniCPM5-15B-A2.5B-{q}.gguf", "tag": "minicpm5-",
                  "name": "minicpm5-15b-a2.5b", "license": "the model card names the licence: https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B",
                  "models": {"Q4_K_M": {"about": "4-bit, recommended for the native engine", "ram_gb": 16},
-                            "Q8_0": {"about": "8-bit, closer to the full model", "ram_gb": 24}},
+                            "Q8_0": {"about": "8-bit, closer to the full model", "ram_gb": 24},
+                            # our own 3-bit small-card quant; it and its DSpark-Q2_K drafter live in one repo
+                            "MINI-Q3-XXS": {"about": "3-bit, our small-card quant (keinebenutzer repo)", "ram_gb": 12,
+                                            "hf": hf("keinebenutzer/MiniCPM5-15B-A2.5B"),
+                                            "draft": {"hf": hf("keinebenutzer/MiniCPM5-15B-A2.5B"),
+                                                      "file": "MiniCPM5-15B-A2.5B-DSpark-Q2_K.gguf",
+                                                      "sha256": DF_MINICPM5_FILES}}},
                  "sha256": MINICPM5_FILES,
                  # llama.cpp's KV cache per context token: 28 layers, 2 KV heads x 128, K and V in fp16 (-ctk/-ctv q4_0 cuts it to a quarter)
                  "kv_bytes_per_token": 28 * 2 * 128 * 2 * 2,
@@ -13898,10 +13909,13 @@ def install_minicpm5(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     folder = minicpm5_folder(a)
     own = bool(getattr(a, "gguf_dir", None))
     gguf_name = fam["file"].format(q=model)
-    draft_name = fam["draft"]["file"]
+    # MINI-Q3-XXS (and any future own-repo size) carries its own download repo and its own drafter
+    tbl = {**fam, "hf": fam["models"][model].get("hf") or fam["hf"]}
+    draft_table = fam["models"][model].get("draft") or fam["draft"]
+    draft_name = draft_table["file"]
     left = 0.0 if minicpm5_have(a, folder / gguf_name) else fam["sha256"][gguf_name][0] / 1e9
     if drafter == "dspark" and not minicpm5_have(a, folder / draft_name):
-        left += fam["draft"]["sha256"][draft_name][0] / 1e9
+        left += draft_table["sha256"][draft_name][0] / 1e9
     free = free_gb(folder) if folder.exists() or folder.parent.exists() else None
     if left and free is not None and free < left:
         fail(f"not enough free disk space in {folder}: need ~{left:.0f} GB, {free:.0f} GB free",
@@ -13931,7 +13945,7 @@ def install_minicpm5(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
 
     step(5, f"downloading {fam['title']} {model}")
     folder.mkdir(parents=True, exist_ok=True)
-    gguf = minicpm5_fetch(a, fam, gguf_name, folder, own).resolve()
+    gguf = minicpm5_fetch(a, tbl, gguf_name, folder, own).resolve()
     ok(f"model file: {gguf}")
     from gguf_reader import GGUFFile
     md = GGUFFile(gguf).metadata
@@ -13942,7 +13956,7 @@ def install_minicpm5(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     draft = None
     if drafter == "dspark":
         try:
-            draft = minicpm5_fetch(a, fam["draft"], draft_name, folder, own).resolve()
+            draft = minicpm5_fetch(a, draft_table, draft_name, folder, own).resolve()
             ok(f"drafter: {draft}")
         except SystemExit:
             warn(f"the DSpark drafter could not be fetched or checked: MiniCPM5 starts without it (run this again when it can, or put the file in {folder})")
@@ -13980,7 +13994,7 @@ def install_minicpm5(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
         cfg["api_key"] = a.api_key
     if a.browser is not None:
         cfg["open_browser"] = a.browser
-    block = moe_ssd_cache_cfg(a, eng, family)
+    block = moe_ssd_cache_cfg(a, eng, family) if not native else None  # the plugin is a llama-server thing; the native path never binds eng
     if block:
         cfg["moe_ssd_cache"] = block
     cfg_path = home() / f"strata-{tag.lower()}.json"

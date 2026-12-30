@@ -103,5 +103,77 @@ class MiniCPMSetup(unittest.TestCase):
             fetch_engine.assert_called_once()
 
 
+class TestMinicpm5MiniQ3Xxs(unittest.TestCase):
+    """MINI-Q3-XXS (30.12.2026): our own 3-bit quant and its DSpark-Q2_K drafter, both from
+    keinebenutzer/MiniCPM5-15B-A2.5B — a size that carries its own download repo and its own
+    drafter table instead of the family defaults."""
+
+    Q3 = "MiniCPM5-15B-A2.5B-MINI-Q3-XXS.gguf"
+    DRAFT = "MiniCPM5-15B-A2.5B-DSpark-Q2_K.gguf"
+
+    def test_pins(self):
+        size, sha = setup.MINICPM5_FILES[self.Q3]
+        self.assertGreater(size, 1e9)
+        self.assertRegex(sha, r"^[0-9a-f]{64}$")
+        self.assertEqual(setup.DF_MINICPM5_FILES[self.DRAFT],
+                         (159265856, "48a3061e9c907353f5cdc024f8028f4f0831d4b6514cc90fa94b3f348c325e83"))
+        self.assertRegex(setup.HF_REVISIONS["keinebenutzer/MiniCPM5-15B-A2.5B"], r"^[0-9a-f]{40}$")
+
+    def test_model_entry(self):
+        fam = setup.MINICPM5_FAMILIES["minicpm5"]
+        entry = fam["models"]["MINI-Q3-XXS"]
+        self.assertIn("/keinebenutzer/MiniCPM5-15B-A2.5B/resolve/", entry["hf"])
+        self.assertEqual(entry["draft"]["file"], self.DRAFT)
+        self.assertEqual(entry["draft"]["sha256"], setup.DF_MINICPM5_FILES)
+        # the family defaults stay on the Q4_K_M drafter repo
+        self.assertEqual(fam["draft"]["file"], "MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf")
+
+    def test_install_uses_own_repo_and_drafter(self):
+        fam = setup.MINICPM5_FAMILIES["minicpm5"]
+        gguf_name = fam["file"].format(q="MINI-Q3-XXS")
+        with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+            root = Path(td)
+            folder = root / 'models'
+            gpu = {'index': 0, 'vram_gb': 8, 'arch': 86}
+            a = argparse.Namespace(yes=True, build=False, model='MINI-Q3-XXS', context=16384,
+                                   kv='q4_0', drafter='dspark', minicpm_engine='llamacpp',
+                                   models_dir=None, gguf_dir=None, custom_label=None,
+                                   host=None, api_key=None, browser=False, no_start=True,
+                                   parallel=1, replicas=1, vram_reserve_mib=None)
+            def patch(name, **kwargs):
+                return stack.enter_context(mock.patch.object(setup, name, **kwargs))
+            patch('home', return_value=root)
+            patch('CONTROL', new=False)
+            patch('SHAPE_ENGINE', new={})
+            patch('minicpm5_folder', return_value=folder)
+            patch('minicpm5_native_available', return_value=True)
+            patch('minicpm5_have', return_value=True)
+            patch('free_gb', return_value=100)
+            patch('pip_install')
+            patch('run')
+            patch('data_folder_for', return_value=(root / 'data', []))
+            patch('cpu_core_layout', return_value=(16, [8]))
+            calls = []
+            def fake_fetch(_a, table, name, _folder, _own):
+                calls.append((table, name))
+                return _folder / name
+            patch('minicpm5_fetch', side_effect=fake_fetch)
+            stack.enter_context(mock.patch('gguf_reader.GGUFFile', return_value=mock.Mock(metadata={
+                'general.architecture': mcp.ARCH, 'tokenizer.ggml.pre': mcp.FAMILY,
+                'tokenizer.chat_template': '{{ messages }}', 'minicpm5_moe.context_length': 524288})))
+            stack.enter_context(mock.patch.object(llama_engine, 'ensure', return_value=root / 'llama'))
+            patch('engine_exe', return_value='/tmp/llama-wrapper')
+            self.assertEqual(setup.install_minicpm5(a, 'minicpm5', gpu, False, False, 12, False, 11435, 32, None), 0)
+        tables = {name: table for table, name in calls}
+        # the model came from the size's own repo, the drafter is the lighter Q2_K from the same repo
+        self.assertIn(gguf_name, tables)
+        self.assertEqual(tables[gguf_name]["hf"], fam["models"]["MINI-Q3-XXS"]["hf"])
+        self.assertIn(self.DRAFT, tables)
+        self.assertEqual(tables[self.DRAFT]["file"], self.DRAFT)
+        self.assertIn("/keinebenutzer/MiniCPM5-15B-A2.5B/resolve/", tables[self.DRAFT]["hf"])
+        # family defaults (Q4_K_M/Q8_0) keep their own drafter
+        self.assertEqual(fam["draft"]["file"], "MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf")
+
+
 if __name__ == '__main__':
     unittest.main()

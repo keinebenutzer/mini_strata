@@ -249,10 +249,11 @@ hf download hf://keinebenutzer/Inkling-2-Mini-MINI-IQ2_XXS/Inkling-2-Mini-MINI-I
 
 **MiniCPM5:** 15B mixture of experts with 2.5B active (160 experts, top-16 plus one shared). The setup runs it
 either on this fork's native engine or on the llama.cpp engine ([native engine guide](docs/MINICPM5_NATIVE.md)).
-Sizes: **Q4_K_M** (recommended) and **Q8_0**. Optional **DSpark drafter** (Q4_K_M GGUF, our own repack).
+Sizes: **Q4_K_M** (recommended), **Q8_0** and **MINI-Q3-XXS** (our own 3-bit small-card quant).
+Optional **DSpark drafter** (Q4_K_M GGUF for Q4_K_M/Q8_0, the lighter Q2_K GGUF for MINI-Q3-XXS, our own repack).
 Measured on a 4 GB laptop GPU: ~34 token/s decode (Q4_K_M with DSpark, ~68 % draft acceptance).
 
-[MiniCPM5 GGUFs on Hugging Face](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF) · [DSpark drafter](https://huggingface.co/keinebenutzer/MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf)
+[MiniCPM5 GGUFs on Hugging Face](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF) · [MINI-Q3-XXS + DSpark-Q2_K drafter](https://huggingface.co/keinebenutzer/MiniCPM5-15B-A2.5B) · [DSpark drafter](https://huggingface.co/keinebenutzer/MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf)
 
 </details>
 
