@@ -835,6 +835,12 @@ class GgufBuild(unittest.TestCase):
                     self.assertEqual(written["cfg"][key], value)
                 self.assertTrue(any(f"Effort:           {qwen4_family.EFFORT_WORDS[want]} by default" in line for line in messages))
 
+    def test_the_small_card_run_config_writes_both_thinking_guard_keys(self):
+        rc, written, *_ = self.run_install(backend_name="cuda", vram_gb=4.0)
+        self.assertEqual(rc, 0)
+        self.assertEqual(written["cfg"].get("reasoning_effort"), "low")
+        self.assertEqual(written["cfg"].get("reasoning_budget_tokens"), qwen4_family.SMALL_CARD_THINK_BUDGET)
+
     def test_the_install_writes_the_gguf_engine_arguments_and_the_mtp_runtime_key(self):
         rc, w, says, ran, downloaded, root = self.run_install()
         self.assertEqual(rc, 0)

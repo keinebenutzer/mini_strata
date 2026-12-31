@@ -16579,8 +16579,9 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
         ok(f"LoRA adapter: {lora_args[1]} (folded at load; the model file itself stays untouched)")
     think_budget = qwen4_family.small_card_think_budget(backend, vram_gib)   # fork (22.12., user report: 26k+ thinking tokens on the 4 GB card): Effort Low sets the level, never the length - serve closes the thinking block at this budget (#123)
     if think_budget:
+        cfg["reasoning_effort"] = effort
         cfg["reasoning_budget_tokens"] = think_budget
-        ok(f"thinking cap: reasoning_budget_tokens {think_budget} (a request that names its own keeps its own; 0 in this config turns it off)")
+        ok(f"thinking: reasoning_effort {effort}, reasoning_budget_tokens {think_budget} (a request that names its own keeps its own; 0 in this config turns it off)")
     if backend != "cuda":
         cfg["backend"] = backend
     run_env = qwen4_family.gguf_run_env(model)                         # a GSQ-RCO build's own env (STRATA_SPEC_COST=1); {} for the Unsloth builds
@@ -17737,8 +17738,9 @@ def install_qwen4_main(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
         ok(f"LoRA adapter: {lora_args[1]} (folded at load; the model file itself stays untouched)")
     think_budget = qwen4_family.small_card_think_budget(backend, vram_gib)   # fork (22.12., same as the q4-lite path): Effort Low never caps the chain's length - serve closes the thinking block at this budget (#123)
     if think_budget:
+        cfg["reasoning_effort"] = effort
         cfg["reasoning_budget_tokens"] = think_budget
-        ok(f"thinking cap: reasoning_budget_tokens {think_budget} (a request that names its own keeps its own; 0 in this config turns it off)")
+        ok(f"thinking: reasoning_effort {effort}, reasoning_budget_tokens {think_budget} (a request that names its own keeps its own; 0 in this config turns it off)")
     if backend != "cuda":
         cfg["backend"] = backend
     if mtp_ok:
