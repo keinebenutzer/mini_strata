@@ -14146,8 +14146,9 @@ def install_minicpm5(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
            "model_name": f"{fam['name']}-{model.lower()}", "arch": fam["arch"], "minicpm_engine": selected,
            "backend": "cuda", "gpu": gpu["index"], "gpus_asked": True, "parallel": 1,
            "log": str(home() / f"strata-{tag.lower()}.log"), "lib_dirs": lib_dirs, "port": port, "drafting": "off"}
+    cfg.update(reasoning_effort="low", reasoning_budget_tokens=128)
     if native:
-        cfg.update(cuda=actual_cuda, reasoning_effort="low", reasoning_budget_tokens=128,
+        cfg.update(cuda=actual_cuda,
                    sampling={"temperature": 0.0, "top_k": 1, "top_p": 1.0, "min_p": 0.0,
                              "repetition_penalty": 1.0, "presence_penalty": 0.0, "frequency_penalty": 0.0})
     if a.host:

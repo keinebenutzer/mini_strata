@@ -97,6 +97,9 @@ class MiniCPMSetup(unittest.TestCase):
             self.assertEqual(n['gpu'], 2)
             self.assertEqual(n['args'][n['args'].index('--gpu-device') + 1], '0')
             self.assertEqual(n['args'][n['args'].index('--max-context') + 1], '65536')
+            for cfg in (n, l):
+                self.assertEqual(cfg['reasoning_effort'], 'low')
+                self.assertEqual(cfg['reasoning_budget_tokens'], 128)
             self.assertTrue(list(root.glob('run-*-native.sh')))
             self.assertTrue(list(root.glob('run-*-llamacpp.sh')))
             build.assert_called_once()

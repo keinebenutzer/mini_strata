@@ -22,7 +22,7 @@
   ],
   "cfg": {
     "drafting": "off",
-    "reasoning_effort": null,
-    "reasoning_budget_tokens": null
+    "reasoning_effort": "low",
+    "reasoning_budget_tokens": 128
   }
 }
