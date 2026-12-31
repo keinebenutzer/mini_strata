@@ -11413,6 +11413,7 @@ int main(int argc, char** argv) {
             if (::strata::program::RuntimeConfig::value("STRATA_TRACE") != nullptr)
                 std::fprintf(stderr, "strata trace: the session carve is %.1f MiB (context %lld, window %d)\n",
                              (double) strata::core::session_bytes(g_sess, o.max_context, K, 0, hi0, main_skv_ptr) / 1048576.0, (long long) o.max_context, (int) K);
+#if defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL)
         // FX-AMD-PERF (#10217): a long context on a HIP card whose K/V cannot grow (--kv-grow is off on RDNA2 and on every Linux card but discrete RDNA3: the
         // elastic K/V's HIP virtual memory faults there) took the WHOLE K/V up front, and the expert cache got what was left: 59 slots at 655K on a 12 GB RX 6700 XT,
         // then "prefill: device buffers ... do not fit" at the first prompt, or "session state allocation failed" at 1M.  When the whole K/V would take more than a
