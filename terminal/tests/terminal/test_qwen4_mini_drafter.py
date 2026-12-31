@@ -61,6 +61,10 @@ class Recipe(unittest.TestCase):
         self.assertEqual(rec.get("kv_resident"), 4096)
         self.assertIn("--prefill", rec.get("run_args", []))
         self.assertEqual(rec["run_args"][rec["run_args"].index("--prefill") + 1], "128")
+        # 31.12. (v0.2.47.1): the cache/reserve pair after the dense arena — 900 slots beside a 120 MiB reserve
+        # (the arena returned the ~394 MiB of per-allocation granules the 493 single allocations burned; see df2_recipe)
+        self.assertEqual(rec["run_args"][rec["run_args"].index("--expert-cache") + 1], "900")
+        self.assertEqual(rec["run_args"][rec["run_args"].index("--vram-reserve-mib") + 1], "120")
 
     def test_gguf_engine_args_follow_the_df2_flag(self):
         plain = F.gguf_engine_args("/m/trunk.gguf", "/m/ple.gguf", ctx=65536, kv="int8", build=F.MINI_BUILD)

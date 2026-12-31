@@ -1969,7 +1969,7 @@ GGUF_QUANTS = {
                    "loop_file": ("loop_adapter_mlx.safetensors", 23_923_960, "0ea469a73beed5b4efbe1e629bbd96318e6579055a1c185bcc147655f352cddc"),
                    "run_args": ["--expert-cache", "auto", "--prefill", "512", "--vram-reserve-mib", "300", "--batch", "1"],
                    "df2_recipe": {"kv": "q4_0", "kv_resident": 4096,
-                                  "run_args": ["--expert-cache", "400", "--prefill", "128", "--vram-reserve-mib", "120", "--batch", "1"]}},
+                                  "run_args": ["--expert-cache", "900", "--prefill", "128", "--vram-reserve-mib", "120", "--batch", "1"]}},
     # SC117's abliterated builds (ABL_BUILDS): the same sizes, types and layout as ISTA's IQ3_XXS / IQ2_S rows above (checked: shard 1 is the same number of bytes, blk.40 the same Dec-7 draft layer), so their
     # trunk_view / pack / mtp numbers are those rows'.  Pinned at SC117's revision a2172b7e (2026-12-07, after the draft-layer sync); no "mtp_patch": no earlier file of these was ever offered.  Measured by a
     # community tester (issue #9237, RTX 4080 SUPER, IQ3_XXS): refusals on 24 gray-area prompts 14 -> 1, a 45-task check 135/135 like ISTA's, the same speed.  Not measured by the maintainers.
@@ -2889,7 +2889,15 @@ def df2_recipe(build=None) -> dict:
     ~54.6 without, same VRAM basis).  The cache/reserve pair is the hill-climb end recipe of 11.12. (live, two runs 59.1/58.9 t/s,
     53 % expert-cache hit, VRAM 3875/4096 with 244 MiB free): 400 slots beside a 120 MiB reserve.  A 120-slot cache beside a 300 MiB
     reserve — an earlier pin — measured 24-25 % hit and 52-55 t/s on 18.12.; 200 slots gave 55.3, 500 gave 55.5 under memory pressure,
-    so 400 is the peak.  {} when the row names none: the plain recipe runs with the drafter too."""
+    so 400 is the peak.  {} when the row names none: the plain recipe runs with the drafter too.
+
+    31.12. (v0.2.47.1): 400 -> 900, pair now (900, 120).  Engine 0.1.97 packs the 493 dense projections into one arena slab
+    (STRATA_NATIVE_DENSE_ARENA=1, upstream c3ae105ee) and the ~394 MiB of per-allocation granules the old 493 single allocations
+    burned come back — measured on the 4 GB card, same tree and args, engine logs: 214 MiB free with everything loaded on 0.1.94
+    vs 608 MiB on 0.1.97/0.1.99.  The 400/120 pair was calibrated BEFORE the arena, when 400 slots left 244 MiB free and 500 slots
+    were already under memory pressure.  Slot = 811 008 B (324 403 200 B / 400 slots, measured), so 900 slots add 387 MiB and land
+    at ~219 MiB free: the old full-card occupancy, but as cache instead of granules.  User decision 31.12. (speed reference
+    121.5 t/s); the card-side run is the owner's."""
     return dict(GGUF_QUANTS.get(build if build in GGUF_QUANTS else GGUF_BUILD, {}).get("df2_recipe") or {})
 
 
