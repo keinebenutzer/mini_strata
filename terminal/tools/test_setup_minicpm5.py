@@ -128,6 +128,53 @@ class TestMinicpm5MiniQ3Xxs(unittest.TestCase):
         # the family defaults stay on the Q4_K_M drafter repo
         self.assertEqual(fam["draft"]["file"], "MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf")
 
+    def test_interactive_size_menu_offers_the_quant(self):
+        """2026-12-31: the interactive flow had no size menu at all (model silently defaulted to
+        Q4_K_M) — MINI-Q3-XXS was only reachable through --model. The menu must list every size
+        and a pick of it must reach the fetch with the size's own table."""
+        fam = setup.MINICPM5_FAMILIES["minicpm5"]
+        gguf_name = fam["file"].format(q="MINI-Q3-XXS")
+        with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+            root = Path(td)
+            folder = root / 'models'
+            gpu = {'index': 0, 'vram_gb': 8, 'arch': 86}
+            a = argparse.Namespace(yes=False, build=False, model=None, context=16384,
+                                   kv='q4_0', drafter='dspark', minicpm_engine='llamacpp',
+                                   models_dir=None, gguf_dir=None, custom_label=None,
+                                   host=None, api_key=None, browser=False, no_start=True,
+                                   parallel=1, replicas=1, vram_reserve_mib=None)
+            def patch(name, **kwargs):
+                return stack.enter_context(mock.patch.object(setup, name, **kwargs))
+            patch('home', return_value=root)
+            patch('CONTROL', new=False)
+            patch('SHAPE_ENGINE', new={})
+            patch('minicpm5_folder', return_value=folder)
+            patch('minicpm5_native_available', return_value=True)
+            patch('minicpm5_have', return_value=True)
+            patch('free_gb', return_value=100)
+            patch('pip_install')
+            patch('run')
+            patch('data_folder_for', return_value=(root / 'data', []))
+            patch('cpu_core_layout', return_value=(16, [8]))
+            calls = []
+            def fake_fetch(_a, table, name, _folder, _own):
+                calls.append((table, name))
+                return _folder / name
+            patch('minicpm5_fetch', side_effect=fake_fetch)
+            asked = []
+            def fake_ask(prompt, choices, default, yes):
+                asked.append(prompt)
+                return "3"                      # MINI-Q3-XXS is the third entry
+            patch('ask', side_effect=fake_ask)
+            stack.enter_context(mock.patch('gguf_reader.GGUFFile', return_value=mock.Mock(metadata={
+                'general.architecture': mcp.ARCH, 'tokenizer.ggml.pre': mcp.FAMILY,
+                'tokenizer.chat_template': '{{ messages }}', 'minicpm5_moe.context_length': 524288})))
+            stack.enter_context(mock.patch.object(llama_engine, 'ensure', return_value=root / 'llama'))
+            patch('engine_exe', return_value='/tmp/llama-wrapper')
+            self.assertEqual(setup.install_minicpm5(a, 'minicpm5', gpu, False, False, 12, False, 11435, 32, None), 0)
+        self.assertIn("Which size?", asked)
+        self.assertIn(gguf_name, [name for _table, name in calls])
+
     def test_install_uses_own_repo_and_drafter(self):
         fam = setup.MINICPM5_FAMILIES["minicpm5"]
         gguf_name = fam["file"].format(q="MINI-Q3-XXS")

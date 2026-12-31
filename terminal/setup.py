@@ -14019,9 +14019,21 @@ def install_minicpm5(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopte
     selected = minicpm5_engine_choice(a, gpu, hip)
     native = selected == "native"
     ok(f"engine: {'Mini-Strata native b2' if native else 'llama.cpp'}")
-    model = a.model or "Q4_K_M"
-    if model not in fam["models"]:
-        fail(f"{fam['title']} has no {model} model file", "choose: " + ", ".join(fam["models"]))
+    names = list(fam["models"])
+    if a.model and a.model not in names:
+        fail(f"{fam['title']} has no {a.model} model file", "choose one of: " + ", ".join(names))
+    if a.model:
+        model = a.model
+    else:
+        say()
+        say("  Which size?  (the quantization; the smaller the file, the less memory it needs)")
+        for i, m in enumerate(names, 1):
+            d = fam["models"][m]
+            size = fam["sha256"][fam["file"].format(q=m)][0]
+            fit = "" if ram >= d["ram_gb"] else f"   <- needs {d['ram_gb']} GB RAM, you have {ram:.0f}"
+            say(f"  {i}) {m:12s} {d['about']}; download {size / 1e9:.1f} GB{fit}"
+                + ("   (recommended)" if m == "Q4_K_M" else ""))
+        model = names[int(ask("Which size?", [str(i) for i in range(1, len(names) + 1)], "1", a.yes)) - 1]
     if native and model != "Q4_K_M":
         warn("native b2 has been tested with Q4_K_M; other quantizations still need model validation")
     ok(f"size: {model}")
