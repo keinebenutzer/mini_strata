@@ -14415,10 +14415,16 @@ def minicpm5_llama_recipe_args(gguf, ctx, draft=None, vram_gb=0.0):
     if draft is not None:
         args += ["--draft-model", str(draft)]
     if 0 < vram_gb <= 6.5:
-        # the measured small-card line (as Bienenelfe, 13.12.2026): no GPU expert cache - llama.cpp's
-        # --moe-cache-mib is a GPU cache and the wrapper's 2404 MiB default reserves a third of a 4 GB
-        # card - and the small batch that keeps the prompt buffer inside the card.
-        args += ["--moe-cache-mib", "0", "-b", "512", "-ub", "512"]
+        # the measured small-card line (an A2000 4 GB card, ladder 31.12.2026, harness: 2 warmups + 6
+        # runs of a 1024-token prompt, tg from the engine log): V8-combo1500 = 23.02 t/s vs V0-base
+        # 15.62 (V0b drift control 15.46). The GPU expert cache is the one speed lever (+29 % at
+        # 1100 MiB, peak 3953 MiB); the batch pair 254/128 is VRAM-neutral-to-saving (peak 2441 vs
+        # 2837 alone) and buys room for the 1500 MiB cache (peak 3959 MiB, no cudaMalloc on the
+        # draft). mlock alone and -t 2/-tb 8 measured neutral-to-slightly-negative and stay out;
+        # the cache-ram/cache-reuse/dry/top-k tail is the user's measured small-card line and costs
+        # nothing. A 2404 MiB cache (the old default) is the card of a bigger GPU - it does not fit.
+        args += ["--load-mode", "mlock", "--moe-cache-mib", "1500", "-b", "254", "-ub", "128",
+                 "--cache-ram", "8096", "--cache-reuse", "0", "--dry-multiplier", "0.0", "--top-k", "1"]
     return args
 
 
