@@ -390,7 +390,6 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     src/core/conversation_snapshot.cpp src/core/conversation_state.cpp src/core/conversation_memory.cpp src/core/peer_experts.cpp
     src/core/arch_defaults.cpp src/core/nv_defaults.cpp src/core/vmm.cpp src/core/conversation_file.cpp src/core/shared_kv_pool.cpp
     src/core/remote_stage.cpp src/core/cpu_moe_pool.cpp)   # MULTINODE: a layer-split stage on another PC (TCP link)
-    src/core/cpu_moe_pool.cpp)
   if(STRATA_Q4_SM120_FILL_BUILD)
     target_sources(strata_engine PRIVATE src/core/mtp_fuse.cpp src/core/mtp_chats.cpp)
   endif()
