@@ -134,7 +134,7 @@ HF_REVISIONS = {
     "openbmb/MiniCPM5-15B-A2.5B-GGUF": "9f0e57b2c67d789c4d746ea10090653fa37886c9",                   # 2026-12-06 (Q4_K_M / Q8_0)
     "openbmb/MiniCPM5-15B-A2.5B-DSpark-GGUF": "fbb7871fae0a29ca526185497e6aafe15e024e99",            # 2026-12-06 (llama.cpp's DSpark drafter)
     "keinebenutzer/MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf": "5e50db3e507e7f5906d036596357a26a56c62184", # 2026-12-06 (the Q4_K_M DSpark drafter we ship, the size the 4 GB line runs)
-    "keinebenutzer/MiniCPM5-15B-A2.5B": "__Q3XXS_REPO_SHA__",                      # 2026-12-30 (verified via HF API; our MINI-Q3-XXS quant + the DSpark-Q2_K drafter that pairs with it)
+    "keinebenutzer/MiniCPM5-15B-A2.5B": "d2a66bd1560783092dceca069cca99d2f4757f02",  # 2026-12-31 (verified via HF API after the MINI-Q3-XXS upload landed; our quant + the DSpark-Q2_K drafter that pairs with it)
     "Nanbeige/Nanbeige4.3-3B-GGUF": "fe50591c889c2beeb957f0bc39a9bec23783846f",           # 2026-12-09 (verified via HF API)
     "aj9o9/Nanbeige4.3-3B-Dflash2-GGUF": "7c3a7c7f0b919f0ee104d08f19c7923c6d032e02",           # 2026-12-09 (verified via HF API, was c7c67e...)
     "ngquocvinh/Nanbeige4.3-3B-GGUF": "d89f90cb776d51fa06e4b56ef2478b3c1f5aa21c",             # 2026-12-10 (community Q3/IQ3 quants; per-file sha256 pins below)
@@ -13327,8 +13327,8 @@ def install_ling32_air(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adop
 MINICPM5_FILES = {
     "MiniCPM5-15B-A2.5B-Q4_K_M.gguf": (9115883936, "658e7b698a9ad0a7bd061b9a676a48c5c6acc0cf8bb98e327d6b3c8b306cf523"),
     "MiniCPM5-15B-A2.5B-Q8_0.gguf": (15971711008, "ae49af3be3980a40dd8761b9674e73b1324ff1e51afe25044ae3480eb2180f03"),
-    # our own 3-bit small-card quant (keinebenutzer/MiniCPM5-15B-A2.5B, 30.12.2026)
-    "MiniCPM5-15B-A2.5B-MINI-Q3-XXS.gguf": (0, ""),  # pins folgen mit dem Upload-Slot (Poller)
+    # our own 3-bit small-card quant (keinebenutzer/MiniCPM5-15B-A2.5B, uploaded 30.-31.12.2026)
+    "MiniCPM5-15B-A2.5B-MINI-Q3-XXS.gguf": (6735074112, "338b534a9ca30151024a5639661ec10efba5fd0b02381250ac63497e5137c1aa"),
 }
 DF_MINICPM5_FILES = {"MiniCPM5-15B-A2.5B-DSpark-Q4_K_M.gguf": (255246240, "05bf547d6b2087ac3db22e15cf1cfcd3fc772d9c6018e382b6816dd527f5ce84"),  # our own Q4_K_M drafter (measured on 8gb), the size the 4 GB line runs
                      "MiniCPM5-15B-A2.5B-DSpark.gguf": (862445472, "13841d58795d722acfe260b30f8ef2bcd7dfa83709309287d399bb7ecd46df9e"),
