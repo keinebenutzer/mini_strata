@@ -142,4 +142,4 @@ muss im interaktiven Menü und per `--family` wählbar bleiben.
 
 ## Aktueller llama.cpp-Lane-Pin
 
-Die Auslieferung v0.2.48.4 nutzt den festen Pin `f1abd29bce8675f9c57a8d970e8a520b37f87b2a` — die llama.cpp-Release v1.3.0 (Build b13865, 31.12.2026), 62 Commits vor dem bisherigen Pin `08a6a337…` (b13803).
+Die Auslieferung v0.2.49 nutzt den festen Pin `f1abd29bce8675f9c57a8d970e8a520b37f87b2a` — die llama.cpp-Release v1.3.0 (Build b13865, 31.12.2026), 62 Commits vor dem bisherigen Pin `08a6a337…` (b13803).

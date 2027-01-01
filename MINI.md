@@ -1,13 +1,13 @@
 # Mini-Strata — Strata auf 4-GB-Grafikkarten
 
 Ein Fork von [Strata](https://github.com/Niko1221/Strata) (MIT), geschnitten auf
-**v0.2.48.1 (Engine 0.1.100)**, für Rechner mit kleiner VRAM-Karte und viel Arbeitsspeicher:
+**v0.2.49 (Engine 0.1.101)**, für Rechner mit kleiner VRAM-Karte und viel Arbeitsspeicher:
 ein 35-Milliarden-MoE-Modell läuft lokal auf einer 4-GB-Grafikkarte.
 
 Optionaler Wissensguertel: [Konzept](belt/README.md) · [Registrierung und Schalter](belt/INTEGRATION.md).
-Was dieser Fork gegenüber Upstream mitbringt (27 Punkte, Stand v0.2.48): [docs/FORK-GEGEN-UPSTREAM.md](docs/FORK-GEGEN-UPSTREAM.md).
+Was dieser Fork gegenüber Upstream mitbringt (27 Punkte, Stand v0.2.49): [docs/FORK-GEGEN-UPSTREAM.md](docs/FORK-GEGEN-UPSTREAM.md).
 
-Der llama.cpp-Lane-Pin für v0.2.48.4 ist `f1abd29bce8675f9c57a8d970e8a520b37f87b2a` — die llama.cpp-Release v1.3.0 (Build b13865, 31.12.2026), 62 Commits vor dem bisherigen Pin `08a6a337…` (b13803).
+Der llama.cpp-Lane-Pin für v0.2.49 ist `f1abd29bce8675f9c57a8d970e8a520b37f87b2a` — die llama.cpp-Release v1.3.0 (Build b13865, 31.12.2026), 62 Commits vor dem bisherigen Pin `08a6a337…` (b13803).
 
 ## Die Familien des Setups (interaktives Menü und `--family`)
 
@@ -226,11 +226,11 @@ erwartete Stelle kopieren.
 ## Engine-Kennung
 
 Die Engine meldet `variant=mini` in ihrer INFO-Zeile; Monitor-Reiter und
-About-Seite des Terminals zeigen damit `engine v0.1.100 mini`.
+About-Seite des Terminals zeigen damit `engine v0.1.101 mini`.
 
 ## Stand halten
 
-Der Fork steht auf `v0.2.48.1` (Engine 0.1.100). Für ein Update: Upstream-Zweig aktualisieren,
+Der Fork steht auf `v0.2.49` (Engine 0.1.101). Für ein Update: Upstream-Zweig aktualisieren,
 dann die Fork-Stellen nachtragen — `STRATA_D_FMTS` in
 `engine/src/kernels/cuda/iq_kernels.cu` (Typ-Liste, beide `#ifdef`-Zweige), die
 Handoff-Zeile (`hand_host`) in `engine/src/program/generate.cpp` falls Upstream die

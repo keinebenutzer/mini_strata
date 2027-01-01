@@ -1,7 +1,7 @@
 # Was dieser Fork gegenüber Original-Strata mitbringt
 
 Verglichen: Upstream **Niko1221/Strata v0.2.44** gegen Fork-main **v0.2.45**
-(Stand 31.12.2026, Basis Upstream v0.2.48). Diff: 360 Dateien, +55.805 / −2.821 Zeilen.
+(Stand 01.01.2027, Basis Upstream v0.2.49). Diff: 359 Dateien, +53.637 / −628 Zeilen.
 Familien-Einordnung per grep gegen das Upstream-Setup: **minicpm5, nanbeige, bienenelfe,
 cascade3 und northmini kommen in Upstream überhaupt nicht vor** (0 Treffer); qwen36,
 qwen4 und inkling sind Upstream-Familien, an denen der Fork Eigenquanten und
