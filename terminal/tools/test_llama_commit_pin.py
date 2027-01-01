@@ -407,8 +407,8 @@ class DeliveryPin(unittest.TestCase):
         self.assertFalse(live, "the shipped pin must not be live: reproducibility per version")
         self.assertRegex(str(ref), r"^[0-9a-f]{40}$")
 
-    def test_the_v0_2_45_delivery_pin_is_the_fresher_fixed_master(self):
-        self.assertEqual(le.LLAMA_PIN["ref"], "08a6a337a7979aa632ce4720b2b9c4a7044fa3f1")
+    def test_the_v0_2_48_4_delivery_pin_is_the_v1_3_0_release(self):
+        self.assertEqual(le.LLAMA_PIN["ref"], "f1abd29bce8675f9c57a8d970e8a520b37f87b2a")
         self.assertFalse(le.LLAMA_PIN["live"])
 
     def test_the_environment_restores_the_live_lane(self):

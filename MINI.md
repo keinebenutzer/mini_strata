@@ -7,7 +7,7 @@ ein 35-Milliarden-MoE-Modell läuft lokal auf einer 4-GB-Grafikkarte.
 Optionaler Wissensguertel: [Konzept](belt/README.md) · [Registrierung und Schalter](belt/INTEGRATION.md).
 Was dieser Fork gegenüber Upstream mitbringt (27 Punkte, Stand v0.2.48): [docs/FORK-GEGEN-UPSTREAM.md](docs/FORK-GEGEN-UPSTREAM.md).
 
-Der llama.cpp-Lane-Pin für v0.2.48.1 ist `08a6a337a7979aa632ce4720b2b9c4a7044fa3f1` (Build 13803); PR #35989 und b13802 sind enthalten.
+Der llama.cpp-Lane-Pin für v0.2.48.4 ist `f1abd29bce8675f9c57a8d970e8a520b37f87b2a` — die llama.cpp-Release v1.3.0 (Build b13865, 31.12.2026), 62 Commits vor dem bisherigen Pin `08a6a337…` (b13803).
 
 ## Die Familien des Setups (interaktives Menü und `--family`)
 

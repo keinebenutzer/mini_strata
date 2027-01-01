@@ -59,11 +59,11 @@ ARCHS = ("sm_75", "sm_80", "sm_86", "sm_89", "sm_90")
 #: The lane's origin: Bienenelfe1 (src/models/bienenelfe1.cpp, landed at a9760f820 'rename Kolibri to Bienenelfe'
 #: on 10.12.2026) — first carried by release v1.2.0 of 16.12.2026, which also added the MoE-cache work.
 LLAMA_PIN = {
-    "ref": "08a6a337a7979aa632ce4720b2b9c4a7044fa3f1",   # llama.cpp master, build 13803 (29.12.2026);
-                                                        # includes PR #35989 (merged as 3c13a6e) and b13802
+    "ref": "f1abd29bce8675f9c57a8d970e8a520b37f87b2a",   # llama.cpp release v1.3.0 (tag b13865, 31.12.2026);
+                                                        # 62 commits ahead of the 0.2.45/0.2.48 pin 08a6a337 (b13803)
     "live": False,
-    "reason": "the fixed base of the v0.2.45 delivery: a fresher llama.cpp master, reproducible per version; "
-              "STRATA_LLAMA_LIVE=<ref> remains the explicit live-master override.",
+    "reason": "the fixed base of the v0.2.48.4 delivery: the llama.cpp v1.3.0 major release, reproducible per "
+              "version; STRATA_LLAMA_LIVE=<ref> remains the explicit live-master override.",
 }
 
 

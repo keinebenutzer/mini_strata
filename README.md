@@ -23,7 +23,7 @@
 > Ornith, Hy4-Flash, Ling-3.2-Air, NemoChonk-Nano-95B-A7B, Muse-Glimmer 1.5 30B und die
 > Flash-Next-Familien sind ebenfalls im Baum enthalten — nicht im Menü, aber über `--family` installierbar.
 >
-> Für die Auslieferung v0.2.48.1 ist der llama.cpp-Lane-Pin `08a6a337a7979aa632ce4720b2b9c4a7044fa3f1` (Build 13803); PR #35989 und b13802 sind enthalten.
+> Für die Auslieferung v0.2.48.4 ist der llama.cpp-Lane-Pin `f1abd29bce8675f9c57a8d970e8a520b37f87b2a` — die llama.cpp-Release **v1.3.0** (Build b13865, 31.12.2026), 62 Commits vor dem bisherigen Pin `08a6a337…` (b13803).
 
 > **Engine-Bau: der CUDA-Compiler muss gefunden werden.** Dieser Fork baut die Engine selbst (nur sein Code
 > nimmt die 2-Bit-Experten). `setup.sh` sucht `nvcc` an vier Stellen: PATH, `$CUDA_HOME`/`$CUDA_PATH`,

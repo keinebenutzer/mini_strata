@@ -10,7 +10,7 @@ Projekt `llama-builder`.
 
 ## Der feste Basis-Ref pro Auslieferung (Nutzerentscheid 18.12.2026)
 
-Für v0.2.45 ist der Pin `08a6a337a7979aa632ce4720b2b9c4a7044fa3f1` (Build 13803, 29.12.2026); er enthält PR #35989 (Merge `3c13a6e`) und b13802.
+Für v0.2.48.4 ist der Pin `f1abd29bce8675f9c57a8d970e8a520b37f87b2a` — die llama.cpp-Release **v1.3.0** (Build b13865, 31.12.2026); sie liegt 62 Commits vor dem Pin `08a6a337…` (b13803, 29.12.2026) der Auslieferung v0.2.45/0.2.48.
 
 `terminal/strata_control/llama_engine.py` hält `LLAMA_PIN`:
 
@@ -132,8 +132,12 @@ Ein CHONK-Pack ist ein eigenes Component-Pack: Ordner-Suffix `-chonk1`
 (z. B. `13235-chonk1-linux-x86_64-cuda12`) und `chonk`-Stempel im `BUILD.json`.
 Ein Stock-Pack desselben Commits beantwortet keine CHONK-Anfrage und umgekehrt —
 gleicher Commit, anderes Binary. Der frühere Pin `50283ac0...` war am 20.12.2026
-konfliktfrei bewiesen (49 Dateien, +3489/−348). Für den neuen Pin `08a6a337...`
-muss das CHONK-Gate erneut geprüft werden; ohne `--chonk` bleibt der Stock-Build.
+konfliktfrei bewiesen (49 Dateien, +3489/−348). Gegen den Pin `f1abd29b...`
+(Release v1.3.0) am 01.01.2027 nachgeprüft: alle drei Patches der Serie
+(konkret `common/sampling.cpp`, `ggml/src/ggml-cuda/ggml-cuda.cu`,
+`src/llama-graph.cpp`, `src/llama-moe-cache.cpp`, `ggml/include/ggml-cuda.h`)
+laufen ins KONFLIKT — `applies_to_current_pin` bleibt `false`, ohne `--chonk`
+bleibt der Stock-Build; der Re-Check wiederholt sich bei jedem Pin-Wechsel.
 
 ## Tests
 
